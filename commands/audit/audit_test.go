@@ -1966,6 +1966,9 @@ func TestAudit_DiffScanFlow(t *testing.T) {
 	assert.NoError(t, securityTestUtils.PrepareAnalyzerManagerResource())
 	tempProjectPath, cleanUp := securityTestUtils.CreateTestProjectInTempDir(t, filepath.Join("..", "..", "tests", "testdata", "projects", "jas", "jas"))
 	defer cleanUp()
+	// This test runs a real 'pip install'. The shared fixture pins PyYAML==5.2, which has no wheel for modern Python versions and has to be built from source,
+	// which fails on Windows runners (MSVC env setup). Use a pure-Python-only requirement instead, since the exact dependencies do not matter for this test.
+	assert.NoError(t, os.WriteFile(filepath.Join(tempProjectPath, "requirements.txt"), []byte("Werkzeug==1.0.1\n"), 0600))
 
 	testCases := []struct {
 		name                  string
