@@ -1,6 +1,7 @@
 package validations
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -39,6 +40,9 @@ const (
 	ConfigProfileAPI            = "config_profile"
 	WatchResourcesAPI           = "watch_resources"
 	CveApplicabilityInputAPI    = "cve_applicability_input"
+	CdxUploadAPI                = "cdx_upload"
+	ArtifactStatusAPI           = "artifact_status"
+	ScanResultsUiRouteAPI       = "scan_results_ui_route"
 	cveApplicabilityInputApiUrl = "/xray/api/v1/internal/cve_applicability_input_vulnerabilities"
 )
 
@@ -88,6 +92,17 @@ type MockServerParams struct {
 	ReturnMsi string
 	// Xsc/Watch/Resource Api
 	ReturnMockPlatformWatches xrayutils.ResourcesWatchesBody
+	// Xsc/Scan-cdx/Upload Api, the repository and path of the uploaded results (the response of the upload)
+	CdxUploadRepo string
+	CdxUploadPath string
+	// Artifact/Status Api, the overall status returned on each poll (the last one is repeated)
+	ArtifactStatuses []string
+	// Xsc/Gitinfo/ScanResultsUiRoute Api, the url returned once the record of the uploaded results exists
+	ScanResultsUiRouteUrl string
+	// The first calls of the route answer 404 "record not found" (the record is not persisted yet)
+	ScanResultsUiRouteNotFoundCalls int
+	// The following calls answer with the record of a previous upload (re-scan of the same commit)
+	ScanResultsUiRoutePreviousUploadCalls int
 }
 
 // Mock Only Xsc server API (backward compatible)
@@ -159,6 +174,9 @@ func XrayServer(t *testing.T, params MockServerParams) (*httptest.Server, *confi
 			// The Analyzer Manager resolves the Xray version from this endpoint to decide between the
 			// unified JAS binary and the legacy per-scanner binaries, so it must not fall through to the
 			// Xsc handler's catch-all 404.
+			return
+		}
+		if handleScanResultsApis(t, params, apiCallCounts, w, r) {
 			return
 		}
 		if r.RequestURI == cveApplicabilityInputApiUrl && r.Method == http.MethodPost {
@@ -241,6 +259,40 @@ func XrayServer(t *testing.T, params MockServerParams) (*httptest.Server, *confi
 		getXscServerApiHandler(t, params)(w, r)
 	})
 	return serverMock, serverDetails, &apiCallCounts
+}
+
+// Mock the APIs used to upload the scan results (CDX) and to get their scan results UI route, returns true if the request was handled.
+func handleScanResultsApis(t *testing.T, params MockServerParams, apiCallCounts map[string]int, w http.ResponseWriter, r *http.Request) bool {
+	switch {
+	case params.CdxUploadPath != "" && strings.HasSuffix(r.URL.Path, "scan-cdx/upload"):
+		apiCallCounts[CdxUploadAPI]++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		assert.NoError(t, json.NewEncoder(w).Encode(xscservices.UploadScanCdxResponse{Repository: params.CdxUploadRepo, Path: params.CdxUploadPath}))
+	case len(params.ArtifactStatuses) > 0 && strings.HasSuffix(r.URL.Path, "artifact/status"):
+		apiCallCounts[ArtifactStatusAPI]++
+		status := params.ArtifactStatuses[min(apiCallCounts[ArtifactStatusAPI], len(params.ArtifactStatuses))-1]
+		_, err := fmt.Fprintf(w, `{"overall": {"status": "%s"}}`, status)
+		assert.NoError(t, err)
+	case params.ScanResultsUiRouteUrl != "" && strings.HasSuffix(r.URL.Path, "gitinfo/scanResultsUiRoute"):
+		apiCallCounts[ScanResultsUiRouteAPI]++
+		calls := apiCallCounts[ScanResultsUiRouteAPI]
+		if calls <= params.ScanResultsUiRouteNotFoundCalls {
+			w.WriteHeader(http.StatusNotFound)
+			_, err := w.Write([]byte(`"record not found"`))
+			assert.NoError(t, err)
+			return true
+		}
+		path := params.CdxUploadPath
+		if calls <= params.ScanResultsUiRouteNotFoundCalls+params.ScanResultsUiRoutePreviousUploadCalls {
+			path = "previous-run/" + path
+		}
+		_, err := fmt.Fprintf(w, `{"url": "%s", "path": "%s/%s"}`, params.ScanResultsUiRouteUrl, params.CdxUploadRepo, path)
+		assert.NoError(t, err)
+	default:
+		return false
+	}
+	return true
 }
 
 func CreateDummyApplicabilityRule(cve string, applicableStatus jasutils.ApplicabilityStatus) *sarif.ReportingDescriptor {

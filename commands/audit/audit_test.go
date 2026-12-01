@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CycloneDX/cyclonedx-go"
 	commonCommands "github.com/jfrog/jfrog-cli-core/v2/common/commands"
@@ -35,6 +36,7 @@ import (
 	"github.com/jfrog/jfrog-cli-security/utils/results"
 	"github.com/jfrog/jfrog-cli-security/utils/results/conversion"
 	"github.com/jfrog/jfrog-cli-security/utils/techutils"
+	"github.com/jfrog/jfrog-cli-security/utils/xsc"
 
 	"github.com/jfrog/jfrog-cli-core/v2/common/format"
 	coreTests "github.com/jfrog/jfrog-cli-core/v2/utils/tests"
@@ -2348,4 +2350,74 @@ func TestProcessScanResultsSetsUploadedArtifactPath(t *testing.T) {
 
 	require.NoError(t, cmdResults.GetErrors())
 	assert.Equal(t, "frogbot/git.example.com:8443/collection/repo/main/commits/source_code.cdx.json", cmdResults.UploadedArtifactPath)
+}
+
+func newUiRouteAuditParams(serverDetails *config.ServerDetails) *AuditParams {
+	return NewAuditParams().
+		SetGraphBasicParams((&AuditBasicParams{}).SetServerDetails(serverDetails).SetXrayVersion(utils.XrayCdxUploadMinVersion)).
+		SetUploadCdxResults(true).
+		SetRtResultRepository("frogbot").
+		SetGitContext(&validations.TestMockGitInfo)
+}
+
+func newUiRouteMockParams() validations.MockServerParams {
+	return validations.MockServerParams{
+		XrayVersion:           utils.XrayCdxUploadMinVersion,
+		CdxUploadRepo:         "frogbot",
+		CdxUploadPath:         "git.example.com/org/repo/main/commits/source_code.cdx.json",
+		ArtifactStatuses:      []string{"SCANNING"},
+		ScanResultsUiRouteUrl: validations.TestPlatformUrl + "ui/scans-list/git-repos-scans/repo",
+	}
+}
+
+func setUiRoutePolling(t *testing.T, interval, timeout time.Duration) {
+	prevInterval, prevTimeout := xsc.UiRoutePollingInterval, xsc.UiRoutePollingTimeout
+	t.Cleanup(func() { xsc.UiRoutePollingInterval, xsc.UiRoutePollingTimeout = prevInterval, prevTimeout })
+	xsc.UiRoutePollingInterval, xsc.UiRoutePollingTimeout = interval, timeout
+}
+
+// Xray creates the record of the upload while the scan is running, the scan may be SCANNING before that:
+// the route answers 404 "record not found" or (re-scan of the same commit) the record of the previous upload.
+func TestProcessScanResultsSetsResultsPlatformUrlWhenRecordIsNotPersistedYet(t *testing.T) {
+	testCases := []struct {
+		name           string
+		notFoundCalls  int
+		previousCalls  int
+		expectedRoutes int
+	}{
+		{name: "record exists immediately", expectedRoutes: 1},
+		{name: "record not found", notFoundCalls: 2, expectedRoutes: 3},
+		{name: "previous upload record", previousCalls: 2, expectedRoutes: 3},
+		{name: "record not found and then previous upload record", notFoundCalls: 1, previousCalls: 1, expectedRoutes: 3},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			setUiRoutePolling(t, 10*time.Millisecond, 5*time.Second)
+			params := newUiRouteMockParams()
+			params.ScanResultsUiRouteNotFoundCalls, params.ScanResultsUiRoutePreviousUploadCalls = tc.notFoundCalls, tc.previousCalls
+			mockServer, serverDetails, apiCallCounts := validations.XrayServer(t, params)
+			defer mockServer.Close()
+
+			cmdResults := processScanResults(newUiRouteAuditParams(serverDetails), results.NewCommandResults(utils.SourceCode))
+
+			require.NoError(t, cmdResults.GetErrors())
+			assert.Equal(t, params.ScanResultsUiRouteUrl, cmdResults.ResultsPlatformUrl)
+			assert.Equal(t, tc.expectedRoutes, (*apiCallCounts)[validations.ScanResultsUiRouteAPI])
+		})
+	}
+}
+
+// The record is never persisted: stop retrying after the timeout, the results are not affected (only the URL is missing).
+func TestProcessScanResultsSkipsResultsPlatformUrlWhenRecordIsNeverPersisted(t *testing.T) {
+	setUiRoutePolling(t, 10*time.Millisecond, 100*time.Millisecond)
+	params := newUiRouteMockParams()
+	params.ScanResultsUiRouteNotFoundCalls = 1 << 20
+	mockServer, serverDetails, apiCallCounts := validations.XrayServer(t, params)
+	defer mockServer.Close()
+
+	cmdResults := processScanResults(newUiRouteAuditParams(serverDetails), results.NewCommandResults(utils.SourceCode))
+
+	require.NoError(t, cmdResults.GetErrors())
+	assert.Empty(t, cmdResults.ResultsPlatformUrl)
+	assert.Greater(t, (*apiCallCounts)[validations.ScanResultsUiRouteAPI], 1)
 }
