@@ -2352,3 +2352,52 @@ func TestProcessScanResultsSetsUploadedArtifactPath(t *testing.T) {
 	require.NoError(t, cmdResults.GetErrors())
 	assert.Equal(t, "frogbot/git.example.com:8443/collection/repo/main/commits/source_code.cdx.json", cmdResults.UploadedArtifactPath)
 }
+
+func newUiRouteAuditParams(serverDetails *config.ServerDetails) *AuditParams {
+	return NewAuditParams().
+		SetGraphBasicParams((&AuditBasicParams{}).SetServerDetails(serverDetails).SetXrayVersion(utils.XrayCdxUploadMinVersion)).
+		SetUploadCdxResults(true).
+		SetRtResultRepository("frogbot").
+		SetGitContext(&validations.TestMockGitInfo)
+}
+
+// Without a violation context, the UI route is requested only after the scan is done.
+// Xray creates the record of the upload while the scan is running: before that the route answers 404 "record not found".
+func TestProcessScanResultsSetsResultsPlatformUrlAfterScanDone(t *testing.T) {
+	mockServer, serverDetails, apiCallCounts := validations.XrayServer(t, validations.MockServerParams{
+		XrayVersion:   utils.XrayCdxUploadMinVersion,
+		CdxUploadRepo: "frogbot",
+		CdxUploadPath: "git.example.com/org/repo/main/commits/source_code.cdx.json",
+		// First poll: still scanning, second: done (one polling interval).
+		ArtifactStatuses:                   []string{"SCANNING", "DONE"},
+		ScanResultsUiRouteUrl:              validations.TestPlatformUrl + "ui/scans-list/git-repos-scans/repo",
+		ScanResultsUiRouteAfterStatusPolls: 2,
+	})
+	defer mockServer.Close()
+
+	cmdResults := processScanResults(newUiRouteAuditParams(serverDetails), results.NewCommandResults(utils.SourceCode))
+
+	require.NoError(t, cmdResults.GetErrors())
+	assert.Equal(t, validations.TestPlatformUrl+"ui/scans-list/git-repos-scans/repo", cmdResults.ResultsPlatformUrl)
+	assert.Equal(t, 2, (*apiCallCounts)[validations.ArtifactStatusAPI])
+	assert.Equal(t, 1, (*apiCallCounts)[validations.ScanResultsUiRouteAPI], "the route must be requested once, after the scan is done")
+}
+
+// The scan failed before Xray persisted the results: no URL and a single request, without waiting for a record that will not be created.
+func TestProcessScanResultsFailedScanSkipsResultsPlatformUrl(t *testing.T) {
+	mockServer, serverDetails, apiCallCounts := validations.XrayServer(t, validations.MockServerParams{
+		XrayVersion:                        utils.XrayCdxUploadMinVersion,
+		CdxUploadRepo:                      "frogbot",
+		CdxUploadPath:                      "git.example.com/org/repo/main/commits/source_code.cdx.json",
+		ArtifactStatuses:                   []string{"FAILED"},
+		ScanResultsUiRouteUrl:              validations.TestPlatformUrl + "ui/scans-list/git-repos-scans/repo",
+		ScanResultsUiRouteAfterStatusPolls: 2,
+	})
+	defer mockServer.Close()
+
+	cmdResults := processScanResults(newUiRouteAuditParams(serverDetails), results.NewCommandResults(utils.SourceCode))
+
+	require.NoError(t, cmdResults.GetErrors())
+	assert.Empty(t, cmdResults.ResultsPlatformUrl)
+	assert.Equal(t, 1, (*apiCallCounts)[validations.ScanResultsUiRouteAPI])
+}
