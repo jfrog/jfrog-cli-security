@@ -40,7 +40,7 @@ reviews:
         Suggested dependency fixes. A remediation applies only to its own ecosystem and must produce a change that ecosystem's manifest or lockfile can accept. Do not suggest a fix that drops unrelated dependencies or changes versions the scan did not flag.
     - path: "policy/**/*.go"
       instructions: |
-        Policy and violation handling. Converting Xray violations must keep the fields reports, watches, and ignore rules use. A failed policy fetch or an empty violation list must not be reported as a successful clean scan.
+        Policy and violation handling. Converting Xray violations must keep the fields reports, watches, and ignore rules use. A failed policy fetch must not be reported as a successful clean scan. A successful fetch and completed scan with an empty violation list is a valid clean result.
     - path: "utils/results/**/*.go"
       instructions: |
         Scan result models and conversions to SARIF, CycloneDX, tables, and summaries. Output fields that callers parse stay stable. A vulnerability, violation, or license finding present in the scan result stays present in each output format.
