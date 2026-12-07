@@ -409,6 +409,6 @@ func TestReadAndRemoveDepTreeOutput(t *testing.T) {
 		content, err := readAndRemoveDepTreeOutput(filepath.Join(t.TempDir(), gradleDepTreeOutputFile))
 		assert.Nil(t, content)
 		assert.ErrorContains(t, err, "did not create the expected output file")
-		assert.ErrorContains(t, err, "--no-build-cache")
+		assert.ErrorContains(t, err, "JFROG_CLI_LOG_LEVEL=DEBUG")
 	})
 }

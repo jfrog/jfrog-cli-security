@@ -205,8 +205,7 @@ func readAndRemoveDepTreeOutput(outputFilePath string) (outputFileContent []byte
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, errorutils.CheckErrorf("gradle-dep-tree did not create the expected output file '%s' although Gradle completed successfully. "+
-				"This usually means the 'generateDepTrees' task was skipped, restored from the Gradle build cache or considered up-to-date. "+
-				"Try running the Gradle command with '--no-build-cache' or '--rerun-tasks', or disabling 'org.gradle.caching' (original error: %s)", outputFilePath, err.Error())
+				"The 'generateDepTrees' task may have been skipped. Re-run with JFROG_CLI_LOG_LEVEL=DEBUG to see the Gradle command and its output (original error: %s)", outputFilePath, err.Error())
 		}
 		return nil, errorutils.CheckError(err)
 	}
