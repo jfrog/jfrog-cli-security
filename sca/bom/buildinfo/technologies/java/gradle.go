@@ -29,6 +29,8 @@ const (
 	gradleDepTreeInitFile   = "gradledeptree.init"
 	gradleDepTreeOutputFile = "gradledeptree.out"
 	gradleNoCacheFlag       = "-Dorg.gradle.configuration-cache=false"
+	// Disable the Gradle build cache, a cache hit may skip the task action that writes the output file.
+	gradleNoBuildCacheFlag  = "--no-build-cache"
 	gradleDepTreeInitScript = `initscript {
 	repositories { %s
 		mavenCentral()
@@ -177,6 +179,7 @@ func (gdt *gradleDepTreeManager) execGradleDepTree(depTreeDir string) (outputFil
 		"generateDepTrees", "-I", filepath.Join(depTreeDir, gradleDepTreeInitFile),
 		"-q",
 		gradleNoCacheFlag,
+		gradleNoBuildCacheFlag,
 		fmt.Sprintf("-Dcom.jfrog.depsTreeOutputFile=%s", outputFilePath),
 		"-Dcom.jfrog.includeAllBuildFiles=true",
 		fmt.Sprintf("-Dcom.jfrog.includeIncludedBuilds=%t", gdt.useIncludedBuilds),
@@ -193,12 +196,21 @@ func (gdt *gradleDepTreeManager) execGradleDepTree(depTreeDir string) (outputFil
 	if output, err := buildGradleExecCommand(gradleExecPath, gdt.useWrapper, tasks).CombinedOutput(); err != nil {
 		return nil, errorutils.CheckErrorf("error running gradle-dep-tree: %s\n%s", err.Error(), string(output))
 	}
-	defer func() {
-		err = errors.Join(err, errorutils.CheckError(os.Remove(outputFilePath)))
-	}()
+	return readAndRemoveDepTreeOutput(outputFilePath)
+}
+
+// readAndRemoveDepTreeOutput reads the summary file written by the gradle-dep-tree plugin and removes it.
+func readAndRemoveDepTreeOutput(outputFilePath string) (outputFileContent []byte, err error) {
 	outputFileContent, err = os.ReadFile(outputFilePath)
-	err = errorutils.CheckError(err)
-	return
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, errorutils.CheckErrorf("gradle-dep-tree did not create the expected output file '%s' although Gradle completed successfully. "+
+				"This usually means the 'generateDepTrees' task was skipped, restored from the Gradle build cache or considered up-to-date. "+
+				"Try running the Gradle command with '--no-build-cache' or '--rerun-tasks', or disabling 'org.gradle.caching' (original error: %s)", outputFilePath, err.Error())
+		}
+		return nil, errorutils.CheckError(err)
+	}
+	return outputFileContent, errorutils.CheckError(os.Remove(outputFilePath))
 }
 
 func getDepTreeArtifactoryRepository(remoteRepo string, server *config.ServerDetails, isCurationCmd bool) (string, error) {

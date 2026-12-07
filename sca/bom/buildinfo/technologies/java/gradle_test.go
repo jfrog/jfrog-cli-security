@@ -394,3 +394,21 @@ func TestCreateDepTreeScriptWithCurationEmptyRepo(t *testing.T) {
 	assert.Equal(t, fmt.Sprintf(gradleDepTreeInitScript, "", gradleDepTreeJarPath, ""), string(content))
 	assert.NotContains(t, string(content), "api/curation/audit")
 }
+
+func TestReadAndRemoveDepTreeOutput(t *testing.T) {
+	t.Run("file exists", func(t *testing.T) {
+		outputFile := filepath.Join(t.TempDir(), gradleDepTreeOutputFile)
+		assert.NoError(t, os.WriteFile(outputFile, []byte("content"), 0600))
+		content, err := readAndRemoveDepTreeOutput(outputFile)
+		assert.NoError(t, err)
+		assert.Equal(t, "content", string(content))
+		assert.NoFileExists(t, outputFile)
+	})
+
+	t.Run("file missing", func(t *testing.T) {
+		content, err := readAndRemoveDepTreeOutput(filepath.Join(t.TempDir(), gradleDepTreeOutputFile))
+		assert.Nil(t, content)
+		assert.ErrorContains(t, err, "did not create the expected output file")
+		assert.ErrorContains(t, err, "--no-build-cache")
+	})
+}
