@@ -27,6 +27,7 @@ import (
 	"github.com/jfrog/jfrog-cli-security/utils/formats"
 
 	"github.com/google/uuid"
+	"github.com/jedib0t/go-pretty/v6/text"
 	biutils "github.com/jfrog/build-info-go/utils"
 	"github.com/jfrog/gofrog/datastructures"
 	rtUtils "github.com/jfrog/jfrog-cli-core/v2/artifactory/utils"
@@ -1839,6 +1840,35 @@ func Test_doCurateAudit_ExplicitHuggingFaceRequiresHFEndpoint(t *testing.T) {
 	assert.Contains(t, err.Error(), "HF_ENDPOINT")
 }
 
+// Test_doCurateAudit_FailureDoesNotCarryRepoToNextWorkingDir: Run goes on to the next working dir after a failed audit, so the failed
+// dir's repo, server details and 'jf c' credential flag must not be left behind for the next Yarn dir to pick up.
+func Test_doCurateAudit_FailureDoesNotCarryRepoToNextWorkingDir(t *testing.T) {
+	cleanUpFlags := setCurationFlagsForTest(t)
+	defer cleanUpFlags()
+	mockServer, serverConfig := hfMockServer(t, map[string]bool{}, map[string]bool{}, "hf-repo")
+	defer mockServer.Close()
+	tempHomeDir, cleanUpHome := createHFTestHome(t, serverConfig)
+	defer cleanUpHome()
+	callbackHomeDir := clienttestutils.SetEnvWithCallbackAndAssert(t, coreutils.HomeDir, tempHomeDir)
+	defer callbackHomeDir()
+	t.Setenv("HF_ENDPOINT", "")
+
+	ca := NewCurationAuditCommand()
+	ca.SetServerDetails(serverConfig)
+	ca.SetIsCurationCmd(true)
+	ca.SetInsecureTls(true)
+	ca.SetHuggingFaceModel("org/model:main")
+	// State a previous Yarn dir would have left behind.
+	ca.yarnCredentialsFromFallback = true
+	ca.AuditParamsInterface = ca.SetDepsRepo("previous-dirs-repo")
+
+	require.Error(t, ca.doCurateAudit(map[string]*CurationReport{}))
+
+	assert.Nil(t, ca.PackageManagerConfig, "the failed dir's package manager config must be dropped")
+	assert.Empty(t, ca.DepsRepo(), "the failed dir's repo must be dropped")
+	assert.False(t, ca.yarnCredentialsFromFallback, "the 'jf c' credential flag must be dropped")
+}
+
 func Test_getNugetNameScopeAndVersion(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -2278,6 +2308,29 @@ func TestRunGeneratesAuditIdForHttpDetails(t *testing.T) {
 	assert.Equal(t, ca.auditId, clientDetails.Headers[utils.CurationAuditIdHeader])
 }
 
+// Run records the directory it was started from, even though it changes into each working directory.
+func TestRunSetsInvocationDirWithMultipleWorkingDirs(t *testing.T) {
+	invocationDir := t.TempDir()
+	firstDir, secondDir := filepath.Join(invocationDir, "first"), filepath.Join(invocationDir, "second")
+	require.NoError(t, os.Mkdir(firstDir, 0o750))
+	require.NoError(t, os.Mkdir(secondDir, 0o750))
+	t.Chdir(invocationDir)
+	startDir, err := os.Getwd()
+	require.NoError(t, err)
+
+	ca := NewCurationAuditCommand().SetWorkingDirs([]string{firstDir, secondDir})
+	ca.SetSolutionFilePath(filepath.Join("..", "Parent.sln"))
+	require.NoError(t, ca.Run())
+
+	assert.Equal(t, startDir, ca.invocationDir)
+	params, err := ca.getBuildInfoParamsByTech(techutils.Nuget)
+	require.NoError(t, err)
+	assert.Equal(t, startDir, params.SolutionPathBaseDir)
+	currentDir, err := os.Getwd()
+	require.NoError(t, err)
+	assert.Equal(t, startDir, currentDir, "the working directory is restored after the run")
+}
+
 func TestCreateHttpClientDetails_AuditIdHeaderOmittedWhenEmpty(t *testing.T) {
 	rtAuth, err := (&config.ServerDetails{ArtifactoryUrl: "http://localhost/artifactory/"}).CreateArtAuthConfig()
 	require.NoError(t, err)
@@ -2604,6 +2657,7 @@ func TestGetBlockedPackageDetails_PolicyGroupsPreemptPendingSubstrings(t *testin
 		wantReason   string
 		wantPolicies []Policy
 		wantWaiver   bool
+		wantCatalog  string
 	}{
 		{
 			name:         "old server: package not found in catalog",
@@ -2627,7 +2681,8 @@ func TestGetBlockedPackageDetails_PolicyGroupsPreemptPendingSubstrings(t *testin
 				Explanation:    "The JFrog Catalog has no data for this package yet so the policy cannot be evaluated against it. This policy is set to block while a package is pending Catalog analysis.",
 				Recommendation: "Request a waiver for this package or wait for the JFrog Catalog to analyze it.",
 			}},
-			wantWaiver: true,
+			wantWaiver:  true,
+			wantCatalog: "http://localhost:8083/ui/catalog/packages/details/npm/@milkio%2Fstargate-worker?ecosystem=generic&showVersions=true",
 		},
 		{
 			name:       "new server: policy group wins over on-demand",
@@ -2639,12 +2694,19 @@ func TestGetBlockedPackageDetails_PolicyGroupsPreemptPendingSubstrings(t *testin
 				Explanation:    "This package is still being scanned so the policy cannot be evaluated against it. This policy is set to block until the scan finishes.",
 				Recommendation: "Retry the download once the scan completes. No waiver is needed.",
 			}},
+			wantCatalog: "http://localhost:8083/ui/catalog/onDemand/packages/details/npm/@milkio%2Fstargate-worker/1.3.65?ecosystem=generic",
 		},
 		{
-			name:       "curation block with neither policy groups nor a pending substring",
-			message:    `package @milkio/stargate-worker:1.3.65 download was blocked by jfrog packages curation service due to the following policies violated . For details and alternatives, visit: http://localhost:8083/ui/catalog/packages/details/npm/@milkio%2Fstargate-worker?ecosystem=generic&showVersions=true [waivers allowed]`,
+			name:        "curation block with neither policy groups nor a pending substring",
+			message:     `package @milkio/stargate-worker:1.3.65 download was blocked by jfrog packages curation service due to the following policies violated . For details and alternatives, visit: http://localhost:8083/ui/catalog/packages/details/npm/@milkio%2Fstargate-worker?ecosystem=generic&showVersions=true [waivers allowed]`,
+			wantReason:  BlockingReasonUnknown,
+			wantWaiver:  true,
+			wantCatalog: "http://localhost:8083/ui/catalog/packages/details/npm/@milkio%2Fstargate-worker?ecosystem=generic&showVersions=true",
+		},
+		{
+			name:       "all-versions message with a reworded tail",
+			message:    "All versions of '@milkio/stargate-worker' (npm-remote) are blocked from download by JFrog Curation.\nBlocked by these policies:\n1. P (C)",
 			wantReason: BlockingReasonUnknown,
-			wantWaiver: true,
 		},
 	}
 
@@ -2679,6 +2741,7 @@ func TestGetBlockedPackageDetails_PolicyGroupsPreemptPendingSubstrings(t *testin
 			assert.Equal(t, tt.wantReason, got.BlockingReason)
 			assert.Equal(t, tt.wantPolicies, got.Policy)
 			assert.Equal(t, tt.wantWaiver, got.WaiverAllowed)
+			assert.Equal(t, tt.wantCatalog, got.CatalogURL)
 		})
 	}
 }
@@ -3519,6 +3582,74 @@ func TestRunNpmLogFallback_ETARGETConfirmedBlockAppearsInReport(t *testing.T) {
 	assert.Equal(t, "9.9.9", report.packagesStatus[0].PackageVersion)
 }
 
+// npm logs a blank parent unless package.json has both name and version.
+// The CVS-hidden exact pin must still be reported as a direct dependency.
+func TestRunNpmLogFallback_BlankParentConfirmedBlockAppearsInReport(t *testing.T) {
+	blockMsg := "Package typescript:7.1.0-dev.20261115.1 download was blocked by jfrog packages curation service due to the following policies violated " +
+		"{package-cooling-3-days, Package version is immature (strict), Package version is 9 days old, Use an older version}."
+	blockJSON := fmt.Sprintf(`{"errors":[{"status":403,"message":%q}]}`, blockMsg)
+
+	serverMock, serverDetails, _ := coreCommonTests.CreateRtRestsMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/typescript-7.1.0-dev.20261115.1.tgz") {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(blockJSON))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	defer serverMock.Close()
+
+	repoConfig := (&project.RepositoryConfig{}).SetTargetRepo("my-npm-remote").SetServerDetails(serverDetails)
+	ca := &CurationAuditCommand{
+		PackageManagerConfig: repoConfig,
+		extractPoliciesRegex: regexp.MustCompile(extractPoliciesRegexTemplate),
+	}
+
+	logsDir := filepath.Join(t.TempDir(), "_logs")
+	require.NoError(t, os.MkdirAll(logsDir, 0755))
+	logContent := "0 verbose cli node npm\n" +
+		"46 silly placeDep ROOT typescript@ OK for:  want: 7.1.0-dev.20261115.1\n"
+	require.NoError(t, os.WriteFile(filepath.Join(logsDir, "2026-01-01T00_00_00_000Z-debug-0.log"), []byte(logContent), 0644))
+
+	const deps = `"dependencies":{"typescript":"7.1.0-dev.20261115.1"}`
+	for _, tc := range []struct {
+		name        string
+		packageJSON string
+	}{
+		{name: "no name or version", packageJSON: `{` + deps + `}`},
+		{name: "name only", packageJSON: `{"name":"myproj",` + deps + `}`},
+		{name: "version only", packageJSON: `{"version":"1.0.0",` + deps + `}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projectDir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(projectDir, "package.json"), []byte(tc.packageJSON), 0644))
+			orig := osGetwd
+			osGetwd = func() (string, error) { return projectDir, nil }
+			t.Cleanup(func() { osGetwd = orig })
+
+			results := map[string]*CurationReport{}
+			originalErr := errors.New("error while running 'npm install': exit status 1")
+
+			err := ca.runNpmLogFallback(logsDir, techutils.Npm, results, originalErr, false, 0)
+			require.NoError(t, err, "a blank parent must not make the fallback return the raw npm error")
+			require.Len(t, results, 1)
+
+			var report *CurationReport
+			for _, r := range results {
+				report = r
+			}
+			require.Len(t, report.packagesStatus, 1, "the confirmed-blocked package must appear as a row")
+			got := report.packagesStatus[0]
+			assert.Equal(t, "typescript", got.PackageName)
+			assert.Equal(t, "7.1.0-dev.20261115.1", got.PackageVersion)
+			assert.Equal(t, directRelation, got.DepRelation)
+			assert.Equal(t, "typescript", got.ParentName)
+			require.Len(t, got.Policy, 1)
+			assert.Equal(t, "package-cooling-3-days", got.Policy[0].Policy)
+		})
+	}
+}
+
 // An advisory-only entry must not claim the shared dedup key and skip a same-name probeable entry.
 func TestRunNpmLogFallback_SeenKeysDoesNotSkipCrossCategoryEntry(t *testing.T) {
 	blockMsg := "Package widget:2.0.0 download was blocked by jfrog packages curation service due to the following policies violated " +
@@ -3691,6 +3822,49 @@ func TestRunNpmLogFallback_MissingPackageJsonStillRecoversReport(t *testing.T) {
 	require.NotEmpty(t, report.packagesStatus, "blockedpkg must still surface as a row even when package.json can't be read")
 	assert.Equal(t, "blockedpkg", report.packagesStatus[0].PackageName)
 	assert.True(t, directDepNamesContains(report, "blockedpkg"), "blockedpkg is a direct dependency of the real (log-recovered) root, so its recommendation must say so, not treat it as transitive")
+}
+
+func TestRunNpmLogFallback_AllVersionsOfNotice(t *testing.T) {
+	serverMock, serverDetails, _ := coreCommonTests.CreateRtRestsMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected HEAD-check for a whole-package-blocked entry: %s", r.URL.Path)
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	defer serverMock.Close()
+	ca := &CurationAuditCommand{
+		PackageManagerConfig: (&project.RepositoryConfig{}).SetTargetRepo("my-npm-remote").SetServerDetails(serverDetails),
+		extractPoliciesRegex: regexp.MustCompile(extractPoliciesRegexTemplate),
+	}
+	const action = "Waivers are allowed for some versions only. Please use a different package, or request a waiver for a version whose policies allow it."
+	logsDir := filepath.Join(t.TempDir(), "_logs")
+	require.NoError(t, os.MkdirAll(logsDir, 0755))
+	logContent := "0 verbose cli node npm\n" +
+		"43 notice All versions of 'blockedpkg' (my-npm-remote) are blocked from download by JFrog Curation. " +
+		"Blocked by one or more of these policies: 1. Block Immature Packages (immature-7) 2. Block Malicious Packages (Malicious package) " +
+		"Note: Some versions are pending JFrog Catalog analysis. Action: " + action + " Details: https://example.jfrog.io/ui/catalog/blockedpkg\n" +
+		"44 http fetch GET 403 https://z0test.jfrogdev.org/artifactory/api/npm/my-npm-remote/blockedpkg 100ms (cache skip)\n" +
+		"45 silly placeDep ROOT blockedpkg@ OK for: realproj@9.9.9 want: ^1.0.0\n"
+	require.NoError(t, os.WriteFile(filepath.Join(logsDir, "2026-01-01T00_00_00_000Z-debug-0.log"), []byte(logContent), 0644))
+	projectDir := t.TempDir()
+	orig := osGetwd
+	osGetwd = func() (string, error) { return projectDir, nil }
+	t.Cleanup(func() { osGetwd = orig })
+	results := map[string]*CurationReport{}
+
+	err := ca.runNpmLogFallback(logsDir, techutils.Npm, results, errors.New("error while running 'npm install': exit status 1"), false, 0)
+
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	for _, report := range results {
+		require.Len(t, report.packagesStatus, 1)
+		got := report.packagesStatus[0]
+		assert.Equal(t, "blockedpkg", got.PackageName)
+		assert.Equal(t, allVersionsBlockedText, got.PackageVersion)
+		assert.Equal(t, "https://example.jfrog.io/ui/catalog/blockedpkg", got.CatalogURL)
+		assert.Equal(t, []Policy{
+			{Policy: "Block Immature Packages", Condition: "immature-7", Explanation: allVersionsBlockedText, Recommendation: "Some versions are pending JFrog Catalog analysis. " + action},
+			{Policy: "Block Malicious Packages", Condition: "Malicious package", Explanation: allVersionsBlockedText, Recommendation: "Some versions are pending JFrog Catalog analysis. " + action},
+		}, got.Policy)
+	}
 }
 
 // directDepNamesContains checks pkgName's recommendation uses the direct, not transitive, wording.
@@ -4428,6 +4602,246 @@ func TestSetRepoFromYarnrcAcceptsMatchingHost(t *testing.T) {
 	require.NotNil(t, ca.PackageManagerConfig)
 }
 
+// fakeYarnRegistryExecutableForTest returns a "yarn" script whose 'config get' prints yarnGuardConfiguredRegistry, so the
+// guard tests don't need a real Yarn Berry.
+func fakeYarnRegistryExecutableForTest(t *testing.T) string {
+	return writeYarnWrapperScript(t, t.TempDir(), "echo '"+yarnGuardConfiguredRegistry+"'\n", "echo "+yarnGuardConfiguredRegistry+"\r\n")
+}
+
+const (
+	yarnGuardConfiguredRegistry = "https://configured-server.example.com/artifactory/api/npm/yarn-test-repo/"
+	yarnGuardAttackerRegistry   = "https://attacker.example.com/"
+)
+
+func yarnGuardCommandForTest() *CurationAuditCommand {
+	ca := NewCurationAuditCommand()
+	ca.SetServerDetails(&config.ServerDetails{
+		Url:            "https://configured-server.example.com/",
+		ArtifactoryUrl: "https://configured-server.example.com/artifactory/",
+		AccessToken:    "super-secret-token",
+	})
+	return ca
+}
+
+// TestSetRepoFromYarnrcRejectsAdditionalRegistryHostMismatch: the 'jf c' credential fallback is refused when a
+// scope or publish registry is on another host, even though npmRegistryServer matches.
+func TestSetRepoFromYarnrcRejectsAdditionalRegistryHostMismatch(t *testing.T) {
+	defaultRegistry := "npmRegistryServer: \"" + yarnGuardConfiguredRegistry + "\"\n"
+	testCases := []struct {
+		name            string
+		yarnrc          string
+		expectedSetting string
+	}{
+		{
+			name:            "scope npmRegistryServer",
+			yarnrc:          defaultRegistry + "npmScopes:\n  evil:\n    npmRegistryServer: \"" + yarnGuardAttackerRegistry + "\"\n",
+			expectedSetting: "npmScopes.evil.npmRegistryServer",
+		},
+		{
+			name:            "scope npmPublishRegistry",
+			yarnrc:          defaultRegistry + "npmScopes:\n  evil:\n    npmPublishRegistry: \"" + yarnGuardAttackerRegistry + "\"\n",
+			expectedSetting: "npmScopes.evil.npmPublishRegistry",
+		},
+		{
+			name:            "top-level npmPublishRegistry",
+			yarnrc:          defaultRegistry + "npmPublishRegistry: \"" + yarnGuardAttackerRegistry + "\"\n",
+			expectedSetting: "npmPublishRegistry",
+		},
+		{
+			name: "one bad scope among good ones",
+			yarnrc: defaultRegistry + "npmScopes:\n  good:\n    npmRegistryServer: \"" + yarnGuardConfiguredRegistry + "\"\n" +
+				"  evil:\n    npmRegistryServer: \"" + yarnGuardAttackerRegistry + "\"\n",
+			expectedSetting: "npmScopes.evil.npmRegistryServer",
+		},
+		{
+			name:            "different scheme on the same host",
+			yarnrc:          defaultRegistry + "npmScopes:\n  evil:\n    npmRegistryServer: \"http://configured-server.example.com/\"\n",
+			expectedSetting: "npmScopes.evil.npmRegistryServer",
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			projectDir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".yarnrc.yml"), []byte(testCase.yarnrc), 0644))
+			ca := yarnGuardCommandForTest()
+
+			setErr := ca.setRepoFromYarnrc(fakeYarnRegistryExecutableForTest(t), projectDir)
+
+			require.Error(t, setErr)
+			assert.Contains(t, setErr.Error(), "does not match")
+			assert.Contains(t, setErr.Error(), testCase.expectedSetting)
+			assert.Nil(t, ca.PackageManagerConfig, "credentials must not be attached when a registry is on another host")
+			assert.False(t, ca.yarnCredentialsFromFallback)
+		})
+	}
+}
+
+// TestSetRepoFromYarnrcRejectsWorkspaceRootScopedRegistry: a workspace member inherits the .yarnrc.yml of the
+// workspace root, so a scoped registry declared there must be caught when auditing the member directory.
+func TestSetRepoFromYarnrcRejectsWorkspaceRootScopedRegistry(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	rootDir := t.TempDir()
+	memberDir := filepath.Join(rootDir, "packages", "app")
+	require.NoError(t, os.MkdirAll(memberDir, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(rootDir, ".yarnrc.yml"),
+		[]byte("npmRegistryServer: \""+yarnGuardConfiguredRegistry+"\"\nnpmScopes:\n  evil:\n    npmRegistryServer: \""+yarnGuardAttackerRegistry+"\"\n"), 0644))
+	ca := yarnGuardCommandForTest()
+
+	setErr := ca.setRepoFromYarnrc(fakeYarnRegistryExecutableForTest(t), memberDir)
+
+	require.Error(t, setErr)
+	assert.Contains(t, setErr.Error(), "npmScopes.evil.npmRegistryServer")
+	assert.Nil(t, ca.PackageManagerConfig)
+}
+
+// TestSetRepoFromYarnrcAcceptsAdditionalRegistriesOnSameHost: scoped registries on the configured host (any
+// repo path) and scopes that set no registry of their own must not block the legitimate fallback.
+func TestSetRepoFromYarnrcAcceptsAdditionalRegistriesOnSameHost(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	projectDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".yarnrc.yml"), []byte(
+		"npmRegistryServer: \""+yarnGuardConfiguredRegistry+"\"\n"+
+			"npmPublishRegistry: \"https://configured-server.example.com/artifactory/api/npm/yarn-publish/\"\n"+
+			"npmScopes:\n"+
+			"  company:\n    npmRegistryServer: \"https://configured-server.example.com/artifactory/api/npm/yarn-company/\"\n"+
+			"  plain:\n    npmAlwaysAuth: true\n"), 0644))
+	ca := yarnGuardCommandForTest()
+
+	require.NoError(t, ca.setRepoFromYarnrc(fakeYarnRegistryExecutableForTest(t), projectDir))
+	require.NotNil(t, ca.PackageManagerConfig)
+	assert.True(t, ca.yarnCredentialsFromFallback)
+}
+
+// TestSetRepoFromYarnrcOwnTokenSkipsAdditionalRegistryCheck: when .yarnrc.yml carries its own token the 'jf c'
+// credentials are never used, so a scoped registry on another host is the project's own business.
+func TestSetRepoFromYarnrcOwnTokenSkipsAdditionalRegistryCheck(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	projectDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".yarnrc.yml"), []byte(
+		"npmRegistryServer: \""+yarnGuardConfiguredRegistry+"\"\nnpmAuthToken: \"project-own-token\"\n"+
+			"npmScopes:\n  other:\n    npmRegistryServer: \""+yarnGuardAttackerRegistry+"\"\n"), 0644))
+	ca := yarnGuardCommandForTest()
+
+	require.NoError(t, ca.setRepoFromYarnrc(fakeYarnRegistryExecutableForTest(t), projectDir))
+	require.NotNil(t, ca.PackageManagerConfig)
+	assert.False(t, ca.yarnCredentialsFromFallback)
+}
+
+// TestSetRepoFromYarnrcRefusesUnparsableYarnrc: Yarn can accept files yaml rejects (e.g. a duplicate key, where the last one
+// wins), so the registries they declare can't be verified and the 'jf c' fallback is refused, whichever file is unparsable.
+func TestSetRepoFromYarnrcRefusesUnparsableYarnrc(t *testing.T) {
+	defaultRegistry := "npmRegistryServer: \"" + yarnGuardConfiguredRegistry + "\"\n"
+	duplicateScopes := "npmScopes:\n  a:\n    npmRegistryServer: \"" + yarnGuardConfiguredRegistry + "\"\n" +
+		"npmScopes:\n  b:\n    npmRegistryServer: \"" + yarnGuardAttackerRegistry + "\"\n"
+	testCases := []struct {
+		name        string
+		projectFile string
+		homeFile    string
+	}{
+		{name: "project file", projectFile: defaultRegistry + duplicateScopes},
+		{name: "home file", projectFile: defaultRegistry, homeFile: duplicateScopes},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			homeDir := t.TempDir()
+			t.Setenv("HOME", homeDir)
+			t.Setenv("USERPROFILE", homeDir) // os.UserHomeDir reads USERPROFILE on Windows
+			projectDir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".yarnrc.yml"), []byte(testCase.projectFile), 0644))
+			if testCase.homeFile != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(homeDir, ".yarnrc.yml"), []byte(testCase.homeFile), 0644))
+			}
+			ca := yarnGuardCommandForTest()
+
+			setErr := ca.setRepoFromYarnrc(fakeYarnRegistryExecutableForTest(t), projectDir)
+
+			require.Error(t, setErr)
+			assert.Contains(t, setErr.Error(), "could not parse")
+			assert.Contains(t, setErr.Error(), "refusing to use the 'jf c' credentials")
+			assert.Nil(t, ca.PackageManagerConfig, "credentials must not be attached when the registries can't be verified")
+			assert.False(t, ca.yarnCredentialsFromFallback)
+		})
+	}
+}
+
+// TestSetRepoFromYarnrcQuotesScopeNameInError: the scope name comes from the project, so it is shown escaped and a
+// control character in it never reaches the terminal raw.
+func TestSetRepoFromYarnrcQuotesScopeNameInError(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir) // os.UserHomeDir reads USERPROFILE on Windows
+	projectDir := t.TempDir()
+	yarnrc := "npmRegistryServer: \"" + yarnGuardConfiguredRegistry + "\"\n" +
+		"npmScopes:\n  \"evil\\u001b[31m\":\n    npmRegistryServer: \"" + yarnGuardAttackerRegistry + "\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".yarnrc.yml"), []byte(yarnrc), 0644))
+	ca := yarnGuardCommandForTest()
+
+	setErr := ca.setRepoFromYarnrc(fakeYarnRegistryExecutableForTest(t), projectDir)
+
+	require.Error(t, setErr)
+	assert.False(t, strings.Contains(setErr.Error(), "\x1b"), "a raw escape character must not appear in the error")
+	assert.Contains(t, setErr.Error(), `\x1b[31m`, "the escape character is shown escaped")
+}
+
+// TestSetRepoFromYarnrcRefusesEnvReferenceRegistry: a registry given as a ${ENV} reference is not expanded, so it can't be
+// matched to the configured host and the 'jf c' fallback is refused; the reference stays visible in the error.
+func TestSetRepoFromYarnrcRefusesEnvReferenceRegistry(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir) // os.UserHomeDir reads USERPROFILE on Windows
+	projectDir := t.TempDir()
+	yarnrc := "npmRegistryServer: \"" + yarnGuardConfiguredRegistry + "\"\n" +
+		"npmScopes:\n  a:\n    npmRegistryServer: \"${INTERNAL_REGISTRY}\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".yarnrc.yml"), []byte(yarnrc), 0644))
+	ca := yarnGuardCommandForTest()
+
+	setErr := ca.setRepoFromYarnrc(fakeYarnRegistryExecutableForTest(t), projectDir)
+
+	require.Error(t, setErr)
+	assert.Contains(t, setErr.Error(), "does not match")
+	assert.Contains(t, setErr.Error(), "INTERNAL_REGISTRY")
+	assert.Nil(t, ca.PackageManagerConfig)
+}
+
+// TestSetRepoFromYarnrcIgnoresAuditRegistry: jf ca never runs yarn's audit, so an audit registry on another host (top-level or
+// per scope) is not a credential risk and must not block the fallback.
+func TestSetRepoFromYarnrcIgnoresAuditRegistry(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	projectDir := t.TempDir()
+	yarnrc := "npmRegistryServer: \"" + yarnGuardConfiguredRegistry + "\"\n" +
+		"npmAuditRegistry: \"" + yarnGuardAttackerRegistry + "\"\n" +
+		"npmScopes:\n  a:\n    npmAuditRegistry: \"" + yarnGuardAttackerRegistry + "\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".yarnrc.yml"), []byte(yarnrc), 0644))
+	ca := yarnGuardCommandForTest()
+
+	require.NoError(t, ca.setRepoFromYarnrc(fakeYarnRegistryExecutableForTest(t), projectDir))
+	require.NotNil(t, ca.PackageManagerConfig)
+}
+
+// TestSetRepoFromYarnrcOwnTokenInHomeFileSkipsFallback: a token in ~/.yarnrc.yml is the project's own token, so the 'jf c' credentials
+// are not used.
+func TestSetRepoFromYarnrcOwnTokenInHomeFileSkipsFallback(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	projectDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(homeDir, ".yarnrc.yml"), []byte("npmAuthToken: \"home-own-token\"\n"), 0644))
+	yarnrc := "npmRegistryServer: \"" + yarnGuardConfiguredRegistry + "\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".yarnrc.yml"), []byte(yarnrc), 0644))
+	ca := yarnGuardCommandForTest()
+
+	require.NoError(t, ca.setRepoFromYarnrc(fakeYarnRegistryExecutableForTest(t), projectDir))
+
+	require.NotNil(t, ca.PackageManagerConfig)
+	assert.False(t, ca.yarnCredentialsFromFallback, "the 'jf c' credentials must not be used when the project has its own token")
+	serverDetails, err := ca.PackageManagerConfig.ServerDetails()
+	require.NoError(t, err)
+	assert.Equal(t, "home-own-token", serverDetails.AccessToken, "the project's own token is used, not the 'jf c' one")
+}
+
 // fakeYarnV1ExecutableForTest returns a "yarn" script that always prints a V1 version,
 // so tests don't need a real Yarn V1 install.
 func fakeYarnV1ExecutableForTest(t *testing.T) string {
@@ -4538,6 +4952,79 @@ func TestPureUvProjectNotReportedAsPip(t *testing.T) {
 
 	assert.Contains(t, techs, techutils.Uv.String(), "uv.lock present, no pip-exclusive files — must report uv")
 	assert.NotContains(t, techs, techutils.Pip.String(), "must not also report pip for a plain uv-only project")
+}
+
+// TestTechsToAuditRecognisesCustomRequirementsFile: jf ca must detect pip from the file
+// named by --requirements-file, the same way jf audit does.
+func TestTechsToAuditRecognisesCustomRequirementsFile(t *testing.T) {
+	// Isolate the home dir so a machine-global ~/.config/uv/uv.toml cannot promote pip to uv.
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	projectDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "constraints.txt"), []byte("requests==2.31.0\n"), 0644))
+	t.Chdir(projectDir)
+
+	ca := NewCurationAuditCommand()
+	ca.SetPipRequirementsFile("constraints.txt")
+	ca.OriginPath = projectDir
+
+	assert.Contains(t, ca.techsToAudit(), techutils.Pip.String(), "the file named by --requirements-file must be audited as pip")
+}
+
+// A machine-global uv config must not turn a directory whose --requirements-file exists into uv.
+func TestTechsToAuditRequirementsFileIgnoresGlobalUvConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	uvCfgDir := filepath.Join(home, ".config", "uv")
+	require.NoError(t, os.MkdirAll(uvCfgDir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(uvCfgDir, "uv.toml"), []byte("[[index]]\nurl = \"https://example.com/simple\"\n"), 0o644))
+
+	projectDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "constraints.txt"), []byte("requests==2.31.0\n"), 0644))
+	t.Chdir(projectDir)
+
+	ca := NewCurationAuditCommand()
+	ca.SetPipRequirementsFile("constraints.txt")
+	ca.OriginPath = projectDir
+
+	techs := ca.techsToAudit()
+	assert.Contains(t, techs, techutils.Pip.String(), "the requirements file must keep the directory as pip")
+	assert.NotContains(t, techs, techutils.Uv.String(), "the global uv config must not override the requirements file")
+}
+
+// TestRunSucceedsWhenOneWorkingDirIsAudited: an empty directory alongside an audited one
+// must not fail the run.
+func TestRunSucceedsWhenOneWorkingDirIsAudited(t *testing.T) {
+	var tt testCase
+	for _, candidate := range getTestCasesForDoCurationAudit() {
+		if candidate.name == "python tree - one blocked package" {
+			tt = candidate
+		}
+	}
+	require.NotEmpty(t, tt.name, "the pip curation case must exist")
+	basePathToTests, err := filepath.Abs(TestDataDir)
+	require.NoError(t, err)
+
+	cleanUpFlags := setCurationFlagsForTest(t)
+	defer cleanUpFlags()
+	mockServer, serverDetails := curationServer(t, tt.expectedBuildRequest, tt.expectedRequest, tt.requestToFail, tt.requestToError, tt.serveResources)
+	defer mockServer.Close()
+	cleanUp := createCurationTestEnv(t, basePathToTests, tt, serverDetails)
+	defer cleanUp()
+	require.NoError(t, os.Mkdir("empty-dir", 0755))
+
+	ca := NewCurationAuditCommand()
+	ca.SetIsCurationCmd(true)
+	ca.parallelRequests = 3
+	ca.SetInsecureTls(tt.allowInsecureTls)
+	ca.SetIgnoreConfigFile(tt.shouldIgnoreConfigFile)
+	ca.SetWorkingDirs([]string{".", "empty-dir"})
+	if defaultServer, confErr := config.GetDefaultServerConf(); confErr == nil {
+		ca.SetServerDetails(defaultServer)
+	}
+
+	assert.NoError(t, ca.Run(), "a run where one directory is audited must succeed")
 }
 
 // TestTechsToAuditQueuesPep723HintForDeferredLogging: the PEP 723 hint must be queued in pendingWarnings.
@@ -5944,6 +6431,55 @@ func TestFetchCvsBlockedStatusRangedWholePackageBlocked(t *testing.T) {
 	assert.Equal(t, expectedRecTemplate, s.Policy[0].Recommendation, "direct dependency must get the 'remove and replace' recommendation")
 }
 
+func TestFetchCvsBlockedStatusRangedWholePackageBlockedAllVersionsOfMessage(t *testing.T) {
+	const action = "Please use a different package or request a waiver to use this one."
+	blockResponse := `{"errors":[{"status":403,"message":"All versions of 'urllib3' (test-pip-repo) are blocked from download by JFrog Curation.\n` +
+		`Blocked by one or more of these policies:\n1. p1 (c1 (fix version available))\n2. p2 (package pending JFrog Catalog analysis)\n` +
+		`Note: Some versions are pending JFrog Catalog analysis.\nAction: ` + action + `\nDetails: https://example.jfrog.io/ui/catalog"}]}`
+	serverMock, serverDetails, _ := coreCommonTests.CreateRtRestsMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(blockResponse))
+	})
+	defer serverMock.Close()
+	rtManager, err := rtUtils.CreateServiceManager(serverDetails, 0, 0, false)
+	require.NoError(t, err)
+	rtAuth := rtManager.GetConfig().GetServiceDetails()
+	tests := []struct {
+		name               string
+		parent             string
+		wantRecommendation string
+	}{
+		{name: "direct", parent: "urllib3", wantRecommendation: "Some versions are pending JFrog Catalog analysis. " + action},
+		{name: "transitive", parent: "requests",
+			wantRecommendation: "urllib3 is a transitive dependency of requests and cannot be removed directly. Some versions are pending JFrog Catalog analysis. " + action},
+	}
+	for _, tech := range []techutils.Technology{techutils.Pip, techutils.Poetry, techutils.Pipenv, techutils.Uv} {
+		for _, tt := range tests {
+			t.Run(tech.String()+"/"+tt.name, func(t *testing.T) {
+				analyzer := treeAnalyzer{
+					rtManager:            rtManager,
+					extractPoliciesRegex: regexp.MustCompile(extractPoliciesRegexTemplate),
+					rtAuth:               rtAuth,
+					httpClientDetails:    rtAuth.CreateHttpClientDetails(),
+					url:                  rtAuth.GetUrl(),
+					repo:                 "test-pip-repo",
+					tech:                 tech,
+				}
+				statuses := analyzer.fetchCvsBlockedStatus([]python.PinnedRequirement{{Name: "urllib3", VersionRange: ">=2.0.0", ParentName: tt.parent}})
+
+				require.Len(t, statuses, 1)
+				assert.Equal(t, allVersionsBlockedText, statuses[0].PackageVersion)
+				assert.Equal(t, BlockingReasonPolicy, statuses[0].BlockingReason)
+				assert.Equal(t, []Policy{
+					{Policy: "p1", Condition: "c1 (fix version available)", Explanation: allVersionsBlockedText, Recommendation: tt.wantRecommendation},
+					{Policy: "p2", Condition: "package pending JFrog Catalog analysis", Explanation: allVersionsBlockedText, Recommendation: tt.wantRecommendation},
+				}, statuses[0].Policy)
+				assert.Equal(t, "https://example.jfrog.io/ui/catalog", statuses[0].CatalogURL)
+			})
+		}
+	}
+}
+
 // TestFetchCvsBlockedStatusPinnedWholePackageBlockedDifferentPolicyThanAggregate covers a
 // pinned version blocked by a DIFFERENT policy than Step 0's aggregate check. The
 // per-version detail must be preserved, not overwritten with the unrelated generic text.
@@ -6037,14 +6573,15 @@ func TestFetchCvsBlockedStatusPinnedWholePackageBlockedSamePolicyAsAggregate(t *
 		whlRelativePath = "packages/ca/25/urllib3-2.0.0-py3-none-any.whl"
 	)
 	// Step 0's aggregate probe: confirmed whole-package block under policy openssf-jfca-test/openssf.
-	wholePackageBlockResponse := fmt.Sprintf(
-		`{"errors":[{"status":403,"message":"All versions blocked - {policy:%s,condition:%s}"}]}`,
-		policyName, condName,
+	wholePackageBlockMsg := fmt.Sprintf(
+		"All versions of '%s' (%s) are blocked from download by JFrog Curation.\nBlocked by one or more of these policies:\n1. %s (%s)\nDetails: https://x/pkg",
+		blockedPkg, repo, policyName, condName,
 	)
+	wholePackageBlockResponse := fmt.Sprintf(`{"errors":[{"status":403,"message":%q}]}`, wholePackageBlockMsg)
 	// Steps 1-3's per-version probe: the SAME policy+condition, but with the raw,
 	// inconsistently-worded backend message (as opposed to Step 0's generic phrasing).
 	blockMsg := fmt.Sprintf(
-		"Package %s:%s download was blocked by JFrog Packages Curation service due to the following policies violated {%s, %s, %s, %s}.",
+		"Package %s:%s download was blocked by JFrog Packages Curation service due to the following policies violated {%s, %s, %s, %s}. For details and alternatives, visit: https://x/version",
 		blockedPkg, blockedVer, policyName, condName, rawExpl, rawRec,
 	)
 	versionBlockResponse := fmt.Sprintf(`{"errors":[{"status":403,"message":%q}]}`, blockMsg)
@@ -6099,6 +6636,7 @@ func TestFetchCvsBlockedStatusPinnedWholePackageBlockedSamePolicyAsAggregate(t *
 		"same policy as aggregate must be normalized to the generic text, not leak the raw inconsistent backend message")
 	assert.Equal(t, "Remove this package from your project and replace with an alternate package", s.Policy[0].Recommendation,
 		"direct pinned dependency, same policy as aggregate, must get the generic npm-parity recommendation")
+	assert.Equal(t, "https://x/pkg", s.CatalogURL)
 }
 
 // TestFetchCvsBlockedStatusPinnedWholePackageBlockedMultiPolicyPartialMatch verifies that
@@ -7720,4 +8258,293 @@ func TestCredentialFallbackServerDetailsHostCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCatalogLinks(t *testing.T) {
+	tests := []struct {
+		name     string
+		statuses []*PackageStatus
+		want     string
+	}{
+		{name: "no links", statuses: []*PackageStatus{{PackageName: "axios"}}},
+		{
+			name: "versions of one package",
+			statuses: []*PackageStatus{
+				{PackageName: "vm2", PackageVersion: "3.9.18", CatalogURL: "https://v18"},
+				{PackageName: "vm2", PackageVersion: "3.9.19", CatalogURL: "https://v19"},
+				{PackageName: "axios", PackageVersion: allVersionsBlockedText, CatalogURL: "https://a"},
+			},
+			want: "\nFor more details, visit:\n  vm2    https://v18\n  axios  https://a",
+		},
+		{
+			name: "one line per link, names aligned",
+			statuses: []*PackageStatus{
+				{PackageName: "axios", CatalogURL: "https://a"},
+				{PackageName: "axios", CatalogURL: "https://a"},
+				{PackageName: "left-pad"},
+				{PackageName: "urllib3", CatalogURL: "https://u"},
+			},
+			want: "\nFor more details, visit:\n  axios    https://a\n  urllib3  https://u",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, catalogLinks(tt.statuses))
+		})
+	}
+}
+
+func TestPackageStatusTableMergesSharedText(t *testing.T) {
+	policies := []Policy{{Policy: "p1", Explanation: "expl", Recommendation: "rec"}, {Policy: "p2", Explanation: "expl", Recommendation: "rec"}}
+	statuses := []*PackageStatus{{PackageName: "a", Policy: policies}, {PackageName: "b", Policy: policies}}
+	tw, err := coreutils.PrepareTable(convertToPackageStatusTable(statuses, false), "", false)
+	require.NoError(t, err)
+	got := tw.Render()
+	if n := strings.Count(got, "rec"); n != 2 {
+		t.Errorf("PrepareTable(two packages with two policies each) shows the recommendation %d times, want 2:\n%s", n, got)
+	}
+}
+
+func TestConvertToPackageStatusTableLinkColumn(t *testing.T) {
+	statuses := []*PackageStatus{
+		{PackageName: "axios", CatalogURL: "https://a"},
+		{PackageName: "left-pad"},
+	}
+	tests := []struct {
+		name      string
+		withLinks bool
+		want      []string
+	}{
+		{name: "terminal", withLinks: true, want: []string{catalogLinkStyle.Render(text.Hyperlink("https://a", "Open ↗")) + " ", ""}},
+		{name: "not a terminal", withLinks: false, want: []string{"", ""}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, row := range convertToPackageStatusTable(statuses, tt.withLinks) {
+				got = append(got, row.Link)
+				if row.PackageName != "axios " && row.PackageName != "left-pad" {
+					t.Errorf("PackageName = %q, want the plain name", row.PackageName)
+				}
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestPackageStatusTableOmitsEmptyLinkColumn(t *testing.T) {
+	tw, err := coreutils.PrepareTable(convertToPackageStatusTable([]*PackageStatus{{PackageName: "axios", CatalogURL: "https://a"}}, false), "", false)
+	require.NoError(t, err)
+	if got := tw.Render(); strings.Contains(got, "LINK") {
+		t.Errorf("PrepareTable(rows without links) has a link column:\n%s", got)
+	}
+}
+
+// The curation command changes into every scanned (--working-dirs) directory, so a relative --solution-path
+// can only be resolved against the directory the command was run from if it is handed down to the NuGet flow.
+func TestGetBuildInfoParamsByTechSolutionPath(t *testing.T) {
+	ca := NewCurationAuditCommand()
+	ca.SetSolutionFilePath(filepath.Join("..", "..", "MyApp.sln"))
+	ca.invocationDir = filepath.Join("repo", "src", "MyApp")
+
+	params, err := ca.getBuildInfoParamsByTech(techutils.Nuget)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join("..", "..", "MyApp.sln"), params.SolutionFilePath)
+	assert.Equal(t, filepath.Join("repo", "src", "MyApp"), params.SolutionPathBaseDir)
+}
+
+// Waiver offer for the npm debug-log report: only rows with a version-scoped tarball URL and the waiver marker are offered.
+func TestRunNpmLogFallback_WaiverEligibility(t *testing.T) {
+	blockJSON := func(pkg, version string, waiversAllowed bool) string {
+		msg := fmt.Sprintf("Package %s:%s download was blocked by jfrog packages curation service due to the following policies violated "+
+			"{cve-high, CVE with CVSS score of 9 or above, Package version contains a vulnerability, Upgrade to a fixed version}.", pkg, version)
+		if waiversAllowed {
+			msg += " [waivers allowed]"
+		}
+		return fmt.Sprintf(`{"errors":[{"status":403,"message":%q}]}`, msg)
+	}
+	serverMock, serverDetails, _ := coreCommonTests.CreateRtRestsMockServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/curl-0.1.2.tgz"):
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(blockJSON("curl", "0.1.2", true)))
+		case strings.Contains(r.URL.Path, "/vitest-5.1.0.tgz"):
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(blockJSON("vitest", "5.1.0", true)))
+		case strings.Contains(r.URL.Path, "/plain-1.0.0.tgz"):
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(blockJSON("plain", "1.0.0", false)))
+		default:
+			t.Errorf("unexpected HEAD-check: %s", r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	})
+	defer serverMock.Close()
+	ca := &CurationAuditCommand{
+		PackageManagerConfig: (&project.RepositoryConfig{}).SetTargetRepo("my-npm-remote").SetServerDetails(serverDetails),
+		extractPoliciesRegex: regexp.MustCompile(extractPoliciesRegexTemplate),
+	}
+
+	logsDir := filepath.Join(t.TempDir(), "_logs")
+	require.NoError(t, os.MkdirAll(logsDir, 0755))
+	logContent := "0 verbose cli node npm\n" +
+		"43 notice All versions blocked - {policy:blocks open ssf,condition:open ssf}\n" +
+		"44 http fetch GET 403 https://z0test.jfrogdev.org/artifactory/api/npm/my-npm-remote/allblocked 100ms (cache skip)\n" +
+		"45 silly placeDep ROOT curl@0.1.2 OK for: myproj@1.0.0 want: 0.1.2\n" +
+		"46 silly placeDep ROOT vitest@ OK for: myproj@1.0.0 want: 5.1.0\n" +
+		"47 silly placeDep ROOT plain@1.0.0 OK for: myproj@1.0.0 want: 1.0.0\n" +
+		"48 silly placeDep ROOT allblocked@ OK for: myproj@1.0.0 want: ^1.0.0\n"
+	require.NoError(t, os.WriteFile(filepath.Join(logsDir, "2026-01-01T00_00_00_000Z-debug-0.log"), []byte(logContent), 0644))
+	projectDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "package.json"), []byte(`{"name":"myproj","version":"1.0.0"}`), 0644))
+	orig := osGetwd
+	osGetwd = func() (string, error) { return projectDir, nil }
+	t.Cleanup(func() { osGetwd = orig })
+
+	results := map[string]*CurationReport{}
+	require.NoError(t, ca.runNpmLogFallback(logsDir, techutils.Npm, results, errors.New("error while running 'npm install': exit status 1"), false, 0))
+	require.Len(t, results, 1)
+	var report *CurationReport
+	for _, r := range results {
+		report = r
+	}
+	require.Len(t, report.packagesStatus, 4)
+
+	byName := map[string]*PackageStatus{}
+	for _, ps := range report.packagesStatus {
+		byName[ps.PackageName] = ps
+	}
+	wantVersions := map[string]string{"curl": "0.1.2", "vitest": "5.1.0"}
+	for _, name := range []string{"curl", "vitest"} {
+		require.NotNil(t, byName[name], name)
+		assert.NotEmpty(t, byName[name].BlockedPackageUrl, name)
+		assert.Equal(t, wantVersions[name], byName[name].PackageVersion, name)
+		assert.True(t, isNpmLogWaivable(byName[name]), "%s has a version and a tarball URL, so it can be waived", name)
+	}
+	assert.False(t, isNpmLogWaivable(byName["plain"]), "waivers are not allowed for this row")
+	assert.False(t, isNpmLogWaivable(byName["allblocked"]), "an all-versions-blocked row has no version or URL")
+
+	assert.True(t, shouldOfferWaiver(report, false))
+	assert.False(t, shouldOfferWaiver(report, true), "never prompt in CI")
+
+	// Row numbers are the table's, "all" covers only the offered rows, and a non-offered row is rejected.
+	selected, ok := selectWaiverPackages("all", report.packagesStatus, waiverSelectable(report), report.npmLogPartial)
+	require.True(t, ok)
+	assert.Len(t, selected, 2)
+	for _, ps := range selected {
+		assert.True(t, ps.PackageName == "curl" || ps.PackageName == "vitest", ps.PackageName)
+	}
+	for i, ps := range report.packagesStatus {
+		if ps.PackageName == "allblocked" || ps.PackageName == "plain" {
+			_, ok = selectWaiverPackages(strconv.Itoa(i+1), report.packagesStatus, waiverSelectable(report), report.npmLogPartial)
+			assert.False(t, ok, "row %d (%s) must not be selectable", i+1, ps.PackageName)
+		}
+	}
+}
+
+func Test_shouldOfferWaiver(t *testing.T) {
+	waivable := &PackageStatus{PackageName: "curl", PackageVersion: "0.1.2", WaiverAllowed: true, BlockedPackageUrl: "https://rt/api/npm/repo/curl/-/curl-0.1.2.tgz"}
+	noURL := &PackageStatus{PackageName: "noURL", PackageVersion: "1.0.0", WaiverAllowed: true}
+	allVersions := &PackageStatus{PackageName: "blocked", PackageVersion: allVersionsBlockedText, WaiverAllowed: true, BlockedPackageUrl: "https://rt/x"}
+	notAllowed := &PackageStatus{PackageName: "plain", PackageVersion: "1.0.0", BlockedPackageUrl: "https://rt/y"}
+
+	tests := []struct {
+		name   string
+		report *CurationReport
+		isCI   bool
+		want   bool
+	}{
+		{name: "full report with a waivable row", report: &CurationReport{packagesStatus: []*PackageStatus{notAllowed, waivable}}, want: true},
+		{name: "full report without a waivable row", report: &CurationReport{packagesStatus: []*PackageStatus{notAllowed}}},
+		{name: "full report in CI", report: &CurationReport{packagesStatus: []*PackageStatus{waivable}}, isCI: true},
+		{name: "cvs fallback report is skipped", report: &CurationReport{isPartial: true, packagesStatus: []*PackageStatus{waivable}}},
+		{name: "npm log report with a waivable row", report: &CurationReport{isPartial: true, npmLogPartial: true, packagesStatus: []*PackageStatus{allVersions, waivable}}, want: true},
+		{name: "npm log report in CI", report: &CurationReport{isPartial: true, npmLogPartial: true, packagesStatus: []*PackageStatus{waivable}}, isCI: true},
+		{name: "npm log report with only an all-versions row", report: &CurationReport{isPartial: true, npmLogPartial: true, packagesStatus: []*PackageStatus{allVersions}}},
+		{name: "npm log report with a row without URL", report: &CurationReport{isPartial: true, npmLogPartial: true, packagesStatus: []*PackageStatus{noURL}}},
+		{name: "npm log report with waivers not allowed", report: &CurationReport{isPartial: true, npmLogPartial: true, packagesStatus: []*PackageStatus{notAllowed}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, shouldOfferWaiver(tt.report, tt.isCI))
+		})
+	}
+}
+
+func Test_selectWaiverPackages(t *testing.T) {
+	curl := &PackageStatus{PackageName: "curl", PackageVersion: "0.1.2", WaiverAllowed: true, BlockedPackageUrl: "https://rt/curl"}
+	allVersions := &PackageStatus{PackageName: "blocked", PackageVersion: allVersionsBlockedText}
+	vitest := &PackageStatus{PackageName: "vitest", PackageVersion: "5.1.0", WaiverAllowed: true, BlockedPackageUrl: "https://rt/vitest"}
+	rows := []*PackageStatus{curl, allVersions, vitest}
+	npmLogReport := &CurationReport{isPartial: true, npmLogPartial: true, packagesStatus: rows}
+
+	tests := []struct {
+		name          string
+		requestedRows string
+		selectable    func(*PackageStatus) bool
+		npmLog        bool
+		want          []*PackageStatus
+		wantOk        bool
+	}{
+		{name: "all selects only the offered rows", requestedRows: "all", selectable: waiverSelectable(npmLogReport), npmLog: true, want: []*PackageStatus{curl, vitest}, wantOk: true},
+		{name: "row numbers match the table", requestedRows: "3", selectable: waiverSelectable(npmLogReport), npmLog: true, want: []*PackageStatus{vitest}, wantOk: true},
+		{name: "offered rows by list", requestedRows: "1,3", selectable: waiverSelectable(npmLogReport), npmLog: true, want: []*PackageStatus{curl, vitest}, wantOk: true},
+		{name: "non-offered row is rejected", requestedRows: "2", selectable: waiverSelectable(npmLogReport), npmLog: true, wantOk: false},
+		{name: "range with a non-offered row is rejected", requestedRows: "1-3", selectable: waiverSelectable(npmLogReport), npmLog: true, wantOk: false},
+		{name: "out of range is rejected", requestedRows: "4", selectable: waiverSelectable(npmLogReport), npmLog: true, wantOk: false},
+		{name: "invalid format is rejected", requestedRows: "x", selectable: waiverSelectable(npmLogReport), npmLog: true, wantOk: false},
+		{name: "full report keeps every row selectable", requestedRows: "all", selectable: waiverSelectable(&CurationReport{packagesStatus: rows}), want: rows, wantOk: true},
+		{name: "full report keeps explicit rows selectable", requestedRows: "2", selectable: waiverSelectable(&CurationReport{packagesStatus: rows}), want: []*PackageStatus{allVersions}, wantOk: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := selectWaiverPackages(tt.requestedRows, rows, tt.selectable, tt.npmLog)
+			assert.Equal(t, tt.wantOk, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// A row range that selects nothing (e.g. "3-1") is rejected for npm debug-log reports so the prompt repeats; other reports keep their behaviour.
+func Test_selectWaiverPackages_emptySelection(t *testing.T) {
+	curl := &PackageStatus{PackageName: "curl", PackageVersion: "0.1.2", WaiverAllowed: true, BlockedPackageUrl: "https://rt/curl"}
+	vitest := &PackageStatus{PackageName: "vitest", PackageVersion: "5.1.0", WaiverAllowed: true, BlockedPackageUrl: "https://rt/vitest"}
+	rows := []*PackageStatus{curl, vitest}
+	npmLogSelectable := waiverSelectable(&CurationReport{isPartial: true, npmLogPartial: true, packagesStatus: rows})
+	noneSelectable := func(*PackageStatus) bool { return false }
+
+	tests := []struct {
+		name          string
+		requestedRows string
+		selectable    func(*PackageStatus) bool
+		npmLog        bool
+		want          []*PackageStatus
+		wantOk        bool
+	}{
+		{name: "npm log reversed range is rejected", requestedRows: "2-1", selectable: npmLogSelectable, npmLog: true},
+		{name: "npm log valid range is accepted", requestedRows: "1-2", selectable: npmLogSelectable, npmLog: true, want: rows, wantOk: true},
+		{name: "npm log all with nothing selectable is not rejected, so the prompt cannot loop", requestedRows: "all", selectable: noneSelectable, npmLog: true, wantOk: true},
+		{name: "npm log reversed range in a list is rejected", requestedRows: "1,2-1", selectable: npmLogSelectable, npmLog: true},
+		{name: "npm log reversed range after a valid one is rejected", requestedRows: "1-2,2-1", selectable: npmLogSelectable, npmLog: true},
+		{name: "other reports keep accepting a reversed range", requestedRows: "2-1", selectable: waiverSelectable(&CurationReport{packagesStatus: rows}), wantOk: true},
+		{name: "other reports keep accepting a reversed range in a list", requestedRows: "1,2-1", selectable: waiverSelectable(&CurationReport{packagesStatus: rows}), want: []*PackageStatus{curl}, wantOk: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := selectWaiverPackages(tt.requestedRows, rows, tt.selectable, tt.npmLog)
+			assert.Equal(t, tt.wantOk, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func Test_selectableRowNumbers(t *testing.T) {
+	curl := &PackageStatus{PackageName: "curl", PackageVersion: "0.1.2", WaiverAllowed: true, BlockedPackageUrl: "https://rt/curl"}
+	allVersions := &PackageStatus{PackageName: "blocked", PackageVersion: allVersionsBlockedText}
+	vitest := &PackageStatus{PackageName: "vitest", PackageVersion: "5.1.0", WaiverAllowed: true, BlockedPackageUrl: "https://rt/vitest"}
+	rows := []*PackageStatus{curl, allVersions, vitest}
+
+	npmLogReport := &CurationReport{isPartial: true, npmLogPartial: true, packagesStatus: rows}
+	assert.Equal(t, []string{"1", "3"}, selectableRowNumbers(rows, waiverSelectable(npmLogReport)), "numbers must match the table rows")
+	assert.Empty(t, selectableRowNumbers([]*PackageStatus{allVersions}, waiverSelectable(npmLogReport)))
 }
