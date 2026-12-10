@@ -2,6 +2,7 @@ package npm
 
 import (
 	"crypto/rand"
+	"crypto/sha1" // #nosec G505 -- Not security related: only reproduces an identifier from build-info-go.
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -99,6 +100,10 @@ func BuildDependencyTree(params technologies.BuildInfoBomGeneratorParams) (depen
 	}
 	// Parse the dependencies into Xray dependency tree format
 	dependencyTree, uniqueDeps := parseNpmDependenciesList(dependenciesList, packageInfo)
+	if params.IsCurationCmd {
+		// Local ('file:', 'link:', 'workspace:') packages were never published, so tag them to keep curation from probing them.
+		uniqueDeps = markLocalDependencies(dependencyTree, uniqueDeps, collectLocalDependencies(currentDir))
+	}
 	dependencyTrees = []*xrayUtils.GraphNode{dependencyTree}
 	return
 }
@@ -506,4 +511,294 @@ func appendUniqueChild(children []string, candidateDependency string) []string {
 		}
 	}
 	return append(children, candidateDependency)
+}
+
+// LocalDependencyMarker is appended to the ID of a tree node that is a local package (file:/link:/workspace:),
+// so curation-audit never probes it against the registry.
+const LocalDependencyMarker = ":local-dependency"
+
+// localDependencies maps a package name to its local versions. A local package is only registered with a known version,
+// so a published package that shares its name is never skipped.
+type localDependencies map[string]map[string]bool
+
+func (l localDependencies) add(name, version string) {
+	if name == "" || version == "" {
+		return
+	}
+	if l[name] == nil {
+		l[name] = map[string]bool{}
+	}
+	l[name][version] = true
+}
+
+// addDirName registers a local package under its folder name, which is how 'npm ls' names it in the tree.
+func (l localDependencies) addDirName(dir, version string) {
+	if dir == "" {
+		return
+	}
+	base := filepath.Base(dir)
+	// A folder inside an "@scope" directory keeps the scope.
+	if parent := filepath.Base(filepath.Dir(dir)); strings.HasPrefix(parent, "@") {
+		base = parent + "/" + base
+	}
+	l.add(base, version)
+}
+
+// addUnresolved handles a local package whose folder is missing: build-info-go then uses the SHA-1 of npm's 'resolved' path as its version.
+// We compute the same hash, so the match is exact and a published package can't be mistaken for it.
+func (l localDependencies) addUnresolved(linkPath, targetDir string) {
+	rel, err := filepath.Rel(filepath.Dir(linkPath), targetDir)
+	if err != nil {
+		return
+	}
+	sum := sha1.Sum([]byte("file:" + filepath.ToSlash(rel))) // #nosec G401 -- See the import note.
+	l.addDirName(targetDir, hex.EncodeToString(sum[:]))
+}
+
+func (l localDependencies) contains(name, version string) bool {
+	return l[name][version]
+}
+
+// localPackageJson holds the package.json fields used to find local dependencies.
+type localPackageJson struct {
+	Name                 string            `json:"name"`
+	Version              string            `json:"version"`
+	Dependencies         map[string]string `json:"dependencies"`
+	DevDependencies      map[string]string `json:"devDependencies"`
+	OptionalDependencies map[string]string `json:"optionalDependencies"`
+	PeerDependencies     map[string]string `json:"peerDependencies"`
+}
+
+// effectiveDependencies returns the spec npm installs for each name when it is declared more than once:
+// devDependencies override optionalDependencies, which override dependencies, which override peerDependencies
+// (verified against npm 11: the last of dev > optional > dependencies > peer wins).
+func (p *localPackageJson) effectiveDependencies() map[string]string {
+	effective := map[string]string{}
+	for _, deps := range []map[string]string{p.PeerDependencies, p.Dependencies, p.OptionalDependencies, p.DevDependencies} {
+		for name, spec := range deps {
+			effective[name] = spec
+		}
+	}
+	return effective
+}
+
+func readLocalPackageJson(dir string) (*localPackageJson, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "package.json"))
+	if err != nil {
+		return nil, err
+	}
+	pj := &localPackageJson{}
+	if err = json.Unmarshal(data, pj); err != nil {
+		return nil, err
+	}
+	return pj, nil
+}
+
+// isLocalSpec reports whether a version specifier points at the local filesystem instead of a registry.
+func isLocalSpec(spec string) bool {
+	s := strings.ToLower(strings.TrimSpace(spec))
+	for _, prefix := range []string{"file:", "link:", "workspace:", "./", "../", "/", "~/"} {
+		if strings.HasPrefix(s, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// localSpecDir returns the folder a file:/link:/relative-path specifier points at, or "" for workspace:.
+func localSpecDir(baseDir, spec string) string {
+	s := strings.TrimSpace(spec)
+	lower := strings.ToLower(s)
+	switch {
+	case strings.HasPrefix(lower, "workspace:"):
+		return ""
+	case strings.HasPrefix(lower, "file:"), strings.HasPrefix(lower, "link:"):
+		s = s[len("file:"):]
+	}
+	s = strings.TrimPrefix(s, "//")
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			s = filepath.Join(home, s[2:])
+		}
+	}
+	if filepath.IsAbs(s) {
+		return filepath.Clean(s)
+	}
+	return filepath.Join(baseDir, s)
+}
+
+// collectLocalDependencies finds local packages from the root package.json (like go.mod 'replace' for Go) and from package-lock.json.
+// It fails open: if a file can't be read, nothing is skipped.
+func collectLocalDependencies(projectDir string) localDependencies {
+	local := localDependencies{}
+	pj, err := readLocalPackageJson(projectDir)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Warn("curation-audit: failed reading package.json to detect local dependencies, they will not be skipped: " + err.Error())
+		}
+	} else {
+		for name, spec := range pj.effectiveDependencies() {
+			if !isLocalSpec(spec) {
+				continue
+			}
+			version := localSpecVersion(projectDir, spec)
+			if version == "" {
+				version = installedVersion(projectDir, name)
+			}
+			local.add(name, version)
+			if targetDir := localSpecDir(projectDir, spec); targetDir != "" {
+				local.addDirName(targetDir, version)
+				local.addUnresolved(filepath.Join(projectDir, "node_modules", filepath.FromSlash(name)), targetDir)
+			}
+		}
+	}
+	collectLocalDependenciesFromLockfile(projectDir, local)
+	return local
+}
+
+// localSpecVersion returns the local package's version from its package.json, or "" if it can't be read (the lockfile then supplies it).
+func localSpecVersion(baseDir, spec string) string {
+	dir := localSpecDir(baseDir, spec)
+	if dir == "" {
+		return ""
+	}
+	pj, err := readLocalPackageJson(dir)
+	if err != nil {
+		return ""
+	}
+	return pj.Version
+}
+
+// installedVersion returns the version of the package installed under node_modules, or "" if it isn't installed.
+func installedVersion(projectDir, name string) string {
+	pj, err := readLocalPackageJson(filepath.Join(projectDir, "node_modules", filepath.FromSlash(name)))
+	if err != nil {
+		return ""
+	}
+	return pj.Version
+}
+
+type lockfileEntry struct {
+	Name     string `json:"name"`
+	Version  string `json:"version"`
+	Resolved string `json:"resolved"`
+	Link     bool   `json:"link"`
+}
+
+type packageLock struct {
+	Packages map[string]lockfileEntry `json:"packages"`
+}
+
+// collectLocalDependenciesFromLockfile adds the links (file: folders and workspace members) and file: tarballs found in package-lock.json.
+func collectLocalDependenciesFromLockfile(projectDir string, local localDependencies) {
+	data, err := os.ReadFile(filepath.Join(projectDir, "package-lock.json"))
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Debug("curation-audit: failed reading package-lock.json to detect local dependencies: " + err.Error())
+		}
+		return
+	}
+	lock := &packageLock{}
+	if err = json.Unmarshal(data, lock); err != nil {
+		log.Warn("curation-audit: failed parsing package-lock.json to detect local dependencies, they may not be skipped: " + err.Error())
+		return
+	}
+	registry := map[string]map[string]bool{}
+	for key, entry := range lock.Packages {
+		if key == "" {
+			continue
+		}
+		name := entry.Name
+		if name == "" {
+			name = key
+			if idx := strings.LastIndex(key, "node_modules/"); idx >= 0 {
+				name = key[idx+len("node_modules/"):]
+			}
+		}
+		switch {
+		case entry.Link:
+			// The version is on the entry 'resolved' points at, or in that folder's package.json (the entry can be empty).
+			targetDir := entry.Resolved
+			if !filepath.IsAbs(targetDir) {
+				targetDir = filepath.Join(projectDir, targetDir)
+			}
+			version := lock.Packages[entry.Resolved].Version
+			if version == "" {
+				if targetPj, pjErr := readLocalPackageJson(targetDir); pjErr == nil {
+					version = targetPj.Version
+				}
+			}
+			local.add(name, version)
+			local.addDirName(targetDir, version)
+			local.addUnresolved(filepath.Join(projectDir, filepath.FromSlash(key)), targetDir)
+		case isLocalLockfileResolved(entry.Resolved):
+			local.add(name, entry.Version)
+			local.addDirName(strings.TrimPrefix(entry.Resolved, "file:"), entry.Version)
+		case entry.Resolved != "" && entry.Version != "":
+			if registry[name] == nil {
+				registry[name] = map[string]bool{}
+			}
+			registry[name][entry.Version] = true
+		}
+	}
+	for name, versions := range registry {
+		for version := range versions {
+			delete(local[name], version)
+		}
+	}
+}
+
+func isLocalLockfileResolved(resolved string) bool {
+	return strings.HasPrefix(strings.ToLower(resolved), "file:")
+}
+
+// markLocalDependencies appends LocalDependencyMarker to local nodes and returns uniqueDeps updated to match.
+// The tree stays intact, so a local package's published dependencies are still audited. The root is never marked.
+func markLocalDependencies(root *xrayUtils.GraphNode, uniqueDeps []string, local localDependencies) []string {
+	if root == nil || len(local) == 0 {
+		return uniqueDeps
+	}
+	renamed := map[string]string{}
+	visited := map[*xrayUtils.GraphNode]bool{root: true}
+	var walk func(node *xrayUtils.GraphNode)
+	walk = func(node *xrayUtils.GraphNode) {
+		for _, child := range node.Nodes {
+			if visited[child] {
+				continue
+			}
+			visited[child] = true
+			if name, version, ok := splitNpmNodeId(child.Id); ok && local.contains(name, version) {
+				oldId := child.Id
+				child.Id = oldId + LocalDependencyMarker
+				renamed[oldId] = child.Id
+			}
+			walk(child)
+		}
+	}
+	walk(root)
+	if len(renamed) == 0 {
+		return uniqueDeps
+	}
+	marked := make([]string, 0, len(uniqueDeps))
+	for _, id := range uniqueDeps {
+		if newId, ok := renamed[id]; ok {
+			id = newId
+		}
+		marked = append(marked, id)
+	}
+	log.Debug(fmt.Sprintf("curation-audit: skipping %d local npm dependencies (file:/link:/workspace:) that have no registry artifact", len(renamed)))
+	return marked
+}
+
+// splitNpmNodeId splits "npm://@scope/name:1.0.0" into name and version.
+func splitNpmNodeId(id string) (name, version string, ok bool) {
+	id = strings.TrimPrefix(id, techutils.Npm.GetXrayPackageTypeId())
+	idx := strings.LastIndex(id, ":")
+	if idx <= 0 {
+		return "", "", false
+	}
+	return id[:idx], id[idx+1:], true
 }

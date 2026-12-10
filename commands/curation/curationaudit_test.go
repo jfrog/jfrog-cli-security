@@ -24,6 +24,7 @@ import (
 	"github.com/jfrog/jfrog-cli-security/sca/bom/buildinfo/technologies"
 	_go "github.com/jfrog/jfrog-cli-security/sca/bom/buildinfo/technologies/go"
 	"github.com/jfrog/jfrog-cli-security/sca/bom/buildinfo/technologies/java"
+	npmtech "github.com/jfrog/jfrog-cli-security/sca/bom/buildinfo/technologies/npm"
 	"github.com/jfrog/jfrog-cli-security/utils/formats"
 
 	"github.com/google/uuid"
@@ -213,6 +214,27 @@ func TestGetNameScopeAndVersion(t *testing.T) {
 			assert.Equal(t, tt.wantName, gotName, "getNpmNameScopeAndVersion() gotName = %v, want %v", gotName, tt.wantName)
 			assert.Equal(t, tt.wantScope, gotScope, "getNpmNameScopeAndVersion() gotScope = %v, want %v", gotScope, tt.wantScope)
 			assert.Equal(t, tt.wantVersion, gotVersion, "getNpmNameScopeAndVersion() gotVersion = %v, want %v", gotVersion, tt.wantVersion)
+		})
+	}
+}
+
+func TestGetNpmNameScopeAndVersionSkipsLocalDependency(t *testing.T) {
+	tests := []struct {
+		name        string
+		componentId string
+		wantName    string
+		wantVersion string
+	}{
+		{name: "unscoped local dependency", componentId: "npm://local-pkg:1.0.0" + npmtech.LocalDependencyMarker, wantName: "local-pkg", wantVersion: "1.0.0"},
+		{name: "scoped local dependency", componentId: "npm://@snps-ansys-internal/lcm-fetch-client:0.3.1" + npmtech.LocalDependencyMarker, wantName: "@snps-ansys-internal/lcm-fetch-client", wantVersion: "0.3.1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotUrls, gotName, _, gotVersion := getNpmNameScopeAndVersion(tt.componentId, "http://localhost:8000/artifactory", "npm", techutils.Npm.String())
+			// No download URL means fetchNodeStatus never sends the HEAD request that 404s for an unpublished package.
+			assert.Empty(t, gotUrls)
+			assert.Equal(t, tt.wantName, gotName)
+			assert.Equal(t, tt.wantVersion, gotVersion)
 		})
 	}
 }

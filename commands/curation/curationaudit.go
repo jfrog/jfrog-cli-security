@@ -3588,6 +3588,9 @@ func getGradleNameScopeAndVersion(id, artiUrl, repo string, node *xrayUtils.Grap
 // from which we extract the package name, version, and construct the Artifactory download URL.
 func getNpmNameScopeAndVersion(id, artiUrl, repo, tech string) (downloadUrl []string, name, scope, version string) {
 	id = strings.TrimPrefix(id, tech+"://")
+	// npm 'file:'/'link:'/'workspace:' dependencies and workspace members were never published - skip probing them.
+	isLocalDependency := strings.HasSuffix(id, npmtech.LocalDependencyMarker)
+	id = strings.TrimSuffix(id, npmtech.LocalDependencyMarker)
 
 	nameVersion := strings.Split(id, ":")
 	name = nameVersion[0]
@@ -3597,7 +3600,7 @@ func getNpmNameScopeAndVersion(id, artiUrl, repo, tech string) (downloadUrl []st
 	// Skip local workspace members — they have no remote artifact.
 	// Yarn V1: version ends in "-use.local". Yarn V2+: name ends with a
 	// 6-char hex hash and version is "0.0.0" (e.g. "admin-ui-428bae:0.0.0").
-	if strings.HasSuffix(version, "-use.local") || isYarnBerryWorkspaceMember(name, version) {
+	if isLocalDependency || strings.HasSuffix(version, "-use.local") || isYarnBerryWorkspaceMember(name, version) {
 		return nil, name, "", version
 	}
 	scopeSplit := strings.Split(name, "/")
