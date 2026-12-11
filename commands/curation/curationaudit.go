@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 
 	"github.com/google/uuid"
+	"github.com/gookit/color"
+	"github.com/jedib0t/go-pretty/v6/text"
 	"github.com/jfrog/gofrog/datastructures"
 	"github.com/jfrog/gofrog/parallel"
 	rtUtils "github.com/jfrog/jfrog-cli-core/v2/artifactory/utils"
@@ -90,11 +92,16 @@ const (
 	// "All versions blocked - {policy:openssf-jfca,condition:openssf}".
 	allVersionsBlockedMsgPattern = `(?i)all versions blocked\s*-\s*\{\s*policy:([^,}]+),condition:([^}]+)\}`
 
+	// allVersionsOfPattern matches Xray's whole-package-block message with its lines joined by spaces:
+	// "All versions of 'X' (repo) are blocked from download by JFrog Curation. Blocked by one or more of
+	// these policies: 1. P (C) 2. ... Note: ... Action: ... Details: ...". Any other text after the
+	// first sentence matches with empty groups.
+	allVersionsOfPattern = `(?i)All versions of '[^']+' \([^)]*\) are blocked from download by JFrog Curation\.(?:(?: Blocked by one or more of these policies: (.*?))?(?: Note: ([^.]*\.))?(?: Action: (.*?))?(?: Details: (\S+))?$|.*)`
+
 	errorTemplateHeadRequest = "failed sending HEAD request to %s for package '%s:%s'. Status-code: %v. Cause: %v"
 
 	errorTemplateUnsupportedTech = "It looks like this project uses '%s' to download its dependencies. " +
 		"This package manager however isn't supported by this command."
-
 	WaiverRequestForbidden = "One or more policies blocking this package do not allow waiver requests."
 	WaiverRequestApproved  = "The waiver request was automatically granted; you can use this package.\nNOTE: The policy owner may review this waiver more thoroughly and contact you if issues are found."
 	WaiverRequestPending   = "A waiver request was opened for review, and the owner was notified.\nYou will receive an email with an update once the status changes."
@@ -130,7 +137,16 @@ const (
 var CurationOutputFormats = []string{string(outFormat.Table), string(outFormat.Json)}
 var osGetwd = os.Getwd
 var npmGetConfigValue = npmtech.GetNpmConfigValue
-var allVersionsBlockedMsgRegex = regexp.MustCompile(allVersionsBlockedMsgPattern)
+var (
+	allVersionsBlockedMsgRegex = regexp.MustCompile(allVersionsBlockedMsgPattern)
+	allVersionsOfMsgRegex      = regexp.MustCompile(allVersionsOfPattern)
+	// catalogLinkRegex matches the Catalog link of a single-version block message.
+	catalogLinkRegex = regexp.MustCompile(`For details and alternatives, visit: (\S+)`)
+	// allVersionsOfPolicyNumberRegex matches the "1. " / " 2. " numbering between the items of the policy list.
+	allVersionsOfPolicyNumberRegex = regexp.MustCompile(`(?:^| )\d+\. `)
+	// allVersionsOfPolicyItemRegex matches one policy list item: P (C), where C may itself contain parentheses.
+	allVersionsOfPolicyItemRegex = regexp.MustCompile(`^(.+?) \((.*)\)$`)
+)
 
 var supportedTech = map[techutils.Technology]func(ca *CurationAuditCommand) (bool, error){
 	techutils.Npm:  func(ca *CurationAuditCommand) (bool, error) { return true, nil },
@@ -248,6 +264,7 @@ type PackageStatus struct {
 	ParentName        string   `json:"direct_dependency_package_name"`
 	ParentVersion     string   `json:"direct_dependency_package_version"`
 	BlockedPackageUrl string   `json:"blocked_package_url,omitempty"`
+	CatalogURL        string   `json:"catalog_url,omitempty"`
 	PackageName       string   `json:"blocked_package_name"`
 	PackageVersion    string   `json:"blocked_package_version"`
 	BlockingReason    string   `json:"blocking_reason"`
@@ -273,8 +290,9 @@ type PackageStatusTable struct {
 	PkgType        string `col-name:"Package\nType" auto-merge:"true"`
 	Policy         string `col-name:"Violated\nPolicy\nName"`
 	Condition      string `col-name:"Violated Condition\nName"`
-	Explanation    string `col-name:"Explanation"`
-	Recommendation string `col-name:"Recommendation"`
+	Explanation    string `col-name:"Explanation" auto-merge:"true"`
+	Recommendation string `col-name:"Recommendation" auto-merge:"true"`
+	Link           string `col-name:"Blocked\nPackage\nLink" auto-merge:"true" omitempty:"true"`
 }
 
 type treeAnalyzer struct {
@@ -307,6 +325,7 @@ type CurationAuditCommand struct {
 	extractPoliciesRegex *regexp.Regexp
 	workingDirs          []string
 	OriginPath           string
+	invocationDir        string
 	parallelRequests     int
 	dockerImageName      string
 	huggingFaceModel     string
@@ -335,14 +354,14 @@ type CurationReport struct {
 	// (e.g. CVS blocked a pip version from the simple index) and the report
 	// was produced via the metadata-API fallback. The partial-report warning
 	// is printed after the spinner stops so it is not swallowed by the spinner.
+	// The waiver flow is skipped for isPartial reports, except npmLogPartial ones (see shouldOfferWaiver).
 	isPartial bool
 	// hfPartial marks unresolved (404) HF nodes excluded from totalNumberOfPackages.
 	// Kept separate from isPartial, which also triggers the CVS-specific warning
-	// and skips the waiver flow.
+	// and, unless npmLogPartial is set, skips the waiver flow.
 	hfPartial bool
-	// npmLogPartial marks a report produced by runNpmLogFallback. Set alongside isPartial
-	// (to reuse its waiver-skip gate), but kept distinct for its own warning text and
-	// partialReason.
+	// npmLogPartial marks a report produced by runNpmLogFallback. Set alongside isPartial,
+	// but waivers are still offered for its waivable rows; kept distinct for its own warning text and partialReason.
 	npmLogPartial bool
 	// npmLogOriginalErr is the real install error, surfaced alongside npmLogPartialReportWarning.
 	npmLogOriginalErr string
@@ -453,6 +472,7 @@ func (ca *CurationAuditCommand) Run() (err error) {
 	if err != nil {
 		return errorutils.CheckError(err)
 	}
+	ca.invocationDir = rootDir
 	if len(ca.workingDirs) > 0 {
 		defer func() {
 			if e := errorutils.CheckError(os.Chdir(rootDir)); err == nil {
@@ -539,18 +559,9 @@ func (ca *CurationAuditCommand) Run() (err error) {
 		}
 		allWarnings = append(allWarnings, packagesStatus.warnings...)
 
-		// A partial report comes from the CVS fallback: the dependency tree could
-		// not be fully resolved. Never offers a waiver when the full tree wasn't built.
-		if packagesStatus.isPartial {
-			continue
-		}
-
-		for _, ps := range packagesStatus.packagesStatus {
-			if ps.WaiverAllowed && !utils.IsCI() {
-				// If at least one package allows waiver requests, we will ask the user if they want to request a waiver
-				err = errors.Join(ca.requestWaiver(packagesStatus.packagesStatus))
-				break
-			}
+		// If at least one row allows a waiver request, ask the user whether to request one.
+		if shouldOfferWaiver(packagesStatus, utils.IsCI()) {
+			err = errors.Join(ca.requestWaiver(packagesStatus))
 		}
 	}
 	for _, w := range allWarnings {
@@ -569,9 +580,8 @@ func convertResultsToSummary(results map[string]*CurationReport) formats.Results
 		}
 		var partialReason string
 		switch {
-		// npmLogPartial is checked before isPartial: an npm-log-fallback report sets both
-		// (isPartial to reuse the existing waiver-skip gate below), so npmLogPartial must
-		// win here or it would incorrectly report "cvs_fallback".
+		// npmLogPartial is checked before isPartial: an npm-log-fallback report sets both,
+		// so npmLogPartial must win here or it would incorrectly report "cvs_fallback".
 		case packagesStatus.npmLogPartial:
 			// jfrog-ignore: categorical tag, not hardcoded credentials
 			partialReason = "npm_log_fallback"
@@ -735,18 +745,44 @@ func promoteYarnWorkspaceMember(techs []string) []string {
 	}
 }
 
-// promotePipToUvIn applies techutils.PromotePipToUv against dir. Callers must pass the
-// project directory; an empty dir is a no-op so this never falls back to the process cwd.
+// promotePipToUvIn applies techutils.PromotePipToUvForCurationAudit against dir; an empty
+// dir is a no-op. Unlike 'jf audit'/'jf scan', also treats ~/.config/uv/uv.toml as a uv signal.
 func promotePipToUvIn(techs []string, dir string) []string {
 	if dir == "" {
 		return techs
 	}
-	promoted := techutils.PromotePipToUv(techutils.ToTechnologies(techs), dir)
+	promoted := techutils.PromotePipToUvForCurationAudit(techutils.ToTechnologies(techs), dir)
 	result := make([]string, 0, len(promoted))
 	for _, t := range promoted {
 		result = append(result, t.String())
 	}
 	return result
+}
+
+// promotePipToUvForRequest keeps the pip signal from --requirements-file. When that file exists in
+// the working dir, only project-local uv signals apply, as in 'jf audit'; a machine-global uv config
+// must not override it. Otherwise it behaves as promotePipToUvIn.
+func (ca *CurationAuditCommand) promotePipToUvForRequest(techs []string) []string {
+	if !ca.pipRequirementsFileExists() {
+		return promotePipToUvIn(techs, ca.OriginPath)
+	}
+	promoted := techutils.PromotePipToUv(techutils.ToTechnologies(techs), ca.OriginPath)
+	result := make([]string, 0, len(promoted))
+	for _, t := range promoted {
+		result = append(result, t.String())
+	}
+	return result
+}
+
+// pipRequirementsFileExists reports whether --requirements-file names an existing file in the
+// working dir. Absolute paths are not checked.
+func (ca *CurationAuditCommand) pipRequirementsFileExists() bool {
+	file := ca.PipRequirementsFile()
+	if file == "" || ca.OriginPath == "" || filepath.IsAbs(file) {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(ca.OriginPath, file))
+	return err == nil && !info.IsDir()
 }
 
 // dedupeDotnetFromNuget drops Dotnet from techs, since Nuget alone already covers it.
@@ -780,9 +816,9 @@ func (ca *CurationAuditCommand) techsToAudit() []string {
 		log.Debug(fmt.Sprintf("Docker image name '%s' was provided, running Docker curation audit.", ca.DockerImageName()))
 		return []string{techutils.Docker.String()}
 	default:
-		techs := promotePnpmWorkspaceMember(techutils.DetectedTechnologiesListForCurationAudit())
+		techs := promotePnpmWorkspaceMember(techutils.DetectedTechnologiesListForCurationAuditWithRequirementsFile(ca.PipRequirementsFile()))
 		techs = promoteYarnWorkspaceMember(techs)
-		techs = promotePipToUvIn(techs, ca.OriginPath)
+		techs = ca.promotePipToUvForRequest(techs)
 		techs = dedupeDotnetFromNuget(techs)
 		// Auto-discovery: if HF_ENDPOINT is set and .py/.ipynb files exist, append HF to the tech list.
 		if os.Getenv("HF_ENDPOINT") != "" && hasPythonFiles(ca.OriginPath) {
@@ -853,18 +889,26 @@ func (ca *CurationAuditCommand) doCurateAudit(results map[string]*CurationReport
 			if techutils.Technology(tech) == techutils.HuggingFaceML && ca.HuggingFaceModel() == "" && len(techs) > 1 {
 				// HF auto-discovery is additive — config/connectivity failures must not abort other techs.
 				log.Warn(fmt.Sprintf("Hugging Face curation audit skipped: %v", err))
-				ca.setPackageManagerConfig(nil)
-				ca.AuditParamsInterface = ca.SetDepsRepo("")
+				ca.clearResolvedRepo()
 				continue
 			}
+			// Also on failure: Run goes on to the next working dir, which must not reuse this one's repo and credentials.
+			ca.clearResolvedRepo()
 			return err
 		}
 		// clear the package manager config to avoid using the same config for the next tech
-		ca.setPackageManagerConfig(nil)
-		ca.AuditParamsInterface = ca.SetDepsRepo("")
+		ca.clearResolvedRepo()
 
 	}
 	return nil
+}
+
+// clearResolvedRepo drops the repo, server details and credential-fallback flag resolved for one tech, so that the next tech
+// or working dir resolves its own.
+func (ca *CurationAuditCommand) clearResolvedRepo() {
+	ca.setPackageManagerConfig(nil)
+	ca.AuditParamsInterface = ca.SetDepsRepo("")
+	ca.yarnCredentialsFromFallback = false
 }
 
 // isWarningsOnlyReport is true for HF unresolved-reference placeholders that carry
@@ -1096,7 +1140,8 @@ func (ca *CurationAuditCommand) getBuildInfoParamsByTech(tech techutils.Technolo
 		HFWorkingDirectory: ca.OriginPath,
 		HFProjectName:      ca.hfProjectNameHint,
 		// NuGet params
-		SolutionFilePath: ca.SolutionFilePath(),
+		SolutionFilePath:    ca.SolutionFilePath(),
+		SolutionPathBaseDir: ca.invocationDir,
 		// Uv params
 		ScriptPath: ca.scriptPath,
 	}, err
@@ -1457,7 +1502,7 @@ func getSelectedPackages(requestedRows string, blockedPackages []*PackageStatus)
 	// Check if the indices are valid
 	for i := range indices {
 		if i < 1 || i > len(blockedPackages) {
-			log.Error("Invalid row number: %d", i)
+			log.Error(fmt.Sprintf("Invalid row number: %d", i))
 			return nil, false
 		}
 	}
@@ -1526,10 +1571,10 @@ func (ca *CurationAuditCommand) sendWaiverRequests(pkgs []*PackageStatus, msg st
 	return requestStatuses, nil
 }
 
-func getWaiverRequestParams(blockedPackages []*PackageStatus) (selectedPackages []*PackageStatus, requestMsg string) {
+func getWaiverRequestParams(blockedPackages []*PackageStatus, selectable func(*PackageStatus) bool, npmLog bool) (selectedPackages []*PackageStatus, requestMsg string) {
 	for {
 		requestedRows := ioutils.AskStringWithDefault("", "Please enter the row number(s) for which you want to request a waiver (comma-separated for multiple, range, or “all”)", "all")
-		if pkgs, ok := getSelectedPackages(requestedRows, blockedPackages); ok {
+		if pkgs, ok := selectWaiverPackages(requestedRows, blockedPackages, selectable, npmLog); ok {
 			selectedPackages = pkgs
 			break
 		}
@@ -1544,11 +1589,96 @@ func getWaiverRequestParams(blockedPackages []*PackageStatus) (selectedPackages 
 	return selectedPackages, requestMsg
 }
 
-func (ca *CurationAuditCommand) requestWaiver(blockedPackages []*PackageStatus) error {
+// isNpmLogWaivable: Xray builds the waiver from the tarball URL (name, repo, version), so a row needs a version and that URL.
+func isNpmLogWaivable(ps *PackageStatus) bool {
+	return ps.WaiverAllowed && ps.BlockedPackageUrl != "" && ps.PackageVersion != allVersionsBlockedText
+}
+
+// waiverSelectable returns which rows a waiver request may target. Reports other than npm debug-log ones keep every row selectable.
+func waiverSelectable(report *CurationReport) func(*PackageStatus) bool {
+	if report.npmLogPartial {
+		return isNpmLogWaivable
+	}
+	return func(*PackageStatus) bool { return true }
+}
+
+// shouldOfferWaiver reports whether to prompt for a waiver. The CVS fallback report is skipped, as its tree is incomplete.
+func shouldOfferWaiver(report *CurationReport, isCI bool) bool {
+	if isCI || (report.isPartial && !report.npmLogPartial) {
+		return false
+	}
+	selectable := waiverSelectable(report)
+	for _, ps := range report.packagesStatus {
+		if ps.WaiverAllowed && selectable(ps) {
+			return true
+		}
+	}
+	return false
+}
+
+// selectWaiverPackages parses the requested rows, numbered as in the table. "all" keeps only selectable rows; naming any other row is rejected.
+// For npm debug-log reports (npmLog), a reversed row range anywhere in the list, such as "3-1" or "1,3-1", is also rejected so the prompt repeats.
+func selectWaiverPackages(requestedRows string, rows []*PackageStatus, selectable func(*PackageStatus) bool, npmLog bool) (selected []*PackageStatus, ok bool) {
+	requested, ok := getSelectedPackages(requestedRows, rows)
+	if !ok {
+		return nil, false
+	}
+	for _, ps := range requested {
+		if selectable(ps) {
+			selected = append(selected, ps)
+			continue
+		}
+		if requestedRows != "all" {
+			log.Error(fmt.Sprintf("Row %d cannot be requested for a waiver.", slices.Index(rows, ps)+1))
+			return nil, false
+		}
+	}
+	if npmLog {
+		if reversed, found := reversedRange(requestedRows); found {
+			log.Error(fmt.Sprintf("Invalid row range %s: the first row must not be after the last row.", reversed))
+			return nil, false
+		}
+	}
+	return selected, true
+}
+
+// reversedRange returns the first "a-b" range in requestedRows whose start is after its end, such as "3-1".
+// requestedRows has already passed getSelectedPackages, so every range part is well formed.
+func reversedRange(requestedRows string) (string, bool) {
+	for _, part := range strings.Split(requestedRows, ",") {
+		if !strings.Contains(part, "-") {
+			continue
+		}
+		bounds := strings.Split(part, "-")
+		start, _ := strconv.Atoi(bounds[0])
+		end, _ := strconv.Atoi(bounds[1])
+		if start > end {
+			return part, true
+		}
+	}
+	return "", false
+}
+
+// selectableRowNumbers lists the table row numbers that selectable accepts.
+func selectableRowNumbers(rows []*PackageStatus, selectable func(*PackageStatus) bool) []string {
+	var numbers []string
+	for i, ps := range rows {
+		if selectable(ps) {
+			numbers = append(numbers, strconv.Itoa(i+1))
+		}
+	}
+	return numbers
+}
+
+func (ca *CurationAuditCommand) requestWaiver(report *CurationReport) error {
 	if !coreutils.AskYesNo("Do you want to request a waiver for any of the listed packages?", false) {
 		return nil
 	}
-	selectedPackages, requestMsg := getWaiverRequestParams(blockedPackages)
+	blockedPackages, selectable := report.packagesStatus, waiverSelectable(report)
+	if report.npmLogPartial {
+		log.Output(fmt.Sprintf("Waiver requests can be made for row(s): %s", strings.Join(selectableRowNumbers(blockedPackages, selectable), ", ")))
+	}
+	selectedPackages, requestMsg := getWaiverRequestParams(blockedPackages, selectable, report.npmLogPartial)
 	if len(selectedPackages) == 0 {
 		return nil
 	}
@@ -1562,6 +1692,33 @@ func (ca *CurationAuditCommand) requestWaiver(blockedPackages []*PackageStatus) 
 	}
 
 	return coreutils.PrintTable(pkgStatusTable, "Waiver request submitted!", "Requested 0 waivers", true)
+}
+
+// catalogLinkStyle is the style of a package name that is a terminal hyperlink to its Catalog page.
+var catalogLinkStyle = color.New(color.FgBlue, color.OpUnderscore)
+
+// catalogLinks lists one JFrog Catalog page per blocked package name, the first one found.
+func catalogLinks(packagesStatus []*PackageStatus) string {
+	var names, urls []string
+	seen := map[string]bool{}
+	width := 0
+	for _, ps := range packagesStatus {
+		if ps.CatalogURL == "" || seen[ps.PackageName] {
+			continue
+		}
+		seen[ps.PackageName] = true
+		names, urls = append(names, ps.PackageName), append(urls, ps.CatalogURL)
+		width = max(width, len(ps.PackageName))
+	}
+	if len(urls) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("\nFor more details, visit:")
+	for i := range urls {
+		fmt.Fprintf(&sb, "\n  %-*s  %s", width, names[i], urls[i])
+	}
+	return sb.String()
 }
 
 func printResult(format outFormat.OutputFormat, projectPath string, packagesStatus []*PackageStatus) error {
@@ -1578,17 +1735,23 @@ func printResult(format outFormat.OutputFormat, projectPath string, packagesStat
 			}
 		}
 	case outFormat.Table:
-		pkgStatusTable := convertToPackageStatusTable(packagesStatus)
+		withLinks := output.TerminalSupportsHyperlinks()
+		pkgStatusTable := convertToPackageStatusTable(packagesStatus, withLinks)
 		err := coreutils.PrintTable(pkgStatusTable, "Curation", "Found 0 blocked packages", true)
 		if err != nil {
 			return err
+		}
+		if links := catalogLinks(packagesStatus); !withLinks && links != "" {
+			log.Output(links)
 		}
 	}
 	log.Output("\n")
 	return nil
 }
 
-func convertToPackageStatusTable(packagesStatus []*PackageStatus) []PackageStatusTable {
+// convertToPackageStatusTable builds the table rows. With withLinks, a package with a Catalog link gets a
+// styled "Open ↗" terminal hyperlink to it in the Link column; the column is omitted when no row has one.
+func convertToPackageStatusTable(packagesStatus []*PackageStatus, withLinks bool) []PackageStatusTable {
 	var pkgStatusTable []PackageStatusTable
 	for index, pkgStatus := range packagesStatus {
 		// We use auto-merge supported by the 'go-pretty' library. It doesn't have an option to merge lines by a group of unique fields.
@@ -1597,6 +1760,10 @@ func convertToPackageStatusTable(packagesStatus []*PackageStatus) []PackageStatu
 		if index%2 == 0 {
 			uniqLineSep = " "
 		}
+		var link string
+		if withLinks && pkgStatus.CatalogURL != "" {
+			link = catalogLinkStyle.Render(text.Hyperlink(pkgStatus.CatalogURL, "Open ↗")) + uniqLineSep
+		}
 		pkgTable := PackageStatusTable{
 			ID:             fmt.Sprintf("%d%s", index+1, uniqLineSep),
 			ParentName:     pkgStatus.ParentName + uniqLineSep,
@@ -1604,6 +1771,7 @@ func convertToPackageStatusTable(packagesStatus []*PackageStatus) []PackageStatu
 			PackageName:    pkgStatus.PackageName + uniqLineSep,
 			PackageVersion: pkgStatus.PackageVersion + uniqLineSep,
 			PkgType:        pkgStatus.PkgType + uniqLineSep,
+			Link:           link,
 		}
 		if len(pkgStatus.Policy) == 0 {
 			pkgStatusTable = append(pkgStatusTable, pkgTable)
@@ -1611,8 +1779,8 @@ func convertToPackageStatusTable(packagesStatus []*PackageStatus) []PackageStatu
 		}
 		for _, policyCond := range pkgStatus.Policy {
 			pkgTable.Policy = policyCond.Policy
-			pkgTable.Explanation = policyCond.Explanation
-			pkgTable.Recommendation = policyCond.Recommendation
+			pkgTable.Explanation = policyCond.Explanation + uniqLineSep
+			pkgTable.Recommendation = policyCond.Recommendation + uniqLineSep
 			pkgTable.Condition = policyCond.Condition
 			pkgStatusTable = append(pkgStatusTable, pkgTable)
 		}
@@ -1905,37 +2073,35 @@ func validateRunNativeForTech(tech techutils.Technology, runNative bool) error {
 		tech.String(), tech.String())
 }
 
-// setRepoFromNpmrc builds PackageManagerConfig by reading the npm registry URL from the
-// native npm configuration (respecting .npmrc and Volta), then parsing the Artifactory
-// base URL and repository name from it.
-// Authentication is taken from the jfrog-cli.conf server entry (via ca.ServerDetails()) —
-// the same credentials the user configured with 'jf c'. Only the Artifactory URL and
-// repository name are sourced from .npmrc, so 'jf npm-config' is not required.
+// setRepoFromNpmrc reads the registry URL from the native npm config (.npmrc/Volta); credentials come from the .npmrc token, else from 'jf c' only if the host matches.
 func (ca *CurationAuditCommand) setRepoFromNpmrc() error {
 	registryConfig, err := npmtech.GetNativeNpmRegistryConfig()
 	if err != nil {
 		return fmt.Errorf("--run-native: failed to read Artifactory details from .npmrc: %w", err)
 	}
 
-	// Use auth from the jfrog server config (jfrog-cli.conf) — it holds properly stored
-	// credentials. Only override the ArtifactoryUrl with what .npmrc reports so the
-	// Curation HEAD requests go to the right repository.
-	serverDetails, err := ca.ServerDetails()
-	if err != nil || serverDetails == nil {
-		// No server configured — fall back to whatever auth .npmrc provides.
+	// .npmrc is untrusted: use its own token, else reuse 'jf c' credentials only if the host matches (credentialFallbackServerDetails).
+	var serverDetails *config.ServerDetails
+	if registryConfig.AuthToken != "" {
 		serverDetails = &config.ServerDetails{
 			ArtifactoryUrl: registryConfig.ArtifactoryUrl,
 			AccessToken:    registryConfig.AuthToken,
 		}
+	} else if base, sdErr := ca.ServerDetails(); sdErr != nil || base == nil {
+		// No server configured and no token in .npmrc.
+		serverDetails = &config.ServerDetails{ArtifactoryUrl: registryConfig.ArtifactoryUrl}
 	} else {
-		serverDetails.ArtifactoryUrl = registryConfig.ArtifactoryUrl
+		serverDetails, err = ca.credentialFallbackServerDetails("npm", ".npmrc", registryConfig.ArtifactoryUrl)
+		if err != nil {
+			return err
+		}
 	}
 
 	repoConfig := (&project.RepositoryConfig{}).
 		SetTargetRepo(registryConfig.RepoName).
 		SetServerDetails(serverDetails)
 	ca.setPackageManagerConfig(repoConfig)
-	log.Info(fmt.Sprintf("--run-native: using Artifactory URL %q and repository %q from .npmrc", registryConfig.ArtifactoryUrl, registryConfig.RepoName))
+	log.Info(fmt.Sprintf("--run-native: using Artifactory URL %q and repository %q from .npmrc", utils.RedactUrlUserinfo(registryConfig.ArtifactoryUrl), registryConfig.RepoName))
 	return nil
 }
 
@@ -1994,14 +2160,7 @@ func (ca *CurationAuditCommand) setRepoFromNuGetSource() error {
 	return nil
 }
 
-// setRepoFromNpmrcForPnpm reads Artifactory connection details from the project's .npmrc
-// via the pnpm CLI. pnpm uses the same .npmrc format and registry protocol as npm, so the
-// URL parsing logic is identical. This is always called for pnpm — there is no 'jf pnpm-config'.
-//
-// Auth priority:
-//  1. Token from .npmrc — preferred, because it is scoped to the exact registry URL.
-//  2. Token from 'jf c' server config — used as fallback when .npmrc carries no token
-//     (e.g. user relies on a jf-managed credential store).
+// setRepoFromNpmrcForPnpm reads the registry URL from the project's .npmrc via pnpm (no 'jf pnpm-config' exists); credentials come from the .npmrc token, else from 'jf c' only if the host matches.
 func (ca *CurationAuditCommand) setRepoFromNpmrcForPnpm() error {
 	registryConfig, err := pnpmtech.GetNativePnpmRegistryConfig()
 	if err != nil {
@@ -2021,18 +2180,18 @@ func (ca *CurationAuditCommand) setRepoFromNpmrcForPnpm() error {
 		// No token in .npmrc — fall back to whatever 'jf c' has stored, overriding
 		// only the Artifactory URL so requests go to the correct registry.
 		log.Debug("pnpm: no token in .npmrc — using 'jf c' server credentials")
-		serverDetails, err = ca.ServerDetails()
-		if err != nil || serverDetails == nil {
-			return fmt.Errorf("pnpm: no auth token found in .npmrc and no 'jf c' server configured: %w", err)
+		// credentialFallbackServerDetails refuses a different scheme/host and copies instead of mutating the shared struct.
+		serverDetails, err = ca.credentialFallbackServerDetails("pnpm", ".npmrc", registryConfig.ArtifactoryUrl)
+		if err != nil {
+			return err
 		}
-		serverDetails.ArtifactoryUrl = registryConfig.ArtifactoryUrl
 	}
 
 	repoConfig := (&project.RepositoryConfig{}).
 		SetTargetRepo(registryConfig.RepoName).
 		SetServerDetails(serverDetails)
 	ca.setPackageManagerConfig(repoConfig)
-	log.Info(fmt.Sprintf("pnpm: using Artifactory URL %q and repository %q from .npmrc", registryConfig.ArtifactoryUrl, registryConfig.RepoName))
+	log.Info(fmt.Sprintf("pnpm: using Artifactory URL %q and repository %q from .npmrc", utils.RedactUrlUserinfo(registryConfig.ArtifactoryUrl), registryConfig.RepoName))
 	return nil
 }
 
@@ -2069,6 +2228,16 @@ func (ca *CurationAuditCommand) setRepoFromYarnrc(yarnExecPath, workingDir strin
 		serverDetails, err = ca.credentialFallbackServerDetails("yarn", ".yarnrc.yml", registryConfig.ArtifactoryUrl)
 		if err != nil {
 			return err
+		}
+		extraRegistries, extraErr := yarntech.GetYarnrcAdditionalRegistries(workingDir)
+		if extraErr != nil {
+			return fmt.Errorf("yarn: %w; refusing to use the 'jf c' credentials because the registries it declares can't be verified", extraErr)
+		}
+		for _, extra := range extraRegistries {
+			// %q: the scope name comes from the project and must not reach the terminal as raw control characters.
+			if _, err = ca.credentialFallbackServerDetails("yarn", fmt.Sprintf(".yarnrc.yml %q", extra.Setting), extra.URL); err != nil {
+				return err
+			}
 		}
 		ca.yarnCredentialsFromFallback = true
 	}
@@ -2208,31 +2377,16 @@ func (ca *CurationAuditCommand) credentialFallbackServerDetails(tech, sourceDesc
 	if sdErr != nil || base == nil {
 		return nil, errorutils.CheckErrorf("%s: no 'jf c' server configured to source credentials for %s", tech, sourceDescription)
 	}
-	if !sameArtifactoryHost(base.ArtifactoryUrl, discoveredArtifactoryUrl) {
+	if !utils.SameRegistryHost(base.ArtifactoryUrl, discoveredArtifactoryUrl) {
 		return nil, errorutils.CheckErrorf(
 			"%s: the Artifactory URL declared in %s (%s) does not match the configured 'jf c' "+
 				"server (%s) — refusing to send its credentials to a different host. "+
-				"Align the two, or select the matching server with --server-id.",
-			tech, sourceDescription, discoveredArtifactoryUrl, base.ArtifactoryUrl)
+				"Align the two, or select the matching server with 'jf c use <server-id>' or JFROG_CLI_SERVER_ID.",
+			tech, sourceDescription, utils.RedactUrlUserinfo(discoveredArtifactoryUrl), utils.RedactUrlUserinfo(base.ArtifactoryUrl))
 	}
 	copied := *base
 	copied.ArtifactoryUrl = discoveredArtifactoryUrl
 	return &copied, nil
-}
-
-// sameArtifactoryHost reports whether configuredUrl and discoveredUrl share the same
-// scheme and host[:port], ignoring path and trailing slashes.
-func sameArtifactoryHost(configuredUrl, discoveredUrl string) bool {
-	configured, err := url.Parse(configuredUrl)
-	if err != nil || configured.Host == "" {
-		return false
-	}
-	discovered, err := url.Parse(discoveredUrl)
-	if err != nil || discovered.Host == "" {
-		return false
-	}
-	return strings.EqualFold(configured.Host, discovered.Host) &&
-		strings.EqualFold(configured.Scheme, discovered.Scheme)
 }
 
 func (ca *CurationAuditCommand) getRepoParams(projectType project.ProjectType) (*project.RepositoryConfig, error) {
@@ -2674,7 +2828,7 @@ func (ca *CurationAuditCommand) runNpmLogFallback(logsDir string, tech techutils
 const allVersionsBlockedText = "All versions blocked"
 
 // wholePackageBlockedStatus synthesizes a *PackageStatus straight from the log's notice+403
-// evidence — no HEAD-check needed. Recommendation is filled in later by
+// evidence — no HEAD-check needed. Explanation and Recommendation are finished later by
 // applyTransitiveAwareRecommendation, once the graph walk knows the parent.
 func wholePackageBlockedStatus(entry npmLogEntry, info npmBlockedInfo, tech techutils.Technology) *PackageStatus {
 	return &PackageStatus{
@@ -2683,19 +2837,14 @@ func wholePackageBlockedStatus(entry npmLogEntry, info npmBlockedInfo, tech tech
 		Action:         blocked,
 		BlockingReason: BlockingReasonPolicy,
 		PkgType:        string(tech),
-		Policy: []Policy{{
-			Policy:      info.Policy,
-			Condition:   info.Condition,
-			Explanation: allVersionsBlockedText,
-			// Recommendation is filled in by applyTransitiveAwareRecommendation.
-		}},
+		Policy:         slices.Clone(info.Policies),
+		CatalogURL:     info.CatalogURL,
 	}
 }
 
-// applyTransitiveAwareRecommendation normalizes every ps.Policy entry to generic,
-// direct/transitive-aware text for a whole-package block (matches npm). Only safe when
-// all entries are already whole-package (e.g. Step 0). For a per-version probe result,
-// use normalizeMatchingWholePackagePolicies instead.
+// applyTransitiveAwareRecommendation applies normalizeWholePackagePolicy to every ps.Policy entry of a
+// whole-package block. Only safe when all entries are already whole-package (e.g. Step 0). For a
+// per-version probe result, use normalizeMatchingWholePackagePolicies instead.
 func applyTransitiveAwareRecommendation(ps *PackageStatus, isDirectDependency bool) {
 	policies := make([]Policy, len(ps.Policy))
 	copy(policies, ps.Policy)
@@ -2705,38 +2854,46 @@ func applyTransitiveAwareRecommendation(ps *PackageStatus, isDirectDependency bo
 	ps.Policy = policies
 }
 
-// normalizeMatchingWholePackagePolicies normalizes only entries in ps.Policy matching
-// aggregatePolicies by Policy+Condition — the same block Step 0 confirmed. A genuinely
-// different per-version policy is left untouched.
-func normalizeMatchingWholePackagePolicies(ps *PackageStatus, aggregatePolicies []Policy, isDirectDependency bool) {
+// normalizeMatchingWholePackagePolicies copies the Explanation/Recommendation of the already
+// normalized aggregatePolicies onto the entries in ps.Policy matching them by Policy+Condition —
+// the same block Step 0 confirmed. A genuinely different per-version policy is left untouched.
+func normalizeMatchingWholePackagePolicies(ps *PackageStatus, aggregatePolicies []Policy) {
 	policies := make([]Policy, len(ps.Policy))
 	copy(policies, ps.Policy)
 	for i := range policies {
-		if !matchesAnyPolicy(policies[i], aggregatePolicies) {
-			continue
+		if c, ok := matchingPolicy(policies[i], aggregatePolicies); ok {
+			policies[i].Explanation, policies[i].Recommendation = c.Explanation, c.Recommendation
 		}
-		normalizeWholePackagePolicy(&policies[i], ps, isDirectDependency)
 	}
 	ps.Policy = policies
 }
 
-// matchesAnyPolicy reports whether p shares the same Policy+Condition as any of candidates.
-func matchesAnyPolicy(p Policy, candidates []Policy) bool {
+// matchingPolicy returns the first of candidates sharing the same Policy+Condition as p.
+func matchingPolicy(p Policy, candidates []Policy) (Policy, bool) {
 	for _, c := range candidates {
 		if p.Policy == c.Policy && p.Condition == c.Condition {
-			return true
+			return c, true
 		}
 	}
-	return false
+	return Policy{}, false
 }
 
-// normalizeWholePackagePolicy rewrites a single Policy entry's Explanation/Recommendation
-// to the generic, direct/transitive-aware text for a whole-package block.
+// normalizeWholePackagePolicy sets the Explanation of a whole-package Policy entry to allVersionsBlockedText.
+// A Recommendation already on p holds the Note and Action lines of Xray's message and is kept; for a
+// transitive dependency it follows a sentence naming the parent. Without one, a generic
+// direct/transitive-aware text is used.
 func normalizeWholePackagePolicy(p *Policy, ps *PackageStatus, isDirectDependency bool) {
 	p.Explanation = allVersionsBlockedText
-	if isDirectDependency {
+	action := p.Recommendation
+	switch {
+	case isDirectDependency && action != "":
+		// Xray's Note and Action lines are used as is.
+	case isDirectDependency:
 		p.Recommendation = "Remove this package from your project and replace with an alternate package"
-	} else {
+	case action != "":
+		p.Recommendation = fmt.Sprintf("%s is a transitive dependency of %s and cannot be removed directly. %s",
+			ps.PackageName, ps.ParentName, action)
+	default:
 		p.Recommendation = fmt.Sprintf(
 			"%s is a transitive dependency of %s and cannot be removed directly. Apply a waiver if acceptable, or replace %s with an alternative that doesn't depend on %s.",
 			ps.PackageName, ps.ParentName, ps.ParentName, ps.PackageName)
@@ -3027,7 +3184,10 @@ func (nc *treeAnalyzer) fetchCvsBlockedStatus(pins []python.PinnedRequirement) [
 		// Normalize only the entries that match the aggregate's policy+condition — a
 		// second, genuinely different real policy in the same probe must be preserved.
 		if wholePackageBlocked && wholePackageFallback != nil && len(wholePackageFallback.Policy) > 0 {
-			normalizeMatchingWholePackagePolicies(pkStatus, wholePackageFallback.Policy, depRelation == directRelation)
+			normalizeMatchingWholePackagePolicies(pkStatus, wholePackageFallback.Policy)
+		}
+		if wholePackageBlocked && wholePackageFallback != nil && wholePackageFallback.CatalogURL != "" {
+			pkStatus.CatalogURL = wholePackageFallback.CatalogURL
 		}
 		statuses = append(statuses, pkStatus)
 	}
@@ -3121,18 +3281,24 @@ func (nc *treeAnalyzer) getBlockedPackageDetails(packageUrl string, name string,
 		// if the error message contains the curation string key, then we can be sure it got blocked by Curation service.
 		if strings.Contains(strings.ToLower(respError.Errors[0].Message), BlockMessageKey) {
 			blockingReason := BlockingReasonPolicy
-			if strings.Contains(strings.ToLower(respError.Errors[0].Message), NotBeingFoundKey) {
-				blockingReason = BlockingReasonNotFound
-			} else if strings.Contains(strings.ToLower(respError.Errors[0].Message), IsOnDemand) {
-				blockingReason = BlockingReasonOnDemand
-			}
 			policies := nc.extractPoliciesFromMsg(respError)
-			// extractPoliciesFromMsg may return empty when BlockMessageKey is present
-			// but no {policy,...} groups were found in the message.  In that case
-			// keep the 403 signal but be honest: use BlockingReasonUnknown rather
-			// than "Policy violations" with every detail column blank.
-			if blockingReason == BlockingReasonPolicy && len(policies) == 0 {
-				blockingReason = BlockingReasonUnknown
+			var catalogURL string
+			if m := catalogLinkRegex.FindStringSubmatch(respError.Errors[0].Message); m != nil {
+				catalogURL = m[1]
+			}
+			if len(policies) == 0 {
+				// a server predating per-policy pending behavior sends no {policy,...} groups, only these substrings
+				lowerMsg := strings.ToLower(respError.Errors[0].Message)
+				switch {
+				case strings.Contains(lowerMsg, IsOnDemand):
+					blockingReason = BlockingReasonOnDemand
+					policies = []Policy{{Explanation: BlockingReasonOnDemand}}
+				case strings.Contains(lowerMsg, NotBeingFoundKey):
+					blockingReason = BlockingReasonNotFound
+					policies = []Policy{{Explanation: BlockingReasonNotFound}}
+				default:
+					blockingReason = BlockingReasonUnknown
+				}
 			}
 			return &PackageStatus{
 				PackageName:       name,
@@ -3143,6 +3309,25 @@ func (nc *treeAnalyzer) getBlockedPackageDetails(packageUrl string, name string,
 				BlockingReason:    blockingReason,
 				WaiverAllowed:     strings.Contains(respError.Errors[0].Message, "[waivers allowed]"),
 				PkgType:           string(nc.tech),
+				CatalogURL:        catalogURL,
+			}, nil
+		}
+		if m := allVersionsOfMsgRegex.FindStringSubmatch(strings.ReplaceAll(respError.Errors[0].Message, "\n", " ")); m != nil {
+			policies := allVersionsOfPolicies(m)
+			blockingReason := BlockingReasonPolicy
+			if m[1] == "" && m[3] == "" {
+				log.Debug(fmt.Sprintf("curation: could not parse the policies of the all-versions block message for %s: %s", name, respError.Errors[0].Message))
+				policies, blockingReason = nil, BlockingReasonUnknown
+			}
+			return &PackageStatus{
+				PackageName:       name,
+				PackageVersion:    version,
+				BlockedPackageUrl: packageUrl,
+				Action:            blocked,
+				BlockingReason:    blockingReason,
+				Policy:            policies,
+				PkgType:           string(nc.tech),
+				CatalogURL:        m[4],
 			}, nil
 		}
 		if m := allVersionsBlockedMsgRegex.FindStringSubmatch(respError.Errors[0].Message); m != nil {
@@ -3169,29 +3354,21 @@ func (nc *treeAnalyzer) getBlockedPackageDetails(packageUrl string, name string,
 func (nc *treeAnalyzer) extractPoliciesFromMsg(respError *ErrorsResp) []Policy {
 	var policies []Policy
 	msg := respError.Errors[0].Message
-	lowerMsg := strings.ToLower(msg)
-	switch {
-	case strings.Contains(lowerMsg, IsOnDemand):
-		policies = []Policy{{Explanation: BlockingReasonOnDemand}}
-	case strings.Contains(lowerMsg, NotBeingFoundKey):
-		policies = []Policy{{Explanation: BlockingReasonNotFound}}
-	default:
-		allMatches := nc.extractPoliciesRegex.FindAllString(msg, -1)
-		for _, match := range allMatches {
-			match = strings.TrimSuffix(strings.TrimPrefix(match, "{"), "}")
-			polCond := strings.Split(match, ",")
-			if len(polCond) >= 2 {
-				pol := polCond[0]
-				cond := polCond[1]
+	allMatches := nc.extractPoliciesRegex.FindAllString(msg, -1)
+	for _, match := range allMatches {
+		match = strings.TrimSuffix(strings.TrimPrefix(match, "{"), "}")
+		polCond := strings.Split(match, ",")
+		if len(polCond) >= 2 {
+			pol := polCond[0]
+			cond := polCond[1]
 
-				if len(polCond) == 4 {
-					exp, rec := makeLegiblePolicyDetails(polCond[2], polCond[3])
-					policies = append(policies, Policy{Policy: strings.TrimSpace(pol),
-						Condition: strings.TrimSpace(cond), Explanation: strings.TrimSpace(exp), Recommendation: strings.TrimSpace(rec)})
-					continue
-				}
-				policies = append(policies, Policy{Policy: strings.TrimSpace(pol), Condition: strings.TrimSpace(cond)})
+			if len(polCond) == 4 {
+				exp, rec := makeLegiblePolicyDetails(polCond[2], polCond[3])
+				policies = append(policies, Policy{Policy: strings.TrimSpace(pol),
+					Condition: strings.TrimSpace(cond), Explanation: strings.TrimSpace(exp), Recommendation: strings.TrimSpace(rec)})
+				continue
 			}
+			policies = append(policies, Policy{Policy: strings.TrimSpace(pol), Condition: strings.TrimSpace(cond)})
 		}
 	}
 	return policies

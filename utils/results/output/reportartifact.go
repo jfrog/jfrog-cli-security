@@ -3,7 +3,8 @@ package output
 import (
 	"fmt"
 	"net/url"
-	"path/filepath"
+	"path"
+	"strings"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/coreutils"
@@ -18,6 +19,8 @@ import (
 	clientutils "github.com/jfrog/jfrog-client-go/utils"
 	"github.com/jfrog/jfrog-client-go/xsc/services"
 )
+
+const unknownLocalArtifactPath = "unknown"
 
 func UploadCommandResults(serverDetails *config.ServerDetails, rtResultRepository string, cmdResults *results.SecurityCommandResults, xrayVersion string) (artifactPath string, err error) {
 	cdxResults, err := conversion.NewCommandResultsConvertor(conversion.ResultConvertParams{
@@ -85,13 +88,13 @@ func uploadViaArtifactoryDirect(serverDetails *config.ServerDetails, rtResultRep
 		SetContentToUpload(cdxResults).
 		SetFilePrefix(string(cmdType)).
 		SetServerDetails(serverDetails).
-		SetUploadRepository(filepath.ToSlash(filepath.Join(rtResultRepository, artifactFinalRepoPath))).
+		SetUploadRepository(path.Join(rtResultRepository, artifactFinalRepoPath)).
 		SetProjectKey(projectKey)
 	artifactName, err := uploadCmd.Upload()
 	if err != nil {
 		return "", fmt.Errorf("failed uploading the scan results: %w", err)
 	}
-	return filepath.ToSlash(filepath.Join(artifactFinalRepoPath, artifactName)), nil
+	return path.Join(artifactFinalRepoPath, artifactName), nil
 }
 
 func GetCommandResultsPlatformUrlMessage(cmdResults *results.SecurityCommandResults, pretty bool) string {
@@ -120,12 +123,16 @@ func getLocalArtifactPath(serverDetails *config.ServerDetails) (string, error) {
 	if serverDetails == nil {
 		return "", fmt.Errorf("server details are missing from the command results")
 	}
-	// Extract JFROG user from server details.
-	user := serverDetails.User
 	if serverDetails.AccessToken != "" {
-		user = auth.ExtractUsernameFromAccessToken(serverDetails.AccessToken)
+		userFromToken := auth.ExtractUsernameFromAccessToken(serverDetails.AccessToken)
+		if userFromToken != "" {
+			return userFromToken, nil
+		}
 	}
-	return user, nil
+	if serverDetails.User != "" {
+		return serverDetails.User, nil
+	}
+	return unknownLocalArtifactPath, nil
 }
 
 func getGitContextArtifactPath(gitContext *services.XscGitInfoContext) (string, error) {
@@ -134,11 +141,9 @@ func getGitContextArtifactPath(gitContext *services.XscGitInfoContext) (string, 
 		return "", err
 	}
 	if gitContext.PullRequest != nil && gitContext.Target != nil {
-		// pull request, return the path with source and target commit hashes
-		return filepath.ToSlash(filepath.Join(artifactPath, "PR")), nil
+		return path.Join(artifactPath, "PR"), nil
 	}
-	// not a pull request, just return the source commit path
-	return filepath.ToSlash(filepath.Join(artifactPath, "commits")), nil
+	return path.Join(artifactPath, "commits"), nil
 }
 
 func extractBaseGitPath(gitCloneUrl, sourceBranchName string) (string, error) {
@@ -147,6 +152,5 @@ func extractBaseGitPath(gitCloneUrl, sourceBranchName string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// Extract the host and path, removing any .git suffix
-	return gitUrlParsed.Host + "/" + gitUrlParsed.Path[:len(gitUrlParsed.Path)-len(filepath.Ext(gitUrlParsed.Path))] + "/" + sourceBranchName, nil
+	return path.Join(gitUrlParsed.Host, strings.TrimSuffix(strings.TrimSuffix(gitUrlParsed.Path, "/"), ".git"), sourceBranchName), nil
 }

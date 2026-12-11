@@ -158,10 +158,9 @@ func getGemCmd(execPath, workingDir, cmd string, args ...string) *io.Command {
 }
 
 // calculateDependencies orchestrates the generation and parsing of Gemfile.lock to build the dependency graph.
-// It first runs 'bundle lock' to ensure Gemfile.lock is up-to-date, then parses the lock file,
-//
-//	dependencyTrees: A slice of top-level dependency nodes.
-//	uniqueDeps: A slice of unique dependency IDs found in the graph.
+// It first runs 'bundle lock' to ensure Gemfile.lock is up-to-date, then parses the lock file.
+// dependencyTrees must wrap direct deps in one project-root node, like every other tech builder does —
+// curation-audit skips auditing whatever Id it sees as a "root".
 func calculateDependencies(bundleExecPath, workingDir string, _ technologies.BuildInfoBomGeneratorParams) (dependencyTrees []*xrayUtils.GraphNode, uniqueDeps []string, err error) {
 	log.Debug("Ensuring Gemfile.lock is up to date using 'bundle lock'...")
 	if _, err = getGemCmd(bundleExecPath, workingDir, "lock").RunWithOutput(); err != nil {
@@ -187,16 +186,17 @@ func calculateDependencies(bundleExecPath, workingDir string, _ technologies.Bui
 
 	projectRootNode := buildFullGemDependencyGraph(*gemInput, workingDir)
 
+	directDeps := []*xrayUtils.GraphNode{}
+	dependencyTrees = []*xrayUtils.GraphNode{}
 	if projectRootNode != nil {
-		dependencyTrees = projectRootNode.Nodes
+		directDeps = projectRootNode.Nodes
+		dependencyTrees = []*xrayUtils.GraphNode{projectRootNode}
 	}
 
-	if dependencyTrees == nil {
-		dependencyTrees = []*xrayUtils.GraphNode{}
-	}
+	// From directDeps, not dependencyTrees — the root's own Id isn't a real package.
+	uniqueDeps = calculateUniqueDependencies(directDeps)
 
-	uniqueDeps = calculateUniqueDependencies(dependencyTrees)
-	log.Debug("Calculated dependency trees (children of root): %d trees found.", len(dependencyTrees))
+	log.Debug(fmt.Sprintf("Calculated gem dependency tree: %d direct dependencies, %d total nodes.", len(directDeps), len(uniqueDeps)))
 
 	return
 }
@@ -344,7 +344,7 @@ func parseGemfileLockDeps(lockFilePath string) (*GemGraphInput, error) {
 		for depNameKey, internalDep := range igem.Dependencies {
 			resolvedDepVersion, found := resolvedVersions[internalDep.Name]
 			if !found {
-				log.Debug("Could not find resolved version for dependency '%s', skipping it.", internalDep.Name)
+				log.Debug(fmt.Sprintf("Could not find resolved version for dependency '%s', skipping it.", internalDep.Name))
 				continue
 			}
 			depRefString := jsonGemPrefix + internalDep.Name + ":" + resolvedDepVersion
@@ -372,7 +372,7 @@ func parseGemDependencyGraphRecursive(id string, graph map[string]GemRef, visite
 	}
 	gemRef, ok := graph[id]
 	if !ok {
-		log.Debug("Warning: Gem with ID '%s' not found in graph map. Creating as leaf node.", id)
+		log.Debug(fmt.Sprintf("Warning: Gem with ID '%s' not found in graph map. Creating as leaf node.", id))
 		leafNode := &xrayUtils.GraphNode{Id: id, Nodes: []*xrayUtils.GraphNode{}}
 		visitedNodes[id] = leafNode
 		return leafNode
@@ -459,7 +459,7 @@ func calculateUniqueDependencies(trees []*xrayUtils.GraphNode) []string {
 		visitedInThisTraversal[node] = true
 		if node.Id != "" {
 			if node.Id == gemVirtualRootID {
-				log.Debug("Skipping virtual root ID ('%s') found within dependency trees.", gemVirtualRootID)
+				log.Debug(fmt.Sprintf("Skipping virtual root ID ('%s') found within dependency trees.", gemVirtualRootID))
 			} else {
 				uniqueIDsSet[node.Id] = struct{}{}
 			}

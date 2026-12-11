@@ -51,18 +51,20 @@ type SecurityCommandResults struct {
 
 type ResultsMetaData struct {
 	// MultiScanId is a unique identifier that is used to group multiple scans together.
-	MultiScanId          string                         `json:"multi_scan_id,omitempty"`
-	XrayVersion          string                         `json:"xray_version"`
-	XscVersion           string                         `json:"xsc_version,omitempty"`
-	Entitlements         Entitlements                   `json:"entitlements"`
-	SecretValidation     bool                           `json:"secret_validation"`
-	CmdType              utils.CommandType              `json:"command_type"`
-	ResultContext        ResultContext                  `json:"result_context"`
-	GitContext           *xscServices.XscGitInfoContext `json:"git_context,omitempty"`
-	StartTime            time.Time                      `json:"start_time"`
-	ResultsPlatformUrl   string                         `json:"results_platform_url,omitempty"`
-	AllowPartialResults  bool                           `json:"allow_partial_results,omitempty"`
-	UploadedArtifactPath string                         `json:"uploaded_artifact_path,omitempty"`
+	MultiScanId string `json:"multi_scan_id,omitempty"`
+	XrayVersion string `json:"xray_version"`
+	XscVersion  string `json:"xsc_version,omitempty"`
+	// The Analyzer Manager version that ran, when JAS scans were performed.
+	AnalyzerManagerVersion string                         `json:"analyzer_manager_version,omitempty"`
+	Entitlements           Entitlements                   `json:"entitlements"`
+	SecretValidation       bool                           `json:"secret_validation"`
+	CmdType                utils.CommandType              `json:"command_type"`
+	ResultContext          ResultContext                  `json:"result_context"`
+	GitContext             *xscServices.XscGitInfoContext `json:"git_context,omitempty"`
+	StartTime              time.Time                      `json:"start_time"`
+	ResultsPlatformUrl     string                         `json:"results_platform_url,omitempty"`
+	AllowPartialResults    bool                           `json:"allow_partial_results,omitempty"`
+	UploadedArtifactPath   string                         `json:"uploaded_artifact_path,omitempty"`
 	// GeneralError that occurred during the command execution
 	GeneralErrors []SkippableError `json:"general_errors,omitempty"`
 }
@@ -88,6 +90,10 @@ type SkippableError struct {
 type Entitlements struct {
 	Jas              bool `json:"jas"`
 	SnippetDetection bool `json:"snippet_detection"`
+	// TransitiveContextualAnalysisEnabled is the internal gate for fetching indirect CVE contextual (reachability)
+	// paths from Catalog: reflects the transitive_contextual_analysis entitlement (or its absence, including a
+	// failed check). Not part of the scan's output metadata, so it's never serialized.
+	TransitiveContextualAnalysisEnabled bool `json:"-"`
 }
 
 // We have three types of results: vulnerabilities, violations and licenses.
@@ -453,11 +459,14 @@ func (st ScanTarget) GetDeprecatedAppsConfigModuleExclusions(scanType jasutils.J
 }
 
 func NewCommandResults(cmdType utils.CommandType) *SecurityCommandResults {
-	return &SecurityCommandResults{ResultsMetaData: ResultsMetaData{CmdType: cmdType}, targetsMutex: sync.Mutex{}, errorsMutex: sync.Mutex{}}
+	return &SecurityCommandResults{ResultsMetaData: ResultsMetaData{CmdType: cmdType, StartTime: time.Now()}, targetsMutex: sync.Mutex{}, errorsMutex: sync.Mutex{}}
 }
 
+// SetStartTime records when the scan started. A zero time is ignored so a failed or skipped scan will not update the start time.
 func (r *SecurityCommandResults) SetStartTime(startTime time.Time) *SecurityCommandResults {
-	r.StartTime = startTime
+	if !startTime.IsZero() {
+		r.StartTime = startTime
+	}
 	return r
 }
 
@@ -468,6 +477,11 @@ func (r *SecurityCommandResults) SetXrayVersion(xrayVersion string) *SecurityCom
 
 func (r *SecurityCommandResults) SetXscVersion(xscVersion string) *SecurityCommandResults {
 	r.XscVersion = xscVersion
+	return r
+}
+
+func (r *SecurityCommandResults) SetAnalyzerManagerVersion(analyzerManagerVersion string) *SecurityCommandResults {
+	r.AnalyzerManagerVersion = analyzerManagerVersion
 	return r
 }
 
@@ -492,6 +506,18 @@ func (r *SecurityCommandResults) FinalizeEnrichedSbomsWithApplicability() (err e
 func (r *SecurityCommandResults) SetEntitledForSnippetDetection(entitledForSnippetDetection bool) *SecurityCommandResults {
 	r.Entitlements.SnippetDetection = entitledForSnippetDetection
 	return r
+}
+
+// SetTransitiveContextualAnalysisEnabled records the internal gate for fetching indirect CVE contextual
+// (reachability) paths from Catalog. This is not part of the scan's output metadata.
+func (r *SecurityCommandResults) SetTransitiveContextualAnalysisEnabled(enabled bool) *SecurityCommandResults {
+	r.Entitlements.TransitiveContextualAnalysisEnabled = enabled
+	return r
+}
+
+// IsTransitiveContextualAnalysisEnabled reports the internal gate set by SetTransitiveContextualAnalysisEnabled.
+func (r *SecurityCommandResults) IsTransitiveContextualAnalysisEnabled() bool {
+	return r.Entitlements.TransitiveContextualAnalysisEnabled
 }
 
 func (r *SecurityCommandResults) SetSecretValidation(secretValidation bool) *SecurityCommandResults {

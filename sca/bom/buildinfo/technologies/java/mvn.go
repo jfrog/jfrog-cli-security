@@ -32,7 +32,7 @@ const (
 	mavenDepTreeJarFile    = "maven-dep-tree.jar"
 	mavenDepTreeOutputFile = "mavendeptree.out"
 	// Changing this version also requires a change in MAVEN_DEP_TREE_VERSION within buildscripts/download_jars.sh
-	mavenDepTreeVersion = "1.2.0"
+	mavenDepTreeVersion = "1.2.1"
 	settingsXmlFile     = "settings.xml"
 
 	// curationSettingsID is the stable XML id for server/mirror/profile entries injected
@@ -358,7 +358,7 @@ func removeMavenConfig() (func() error, error) {
 // For curation runs it seeds from ~/.m2/settings.xml (preserving proxies etc.) and upserts
 // curation entries on top. For plain audit runs it uses the built-in template directly.
 func (mdt *MavenDepTreeManager) createSettingsXmlWithConfiguredArtifactory(settingsXmlPath string) error {
-	username, password, err := getArtifactoryAuthFromServer(mdt.server)
+	username, password, err := getArtifactoryAuthFromServer(mdt.server, mdt.isCurationCmd)
 	if err != nil {
 		return err
 	}
@@ -480,6 +480,10 @@ func xmlSetChild(parent *etree.Element, name, text string) {
 }
 
 func upsertCurationServer(root *etree.Element, username, password string) {
+	if username == "" && password == "" {
+		// Anonymous access: no <server> entry.
+		return
+	}
 	servers := xmlGetOrCreate(root, "servers")
 	server := xmlGetOrCreateByID(servers, "server", curationSettingsID)
 	xmlSetChild(server, "id", curationSettingsID)

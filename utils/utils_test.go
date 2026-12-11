@@ -1,9 +1,27 @@
 package utils
 
 import (
+	"archive/zip"
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 )
 
 func TestUniqueIntersection(t *testing.T) {
@@ -231,4 +249,168 @@ func TestElementsEqual(t *testing.T) {
 			assert.Equal(t, tc.expected, ElementsEqual(tc.slice1, tc.slice2))
 		})
 	}
+}
+
+const (
+	encryptedArchiveName    = "resource.zip"
+	encryptedArchivePath    = "resources/" + encryptedArchiveName
+	encryptedArchiveContent = "resource executable"
+	resourcesRemoteRepo     = "resources-remote"
+)
+
+func TestRemoteResourceDownloadEncrypted(t *testing.T) {
+	key := bytes.Repeat([]byte{1}, 16)
+	encryptedArchive := encryptAesCtr(t, key, createZip(t, "resource", encryptedArchiveContent))
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		encryptedArchiveSha256 := sha256.Sum256(encryptedArchive)
+		w.Header().Set("X-Checksum-Sha256", hex.EncodeToString(encryptedArchiveSha256[:]))
+		if r.Method == http.MethodGet {
+			_, err := w.Write(encryptedArchive)
+			assert.NoError(t, err)
+		}
+	}))
+	defer mockServer.Close()
+
+	testCases := []struct {
+		name          string
+		decryptionKey []byte
+		expectError   bool
+	}{
+		{name: "Correct key", decryptionKey: key},
+		{name: "Wrong key", decryptionKey: bytes.Repeat([]byte{9}, 16), expectError: true},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			targetDir := t.TempDir()
+			resource, err := GetRemoteResource("Resource", encryptedArchivePath, resourcesRemoteRepo, &config.ServerDetails{ArtifactoryUrl: mockServer.URL + "/artifactory/"})
+			require.NoError(t, err)
+
+			err = resource.Download(targetDir, encryptedArchiveName, true, 0, testCase.decryptionKey)
+
+			assert.Equal(t, testCase.expectError, err != nil)
+			cached, cacheErr := resource.IsCached(targetDir)
+			require.NoError(t, cacheErr)
+			assert.Equal(t, !testCase.expectError, cached)
+			extracted, readErr := os.ReadFile(filepath.Join(targetDir, "resource"))
+			if testCase.expectError {
+				assert.True(t, os.IsNotExist(readErr))
+				return
+			}
+			require.NoError(t, readErr)
+			assert.Equal(t, encryptedArchiveContent, string(extracted))
+		})
+	}
+}
+
+func TestGetRemoteResourceFallsBackToPathWithoutArtifactory(t *testing.T) {
+	const (
+		repoPrefix         = "/artifactory/" + resourcesRemoteRepo + "/"
+		withArtifactory    = repoPrefix + "artifactory/" + encryptedArchivePath
+		withoutArtifactory = repoPrefix + encryptedArchivePath
+	)
+	testCases := []struct {
+		name             string
+		statusByPath     map[string]int
+		expectedPath     string
+		expectedRequests []string
+		expectedErrUrls  []string
+		expectedErrCodes []string
+	}{
+		{
+			name:             "Found under artifactory",
+			statusByPath:     map[string]int{withArtifactory: http.StatusOK},
+			expectedPath:     path.Join(resourcesRemoteRepo, "artifactory", encryptedArchivePath),
+			expectedRequests: []string{withArtifactory},
+		},
+		{
+			name:             "Not found under artifactory, found in root",
+			statusByPath:     map[string]int{withoutArtifactory: http.StatusOK},
+			expectedPath:     path.Join(resourcesRemoteRepo, encryptedArchivePath),
+			expectedRequests: []string{withArtifactory, withoutArtifactory},
+		},
+		{
+			name:             "Not found in both",
+			statusByPath:     map[string]int{},
+			expectedRequests: []string{withArtifactory, withoutArtifactory},
+			expectedErrUrls:  []string{withArtifactory, withoutArtifactory},
+			expectedErrCodes: []string{"404", "404"},
+		},
+		{
+			name:             "Forbidden under artifactory, found in root",
+			statusByPath:     map[string]int{withArtifactory: http.StatusForbidden, withoutArtifactory: http.StatusOK},
+			expectedPath:     path.Join(resourcesRemoteRepo, encryptedArchivePath),
+			expectedRequests: []string{withArtifactory, withoutArtifactory},
+		},
+		{
+			name:             "Unauthorized under artifactory is not retried",
+			statusByPath:     map[string]int{withArtifactory: http.StatusUnauthorized, withoutArtifactory: http.StatusOK},
+			expectedRequests: []string{withArtifactory},
+			expectedErrUrls:  []string{withArtifactory},
+			expectedErrCodes: []string{"401"},
+		},
+		{
+			name:             "Both errors are reported when the fallback fails differently",
+			statusByPath:     map[string]int{withoutArtifactory: http.StatusForbidden},
+			expectedRequests: []string{withArtifactory, withoutArtifactory},
+			expectedErrUrls:  []string{withArtifactory, withoutArtifactory},
+			expectedErrCodes: []string{"404", "403"},
+		},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			var mutex sync.Mutex
+			var requests []string
+			mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mutex.Lock()
+				requests = append(requests, r.URL.Path)
+				mutex.Unlock()
+				status, exists := testCase.statusByPath[r.URL.Path]
+				if !exists {
+					status = http.StatusNotFound
+				}
+				w.Header().Set("X-Checksum-Sha256", "checksum")
+				w.WriteHeader(status)
+			}))
+			defer mockServer.Close()
+
+			resource, err := GetRemoteResource("Resource", encryptedArchivePath, resourcesRemoteRepo, &config.ServerDetails{ArtifactoryUrl: mockServer.URL + "/artifactory/"})
+
+			assert.Equal(t, testCase.expectedRequests, requests)
+			if len(testCase.expectedErrCodes) > 0 {
+				require.Error(t, err)
+				for _, expectedCode := range testCase.expectedErrCodes {
+					assert.Contains(t, err.Error(), expectedCode)
+				}
+				for _, expectedUrl := range testCase.expectedErrUrls {
+					assert.Contains(t, err.Error(), mockServer.URL+expectedUrl)
+				}
+				assert.Equal(t, len(testCase.expectedErrUrls), strings.Count(err.Error(), mockServer.URL))
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, testCase.expectedPath, resource.path)
+		})
+	}
+}
+
+func createZip(t *testing.T, fileName, content string) []byte {
+	var buffer bytes.Buffer
+	zipWriter := zip.NewWriter(&buffer)
+	fileWriter, err := zipWriter.Create(fileName)
+	require.NoError(t, err)
+	_, err = fileWriter.Write([]byte(content))
+	require.NoError(t, err)
+	require.NoError(t, zipWriter.Close())
+	return buffer.Bytes()
+}
+
+func encryptAesCtr(t *testing.T, key, plaintext []byte) []byte {
+	block, err := aes.NewCipher(key)
+	require.NoError(t, err)
+	iv := make([]byte, aes.BlockSize)
+	_, err = rand.Read(iv)
+	require.NoError(t, err)
+	ciphertext := make([]byte, len(plaintext))
+	cipher.NewCTR(block, iv).XORKeyStream(ciphertext, plaintext)
+	return slices.Concat(iv, ciphertext)
 }

@@ -2,15 +2,20 @@ package npm
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
 	bibuildutils "github.com/jfrog/build-info-go/build/utils"
 	buildinfo "github.com/jfrog/build-info-go/entities"
 	biutils "github.com/jfrog/build-info-go/utils"
+	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/tests"
 	"github.com/jfrog/jfrog-cli-security/sca/bom/buildinfo/technologies"
 	"github.com/jfrog/jfrog-cli-security/utils/techutils"
@@ -19,6 +24,84 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// With no credentials, curation sets npm_config_registry to the repo and restores its previous value afterwards.
+func TestConfigNpmResolutionServerAnonymousCuration(t *testing.T) {
+	testCases := []struct {
+		name     string
+		previous *string
+	}{
+		{name: "no previous registry"},
+		{name: "previous registry restored", previous: func() *string { s := "https://registry.example.com/"; return &s }()},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.previous != nil {
+				t.Setenv(npmConfigRegistryEnv, *tc.previous)
+			} else {
+				t.Setenv(npmConfigRegistryEnv, "")
+				require.NoError(t, os.Unsetenv(npmConfigRegistryEnv))
+			}
+			params := &technologies.BuildInfoBomGeneratorParams{
+				IsCurationCmd:          true,
+				DependenciesRepository: "npm-repo",
+				ServerDetails:          &config.ServerDetails{Url: "https://myartifactory.com/", ArtifactoryUrl: "https://myartifactory.com/artifactory/"},
+			}
+
+			restore, err := configNpmResolutionServerIfNeeded(params)
+			require.NoError(t, err)
+			require.NotNil(t, restore)
+			assert.Equal(t, "https://myartifactory.com/artifactory/api/npm/npm-repo", os.Getenv(npmConfigRegistryEnv))
+
+			require.NoError(t, restore())
+			value, exists := os.LookupEnv(npmConfigRegistryEnv)
+			if tc.previous != nil {
+				assert.Equal(t, *tc.previous, value)
+			} else {
+				assert.False(t, exists, "npm_config_registry must be unset after restore")
+			}
+		})
+	}
+}
+
+// With a scoped registry already configured (e.g. from a project .npmrc), the anonymous curation
+// path must override it too -- otherwise packages under that scope silently bypass curation entirely.
+func TestConfigNpmResolutionServerAnonymousCurationOverridesScopedRegistry(t *testing.T) {
+	npmExecPath, err := exec.LookPath("npm")
+	if err != nil {
+		t.Skip("npm not installed")
+	}
+	projectDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "package.json"), []byte(`{"name":"x","version":"1.0.0"}`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".npmrc"), []byte("@myscope:registry=https://scoped.example.com/\n"), 0600))
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	require.NoError(t, os.Chdir(projectDir))
+	defer func() { require.NoError(t, os.Chdir(wd)) }()
+
+	params := &technologies.BuildInfoBomGeneratorParams{
+		IsCurationCmd:          true,
+		DependenciesRepository: "npm-repo",
+		ServerDetails:          &config.ServerDetails{Url: "https://myartifactory.com/", ArtifactoryUrl: "https://myartifactory.com/artifactory/"},
+	}
+	restore, err := configNpmResolutionServerIfNeeded(params)
+	require.NoError(t, err)
+	require.NotNil(t, restore)
+	defer func() { require.NoError(t, restore()) }()
+
+	out, err := exec.Command(npmExecPath, "config", "get", "@myscope:registry").Output()
+	require.NoError(t, err)
+	assert.Equal(t, "https://myartifactory.com/artifactory/api/npm/npm-repo", strings.TrimSpace(string(out)),
+		"scoped packages must resolve from the curation repo, not bypass it")
+}
+
+func TestIsAnonymousServer(t *testing.T) {
+	assert.True(t, isAnonymousServer(&config.ServerDetails{ArtifactoryUrl: "https://myartifactory.com/artifactory/"}))
+	assert.False(t, isAnonymousServer(&config.ServerDetails{User: "admin", Password: "pw"}))
+	assert.False(t, isAnonymousServer(&config.ServerDetails{AccessToken: "token"}))
+	assert.False(t, isAnonymousServer(&config.ServerDetails{User: "admin"}))
+	assert.False(t, isAnonymousServer(nil))
+}
 
 func TestParseNpmDependenciesList(t *testing.T) {
 	// Create and change directory to test workspace
@@ -507,93 +590,141 @@ func TestBuildNpmTarballURL(t *testing.T) {
 }
 
 func TestParseProbe403Body(t *testing.T) {
-	t.Run("empty body falls back to unknown_403", func(t *testing.T) {
-		dep := BlockedDirectDep{}
-		ParseProbe403Body(nil, &dep)
-		assert.Equal(t, "unknown_403", dep.Reason)
-	})
-	t.Run("non-json body falls back to unknown_403", func(t *testing.T) {
-		dep := BlockedDirectDep{}
-		ParseProbe403Body([]byte("<html>503 bad gateway</html>"), &dep)
-		assert.Equal(t, "unknown_403", dep.Reason)
-	})
-	t.Run("non-curation 403 falls back to unknown_403", func(t *testing.T) {
-		dep := BlockedDirectDep{}
-		ParseProbe403Body([]byte(`{"errors":[{"status":403,"message":"some other reason"}]}`), &dep)
-		assert.Equal(t, "unknown_403", dep.Reason)
-	})
-	t.Run("not-being-found marks as not_found", func(t *testing.T) {
-		dep := BlockedDirectDep{}
-		body := []byte(`{"errors":[{"status":403,"message":"Package mal-pkg:1.0.0 download was blocked by JFrog Packages Curation service due to it not being found in the index"}]}`)
-		ParseProbe403Body(body, &dep)
-		assert.Equal(t, "not_found", dep.Reason)
-	})
-	t.Run("policy quartet is parsed", func(t *testing.T) {
-		dep := BlockedDirectDep{}
-		body := []byte(`{"errors":[{"status":403,"message":"Package mal-pkg:1.0.0 download was blocked by JFrog Packages Curation service due to the following policies violated {mal-policy, Malicious package, Package version is malicious, Remove the malicious package and replace with an alternate}."}]}`)
-		ParseProbe403Body(body, &dep)
-		assert.Equal(t, "blocked_policy", dep.Reason)
-		if assert.Len(t, dep.Policies, 1) {
-			assert.Equal(t, "mal-policy", dep.Policies[0].Policy)
-			assert.Equal(t, "Malicious package", dep.Policies[0].Condition)
-			// makeLegibleProbePolicyDetail rewrites the first ": " into ":\n" — mirror curation's
-			// success-path layout. Our fixtures here have no ": " so the strings pass through unchanged.
-			assert.Equal(t, "Package version is malicious", dep.Policies[0].Explanation)
-			assert.Equal(t, "Remove the malicious package and replace with an alternate", dep.Policies[0].Recommendation)
-		}
-	})
-	t.Run("partial policy info parses what it can", func(t *testing.T) {
-		dep := BlockedDirectDep{}
-		body := []byte(`{"errors":[{"status":403,"message":"Package foo:1.0.0 download was blocked by JFrog Packages Curation service due to the following policies violated {short-policy, short-condition}."}]}`)
-		ParseProbe403Body(body, &dep)
-		assert.Equal(t, "blocked_policy", dep.Reason)
-		if assert.Len(t, dep.Policies, 1) {
-			assert.Equal(t, "short-policy", dep.Policies[0].Policy)
-			assert.Equal(t, "short-condition", dep.Policies[0].Condition)
-			assert.Empty(t, dep.Policies[0].Explanation)
-			assert.Empty(t, dep.Policies[0].Recommendation)
-		}
-	})
-	t.Run("multiple policy quartets are all captured", func(t *testing.T) {
-		dep := BlockedDirectDep{}
-		body := []byte(`{"errors":[{"status":403,"message":"Package lodash:4.17.23 download was blocked by JFrog Packages Curation service due to the following policies violated {mal-policy, Malicious package, Package version is malicious, Remove the malicious package},{cvss-policy, CVE with CVSS score of 9 or above, Package version contains the following vulnerability(s), Upgrade to the following version(s): 4.18.0}."}]}`)
-		ParseProbe403Body(body, &dep)
-		assert.Equal(t, "blocked_policy", dep.Reason)
-		if assert.Len(t, dep.Policies, 2) {
-			assert.Equal(t, "mal-policy", dep.Policies[0].Policy)
-			assert.Equal(t, "cvss-policy", dep.Policies[1].Policy)
-			assert.Equal(t, "CVE with CVSS score of 9 or above", dep.Policies[1].Condition)
-		}
-	})
-	t.Run("legible-detail normalisation matches curation success-path layout", func(t *testing.T) {
-		dep := BlockedDirectDep{}
-		body := []byte(`{"errors":[{"status":403,"message":"Package lodash:4.17.23 download was blocked by JFrog Packages Curation service due to the following policies violated {cvss-policy, CVSS score above 9, Vulnerability: CVE-2026-4800 | CVE-2026-9999, Upgrade to: 4.18.0 | 5.0.0}."}]}`)
-		ParseProbe403Body(body, &dep)
-		if assert.Len(t, dep.Policies, 1) {
-			assert.Equal(t, "Vulnerability:\nCVE-2026-4800\nCVE-2026-9999", dep.Policies[0].Explanation)
-			assert.Equal(t, "Upgrade to:\n4.18.0\n5.0.0", dep.Policies[0].Recommendation)
-		}
-	})
-	// Real body from production where Policy/Condition/Recommendation parsed as empty for Express@3.0.1.
-	t.Run("real-world Express EOL body parses to full quartet", func(t *testing.T) {
-		dep := BlockedDirectDep{}
-		body := []byte(`{
+	tests := []struct {
+		name         string
+		body         []byte
+		wantReason   string
+		wantPolicies []ProbedPolicy
+	}{
+		{
+			name:       "empty body falls back to unknown_403",
+			wantReason: probeReasonUnknown,
+		},
+		{
+			name:       "non-json body falls back to unknown_403",
+			body:       []byte("<html>503 bad gateway</html>"),
+			wantReason: probeReasonUnknown,
+		},
+		{
+			name:       "non-curation 403 falls back to unknown_403",
+			body:       []byte(`{"errors":[{"status":403,"message":"some other reason"}]}`),
+			wantReason: probeReasonUnknown,
+		},
+		{
+			name:       "not-being-found marks as not_found",
+			body:       []byte(`{"errors":[{"status":403,"message":"Package mal-pkg:1.0.0 download was blocked by JFrog Packages Curation service due to it not being found in the index"}]}`),
+			wantReason: probeReasonNotFound,
+		},
+		{
+			name:       "group-less response with both pending substrings prefers on-demand",
+			body:       []byte(`{"errors":[{"status":403,"message":"Package mal-pkg:1.0.0 download was blocked by JFrog Packages Curation service due to it not being found in the index while the Curation on-demand scan is in progress"}]}`),
+			wantReason: probeReasonOnDemand,
+		},
+		{
+			name:       "new-server pending-catalog block parses as a policy block",
+			body:       []byte(`{"errors":[{"status":403,"message":"package @milkio/stargate-worker:1.3.65 download was blocked by jfrog packages curation service due to the following policies violated {pending catalog test 159776,Malicious package,The JFrog Catalog has no data for this package yet so the policy cannot be evaluated against it. This policy is set to block while a package is pending Catalog analysis.,Request a waiver for this package or wait for the JFrog Catalog to analyze it.}. For details and alternatives, visit: http://localhost:8083/ui/catalog/packages/details/npm/@milkio%2Fstargate-worker?ecosystem=generic&showVersions=true [waivers allowed]"}]}`),
+			wantReason: probeReasonBlockedPolicy,
+			wantPolicies: []ProbedPolicy{{
+				Policy:         "pending catalog test 159776",
+				Condition:      "Malicious package",
+				Explanation:    "The JFrog Catalog has no data for this package yet so the policy cannot be evaluated against it. This policy is set to block while a package is pending Catalog analysis.",
+				Recommendation: "Request a waiver for this package or wait for the JFrog Catalog to analyze it.",
+			}},
+		},
+		{
+			name:       "policy group wins over a not-being-found substring",
+			body:       []byte(`{"errors":[{"status":403,"message":"package mal-pkg:1.0.0 download was blocked by jfrog packages curation service due to it not being found in the index and the following policies violated {mal-policy, Malicious package}."}]}`),
+			wantReason: probeReasonBlockedPolicy,
+			wantPolicies: []ProbedPolicy{{
+				Policy:    "mal-policy",
+				Condition: "Malicious package",
+			}},
+		},
+		{
+			name:       "policy group wins over an on-demand substring",
+			body:       []byte(`{"errors":[{"status":403,"message":"package mal-pkg:1.0.0 download was blocked by jfrog packages curation service while the Curation on-demand scan is in progress and the following policies violated {mal-policy, Malicious package}."}]}`),
+			wantReason: probeReasonBlockedPolicy,
+			wantPolicies: []ProbedPolicy{{
+				Policy:    "mal-policy",
+				Condition: "Malicious package",
+			}},
+		},
+		{
+			name:       "policy quartet is parsed",
+			body:       []byte(`{"errors":[{"status":403,"message":"Package mal-pkg:1.0.0 download was blocked by JFrog Packages Curation service due to the following policies violated {mal-policy, Malicious package, Package version is malicious, Remove the malicious package and replace with an alternate}."}]}`),
+			wantReason: probeReasonBlockedPolicy,
+			wantPolicies: []ProbedPolicy{{
+				Policy:         "mal-policy",
+				Condition:      "Malicious package",
+				Explanation:    "Package version is malicious",
+				Recommendation: "Remove the malicious package and replace with an alternate",
+			}},
+		},
+		{
+			name:       "partial policy info parses what it can",
+			body:       []byte(`{"errors":[{"status":403,"message":"Package foo:1.0.0 download was blocked by JFrog Packages Curation service due to the following policies violated {short-policy, short-condition}."}]}`),
+			wantReason: probeReasonBlockedPolicy,
+			wantPolicies: []ProbedPolicy{{
+				Policy:    "short-policy",
+				Condition: "short-condition",
+			}},
+		},
+		{
+			name:       "multiple policy quartets are all captured",
+			body:       []byte(`{"errors":[{"status":403,"message":"Package lodash:4.17.23 download was blocked by JFrog Packages Curation service due to the following policies violated {mal-policy, Malicious package, Package version is malicious, Remove the malicious package},{cvss-policy, CVE with CVSS score of 9 or above, Package version contains the following vulnerability(s), Upgrade to the following version(s): 4.18.0}."}]}`),
+			wantReason: probeReasonBlockedPolicy,
+			wantPolicies: []ProbedPolicy{
+				{
+					Policy:         "mal-policy",
+					Condition:      "Malicious package",
+					Explanation:    "Package version is malicious",
+					Recommendation: "Remove the malicious package",
+				},
+				{
+					Policy:         "cvss-policy",
+					Condition:      "CVE with CVSS score of 9 or above",
+					Explanation:    "Package version contains the following vulnerability(s)",
+					Recommendation: "Upgrade to the following version(s):\n4.18.0",
+				},
+			},
+		},
+		{
+			name:       "legible-detail normalisation matches curation success-path layout",
+			body:       []byte(`{"errors":[{"status":403,"message":"Package lodash:4.17.23 download was blocked by JFrog Packages Curation service due to the following policies violated {cvss-policy, CVSS score above 9, Vulnerability: CVE-2026-4800 | CVE-2026-9999, Upgrade to: 4.18.0 | 5.0.0}."}]}`),
+			wantReason: probeReasonBlockedPolicy,
+			wantPolicies: []ProbedPolicy{{
+				Policy:         "cvss-policy",
+				Condition:      "CVSS score above 9",
+				Explanation:    "Vulnerability:\nCVE-2026-4800\nCVE-2026-9999",
+				Recommendation: "Upgrade to:\n4.18.0\n5.0.0",
+			}},
+		},
+		{
+			name: "real-world Express EOL body parses to full quartet",
+			body: []byte(`{
   "errors" : [ {
     "status" : 403,
     "message" : "package Express:3.0.1 download was blocked by jfrog packages curation service due to the following policies violated {End of Life,Blocking Express as it is EOL,This package version is part of a pre-defined banned list. The following versions are banned:<br/> - 3.0.1,Replace the package with an alternative one or try to find a version of the current one that is not on the banned list.}. For details and alternatives, visit: https://example.jfrogdev.org/ui/catalog/packages/details/npm/Express/3.0.1?showVersions=true"
   } ]
-}`)
-		ParseProbe403Body(body, &dep)
-		assert.Equal(t, "blocked_policy", dep.Reason)
-		if assert.Len(t, dep.Policies, 1, "expected exactly one parsed policy from the canonical curation envelope") {
-			assert.Equal(t, "End of Life", dep.Policies[0].Policy)
-			assert.Equal(t, "Blocking Express as it is EOL", dep.Policies[0].Condition)
-			assert.Contains(t, dep.Policies[0].Explanation, "pre-defined banned list",
-				"explanation must be populated, not collapsed into the 'response could not be parsed' fallback")
-			assert.Contains(t, dep.Policies[0].Recommendation, "Replace the package",
-				"recommendation must be populated, not collapsed into the 'response could not be parsed' fallback")
-		}
-	})
+}`),
+			wantReason: probeReasonBlockedPolicy,
+			wantPolicies: []ProbedPolicy{{
+				Policy:         "End of Life",
+				Condition:      "Blocking Express as it is EOL",
+				Explanation:    "This package version is part of a pre-defined banned list. The following versions are banned:<br/> - 3.0.1",
+				Recommendation: "Replace the package with an alternative one or try to find a version of the current one that is not on the banned list.",
+			}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dep := BlockedDirectDep{}
+			ParseProbe403Body(tt.body, &dep)
+			assert.Equal(t, tt.wantReason, dep.Reason)
+			assert.Equal(t, tt.wantPolicies, dep.Policies)
+		})
+	}
 }
 
 func TestBuildBlockedDirectDepsTableRows(t *testing.T) {
@@ -650,16 +781,19 @@ func TestBuildBlockedDirectDepsTableRows(t *testing.T) {
 			assert.Equal(t, "2", rows[1].ID)
 		}
 	})
-	t.Run("not_found and unknown_403 produce explanation-only rows when policies slice is empty", func(t *testing.T) {
+	t.Run("group-less reasons produce explanation-only rows", func(t *testing.T) {
 		rows := buildBlockedDirectDepsTableRows([]BlockedDirectDep{
-			{Name: "missing-pkg", ProbedVersion: "1.0.0", Reason: "not_found"},
-			{Name: "weird-pkg", ProbedVersion: "2.0.0", Reason: "unknown_403"},
+			{Name: "missing-pkg", ProbedVersion: "1.0.0", Reason: probeReasonNotFound},
+			{Name: "scanning-pkg", ProbedVersion: "2.0.0", Reason: probeReasonOnDemand},
+			{Name: "weird-pkg", ProbedVersion: "3.0.0", Reason: probeReasonUnknown},
 		}, techutils.Yarn)
-		if assert.Len(t, rows, 2) {
-			assert.Equal(t, "Package pending update", rows[0].Explanation)
-			assert.Equal(t, "Blocked by curation (response could not be parsed)", rows[1].Explanation)
+		if assert.Len(t, rows, 3) {
+			assert.Equal(t, probeBlockingReasonNotFound, rows[0].Explanation)
+			assert.Equal(t, probeBlockingReasonOnDemand, rows[1].Explanation)
+			assert.Equal(t, probeBlockingReasonUnknown, rows[2].Explanation)
 			assert.Empty(t, rows[0].Policy)
 			assert.Empty(t, rows[1].Policy)
+			assert.Empty(t, rows[2].Policy)
 		}
 	})
 	t.Run("direct-row: name and version match in both Direct and Blocked columns", func(t *testing.T) {
@@ -674,6 +808,43 @@ func TestBuildBlockedDirectDepsTableRows(t *testing.T) {
 			assert.Equal(t, rows[0].ParentVersion, rows[0].PackageVersion)
 		}
 	})
+}
+
+func TestConvertBlockedDepsToJSONRendersGroupLessReasons(t *testing.T) {
+	tests := []struct {
+		name       string
+		reason     string
+		wantReason string
+	}{
+		{
+			name:       "not found",
+			reason:     probeReasonNotFound,
+			wantReason: probeBlockingReasonNotFound,
+		},
+		{
+			name:       "on-demand",
+			reason:     probeReasonOnDemand,
+			wantReason: probeBlockingReasonOnDemand,
+		},
+		{
+			name:       "unknown",
+			reason:     probeReasonUnknown,
+			wantReason: probeBlockingReasonUnknown,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rows := convertBlockedDepsToJSON([]BlockedDirectDep{{
+				Name:          "example",
+				ProbedVersion: "1.0.0",
+				Reason:        tt.reason,
+			}}, techutils.Yarn)
+
+			require.Len(t, rows, 1)
+			assert.Equal(t, tt.wantReason, rows[0].BlockingReason)
+		})
+	}
 }
 
 func TestMergeDirectDeps(t *testing.T) {
@@ -737,4 +908,212 @@ func TestBlockedDepJSONRowTagsMatchPackageStatus(t *testing.T) {
 				"BlockedDepPolicyJSON.%s json tag mismatch — keep in sync with commands/curation.Policy", field.Name)
 		}
 	}
+}
+
+func TestIsNpmAuthEnvName(t *testing.T) {
+	for name, expected := range map[string]bool{
+		"npm_config_//host.example/artifactory/api/npm/repo/:_authToken": true,
+		"npm_config_//host.example/artifactory/api/npm/repo/:_auth":      true,
+		"npm_config__auth":                             true,
+		"npm_config_registry":                          false,
+		"npm_config_//host.example/:username":          false,
+		"JFROG_CLI_CURATION_NPM_AUTH_0011223344556677": false,
+		"HOME": false,
+	} {
+		assert.Equal(t, expected, isNpmAuthEnvName(name), name)
+	}
+}
+
+// authEnvNameInNpmrc returns the env var a "<key>=${VAR}" line of the .npmrc points to.
+func authEnvNameInNpmrc(t *testing.T, npmrc, key string) string {
+	for _, line := range strings.Split(npmrc, "\n") {
+		if value, found := strings.CutPrefix(line, key+"="); found {
+			require.True(t, strings.HasPrefix(value, "${") && strings.HasSuffix(value, "}"), "expected an env reference, got %q", value)
+			return strings.TrimSuffix(strings.TrimPrefix(value, "${"), "}")
+		}
+	}
+	require.Failf(t, "key not found", "no %q line in %q", key, npmrc)
+	return ""
+}
+
+// The credentials npm was handed under its predictable env var name move to a random one that only the generated
+// .npmrc references; the predictable name is gone, nothing secret hits the disk, and restore unsets the random var.
+func TestRebindNpmAuthEnvMovesTokenToRandomEnvVar(t *testing.T) {
+	const secret = "s3cr3t-token-value"
+	const scopedKey = "//host.example/artifactory/api/npm/repo/:_authToken"
+	predictable := npmConfigEnvPrefix + scopedKey
+	dir := t.TempDir()
+	t.Chdir(dir)
+	npmrcPath := filepath.Join(dir, ".npmrc")
+	require.NoError(t, os.WriteFile(npmrcPath, []byte("registry = https://host.example/artifactory/api/npm/repo/\n"), 0600))
+	t.Setenv(predictable, "")
+	require.NoError(t, os.Unsetenv(predictable))
+
+	before := npmAuthEnvSnapshot()
+	t.Setenv(predictable, secret) // what npm.SetArtifactoryAsResolutionServer does
+	restore, err := rebindNpmAuthEnv(before)
+	require.NoError(t, err)
+	require.NotNil(t, restore)
+
+	_, exists := os.LookupEnv(predictable)
+	assert.False(t, exists, "the predictable env var name must not carry the token")
+	content, err := os.ReadFile(npmrcPath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(content), secret)
+	assert.Contains(t, string(content), "registry = https://host.example/artifactory/api/npm/repo/")
+	authEnv := authEnvNameInNpmrc(t, string(content), scopedKey)
+	assert.True(t, strings.HasPrefix(authEnv, npmAuthEnvPrefix))
+	assert.Equal(t, secret, os.Getenv(authEnv))
+
+	require.NoError(t, restore())
+	_, exists = os.LookupEnv(authEnv)
+	assert.False(t, exists, "the random env var must be unset after the run")
+}
+
+func TestRebindNpmAuthEnvUsesAFreshNameEachRun(t *testing.T) {
+	const scopedKey = "//host.example/artifactory/api/npm/repo/:_authToken"
+	predictable := npmConfigEnvPrefix + scopedKey
+	names := map[string]bool{}
+	for i := 0; i < 5; i++ {
+		dir := t.TempDir()
+		t.Chdir(dir)
+		before := npmAuthEnvSnapshot()
+		t.Setenv(predictable, "token")
+		restore, err := rebindNpmAuthEnv(before)
+		require.NoError(t, err)
+		content, err := os.ReadFile(filepath.Join(dir, ".npmrc"))
+		require.NoError(t, err)
+		names[authEnvNameInNpmrc(t, string(content), scopedKey)] = true
+		require.NoError(t, restore())
+	}
+	assert.Len(t, names, 5)
+}
+
+// Older npm versions get the un-scoped "_auth" key.
+func TestRebindNpmAuthEnvLegacyAuth(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv(npmConfigEnvPrefix+npmLegacyAuthKey, "")
+	require.NoError(t, os.Unsetenv(npmConfigEnvPrefix+npmLegacyAuthKey))
+	before := npmAuthEnvSnapshot()
+	t.Setenv(npmConfigEnvPrefix+npmLegacyAuthKey, "legacy-secret")
+	restore, err := rebindNpmAuthEnv(before)
+	require.NoError(t, err)
+	content, err := os.ReadFile(filepath.Join(dir, ".npmrc"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(content), "legacy-secret")
+	authEnv := authEnvNameInNpmrc(t, string(content), npmLegacyAuthKey)
+	assert.Equal(t, "legacy-secret", os.Getenv(authEnv))
+	_, exists := os.LookupEnv(npmConfigEnvPrefix + npmLegacyAuthKey)
+	assert.False(t, exists)
+	require.NoError(t, restore())
+}
+
+// A credential env var the user already had is left as it was; one that was overwritten gets its old value back.
+func TestRebindNpmAuthEnvKeepsUserEnv(t *testing.T) {
+	const keep = "//keep.example/:_authToken"
+	const overwritten = "//over.example/:_authToken"
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv(npmConfigEnvPrefix+keep, "users-own")
+	t.Setenv(npmConfigEnvPrefix+overwritten, "users-old")
+	before := npmAuthEnvSnapshot()
+	t.Setenv(npmConfigEnvPrefix+overwritten, "ours")
+	restore, err := rebindNpmAuthEnv(before)
+	require.NoError(t, err)
+	assert.Equal(t, "users-own", os.Getenv(npmConfigEnvPrefix+keep))
+	assert.Equal(t, "users-old", os.Getenv(npmConfigEnvPrefix+overwritten))
+	content, err := os.ReadFile(filepath.Join(dir, ".npmrc"))
+	require.NoError(t, err)
+	assert.NotContains(t, string(content), keep)
+	assert.Equal(t, "ours", os.Getenv(authEnvNameInNpmrc(t, string(content), overwritten)))
+	require.NoError(t, restore())
+}
+
+// Without credentials (nothing set by npm) the .npmrc is not touched.
+func TestRebindNpmAuthEnvNoCredentials(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	restore, err := rebindNpmAuthEnv(npmAuthEnvSnapshot())
+	require.NoError(t, err)
+	_, statErr := os.Stat(filepath.Join(dir, ".npmrc"))
+	assert.True(t, os.IsNotExist(statErr))
+	require.NoError(t, restore())
+}
+
+// If the library fails after exporting the credential (e.g. the .npmrc can't be written), nothing is left under the
+// predictable name, so the next project of a multi-dir run doesn't inherit it.
+func TestSetCurationNpmResolutionServerFailureLeavesNoCredentialEnv(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a directory that can't be written to")
+	}
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0500))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+	t.Chdir(dir)
+	const keep = "//keep.example/:_authToken"
+	t.Setenv(npmConfigEnvPrefix+keep, "users-own")
+	server := fakeArtifactoryServerDetails(t)
+	restore, err := setCurationNpmResolutionServer(server, "npm-repo")
+	require.Error(t, err)
+	assert.Nil(t, restore)
+	assert.Equal(t, map[string]npmEnvValue{npmConfigEnvPrefix + keep: {value: "users-own", exists: true}}, npmAuthEnvSnapshot())
+}
+
+// A minimal Artifactory that answers every request, so the resolver setup only fails where a test makes it fail.
+func fakeArtifactoryServerDetails(t *testing.T) *config.ServerDetails {
+	artifactory := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"key":"npm-repo","packageType":"npm","rclass":"remote"}`))
+	}))
+	t.Cleanup(artifactory.Close)
+	return &config.ServerDetails{Url: artifactory.URL + "/", ArtifactoryUrl: artifactory.URL + "/artifactory/", AccessToken: testNpmToken}
+}
+
+const testNpmToken = "s3cr3t-curation-token"
+
+// End to end through configNpmResolutionServerIfNeeded: for a curation run, the token ends up only in a random env var
+// that the generated .npmrc references, never under a predictable npm_config_* name or on disk; restore cleans it all.
+func TestConfigNpmResolutionServerCurationHidesTokenFromPredictableEnv(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	original := "registry=https://registry.example/\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".npmrc"), []byte(original), 0600))
+	params := &technologies.BuildInfoBomGeneratorParams{
+		ServerDetails:          fakeArtifactoryServerDetails(t),
+		DependenciesRepository: "npm-repo",
+		IsCurationCmd:          true,
+	}
+	restore, err := configNpmResolutionServerIfNeeded(params)
+	require.NoError(t, err)
+	require.NotNil(t, restore)
+	restored := false
+	defer func() {
+		if !restored {
+			_ = restore()
+		}
+	}()
+
+	assert.Empty(t, npmAuthEnvSnapshot())
+	var randomEnvs []string
+	for _, entry := range os.Environ() {
+		name, value, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(name, npmAuthEnvPrefix) {
+			randomEnvs = append(randomEnvs, name)
+			assert.Equal(t, testNpmToken, value)
+		}
+	}
+	require.Len(t, randomEnvs, 1)
+
+	content, err := os.ReadFile(filepath.Join(dir, ".npmrc"))
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "=${"+randomEnvs[0]+"}\n")
+	assert.NotContains(t, string(content), testNpmToken)
+
+	require.NoError(t, restore())
+	restored = true
+	assert.Empty(t, os.Getenv(randomEnvs[0]))
+	assert.Empty(t, npmAuthEnvSnapshot())
+	content, err = os.ReadFile(filepath.Join(dir, ".npmrc"))
+	require.NoError(t, err)
+	assert.Equal(t, original, string(content))
 }

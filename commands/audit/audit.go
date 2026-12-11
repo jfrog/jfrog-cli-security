@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -198,7 +199,7 @@ func shouldIncludeSnippetDetection(params *AuditParams) bool {
 }
 
 func GetTargetsInfo(workingDirs []string, bomGenerator bom.SbomGenerator, scansToPerform []utils.SubScanType, includeSbom bool, rootDir string) (projectPath string, includeDirs []string, isRecursiveScan bool, err error) {
-	includeDirs, err = utils.GetFullPathsWorkingDirs(workingDirs)
+	includeDirs, err = resolveAuditWorkingDirs(rootDir, workingDirs)
 	if err != nil {
 		return
 	}
@@ -219,6 +220,43 @@ func GetTargetsInfo(workingDirs []string, bomGenerator bom.SbomGenerator, scansT
 		}
 	}
 	return
+}
+
+// resolveAuditWorkingDirs makes working directories absolute against the scan root.
+// A relative directory is joined to rootDir when that root is set, and to the process directory otherwise.
+// Wildcard patterns stay as given. An absolute pattern such as /repo/src/* does not match the repo-relative path src/api produced while listing the scan root.
+func resolveAuditWorkingDirs(rootDir string, workingDirs []string) ([]string, error) {
+	if len(workingDirs) == 0 {
+		return nil, nil
+	}
+	base := rootDir
+	if base == "" {
+		cwd, err := coreutils.GetWorkingDirectory()
+		if err != nil {
+			return nil, err
+		}
+		base = cwd
+	}
+	base, err := filepath.Abs(base)
+	if err != nil {
+		return nil, err
+	}
+	resolved := make([]string, 0, len(workingDirs))
+	for _, wd := range workingDirs {
+		if isWildcardInclude(wd) {
+			resolved = append(resolved, wd)
+			continue
+		}
+		if !filepath.IsAbs(wd) {
+			wd = filepath.Join(base, wd)
+		}
+		absWd, err := filepath.Abs(wd)
+		if err != nil {
+			return nil, err
+		}
+		resolved = append(resolved, absWd)
+	}
+	return resolved, nil
 }
 
 func isNewFlow(bomGenerator bom.SbomGenerator) bool {
@@ -442,6 +480,10 @@ func initAuditCmdResults(params *AuditParams) (cmdResults *results.SecurityComma
 		// Validate secret validation entitlement
 		cmdResults.SetSecretValidation(jas.CheckForSecretValidation(xrayManager, params.GetXrayVersion(), slices.Contains(params.ScansToPerform(), utils.SecretTokenValidationScan)))
 	}
+	// Indirect CVE contextual (reachability) paths from Catalog require this entitlement, on top of JAS entitlement
+	// and the new (V3) audit flow. A failed or negative check must not fail the audit - it only means Catalog is skipped.
+	// This is an internal gate, not output metadata, so it's stored as an unexported field on cmdResults.
+	cmdResults.SetTransitiveContextualAnalysisEnabled(isEntitledForTransitiveContextualAnalysis(entitledForJas, xrayManager, params))
 	// Snippet detection requires JAS entitlement and also the Snippet Detection feature is enabled in Xray.
 	if shouldIncludeSnippetDetection(params) {
 		entitledForSnippetDetection, err := isEntitledForSnippetDetection(entitledForJas, xrayManager, params)
@@ -470,6 +512,21 @@ func isEntitledForSnippetDetection(isEntitledForJas bool, xrayManager *xray.Xray
 	}
 	// Snippet detection requires JAS entitlement and also the Snippet Detection feature is enabled in Xray.
 	return xrayutils.IsEntitled(xrayManager, auditParams.GetXrayVersion(), xrayplugin.SnippetDetectionFeatureId)
+}
+
+// isEntitledForTransitiveContextualAnalysis reports whether the platform is entitled for the transitive_contextual_analysis
+// feature, required for fetching indirect CVE contextual (reachability) paths from Catalog. Unlike isEntitledForJas, a
+// failed entitlement check must not fail the audit - it only means Catalog is skipped for indirect CVE paths.
+func isEntitledForTransitiveContextualAnalysis(isEntitledForJas bool, xrayManager *xray.XrayServicesManager, auditParams *AuditParams) bool {
+	if !isEntitledForJas {
+		return false
+	}
+	entitled, err := jas.IsEntitledForTransitiveContextualAnalysis(xrayManager, auditParams.GetXrayVersion())
+	if err != nil {
+		log.Debug("failed to check entitlement for transitive contextual analysis, indirect CVE contextual paths will be skipped: " + err.Error())
+		return false
+	}
+	return entitled
 }
 
 func populateScanTargets(cmdResults *results.SecurityCommandResults, params *AuditParams) {
@@ -611,19 +668,26 @@ func createScanTargetsFromConfigs(cmdResults *results.SecurityCommandResults, pa
 			msg += fmt.Sprintf(" and working dirs: %s", strings.Join(includeDirs, ", "))
 		}
 		log.Debug(msg)
-		if scanTarget := createScanTarget(rootDir, params.Exclusions(), includeDirs...); scanTarget != nil {
+		if scanTarget := createScanTarget(rootDir, params.Exclusions(), true, includeDirs...); scanTarget != nil {
 			scanTarget.Technologies = detectTechnologiesInTarget(*scanTarget, params)
 			cmdResults.NewScanResults(*scanTarget)
 		}
 		return
 	}
 	log.Debug("Creating scan targets from config profile:", configProfile.ProfileName)
+	if cliExclusions := params.Exclusions(); len(cliExclusions) > 0 && !utils.ElementsEqual(cliExclusions, utils.DefaultScaExcludePatterns) {
+		log.Debug(fmt.Sprintf("Config profile exclusions replace --exclusions; discarding CLI patterns: %s", strings.Join(cliExclusions, ";")))
+	}
 	for _, module := range configProfile.Modules {
 		moduleRoot := rootDir
 		if module.PathFromRoot != "" && module.PathFromRoot != "." {
 			moduleRoot = filepath.Join(rootDir, module.PathFromRoot)
 		}
-		scanTarget := createScanTarget(moduleRoot, module.ExcludePatterns, module.IncludePatterns...)
+		if moduleRoot != rootDir && utils.IsPathExcludedFromRoot(rootDir, moduleRoot, module.ExcludePatterns) {
+			log.Warn(fmt.Sprintf("The module directory '%s' matches exclusion patterns %s. Skipping...", moduleRoot, strings.Join(module.ExcludePatterns, ", ")))
+			continue
+		}
+		scanTarget := createScanTarget(moduleRoot, module.ExcludePatterns, false, module.IncludePatterns...)
 		if scanTarget == nil {
 			continue
 		}
@@ -634,40 +698,64 @@ func createScanTargetsFromConfigs(cmdResults *results.SecurityCommandResults, pa
 }
 
 // Create a scan target from the given root directory, exclude patterns and optionally include patterns.
-func createScanTarget(root string, exclude []string, includes ...string) *results.ScanTarget {
+// keepNamedDirectories keeps a directory the user named, even when that directory's own name matches an exclusion.
+func createScanTarget(root string, exclude []string, keepNamedDirectories bool, includes ...string) *results.ScanTarget {
 	dirs := datastructures.MakeSet[string]()
 	// Validate include patterns
 	for _, includePattern := range includes {
-		// Check if the include pattern is a file or a directory.
-		if isDir, err := fileutils.IsDirExists(includePattern, false); err != nil {
-			log.Warn(fmt.Sprintf("Failed to check if '%s' is a directory: %s", includePattern, err.Error()))
-			continue
-		} else if isDir && !utils.IsPathExcluded(includePattern, exclude) {
+		// A wildcard is not a filesystem path. Stat-ing it on Windows returns an error that is not "not exist", which drops the pattern before listing.
+		if !isWildcardInclude(includePattern) {
 			includePath := includePattern
 			if !filepath.IsAbs(includePattern) {
 				includePath = filepath.Join(root, includePattern)
 			}
-			dirs.Add(includePath)
-			continue
+			isDir, err := fileutils.IsDirExists(includePath, false)
+			if err != nil {
+				log.Warn(fmt.Sprintf("Failed to check if '%s' is a directory: %s", includePath, err.Error()))
+				continue
+			}
+			if isDir {
+				if !keepNamedDirectories && utils.IsPathExcludedFromRoot(root, includePath, exclude) {
+					log.Debug(fmt.Sprintf("Skipping include path '%s' as it matches exclusion patterns %s", includePath, strings.Join(exclude, ", ")))
+					continue
+				}
+				dirs.Add(includePath)
+				continue
+			}
+			if keepNamedDirectories && !fileutils.IsPathExists(includePath, false) {
+				log.Warn(fmt.Sprintf("The working directory '%s' doesn't exist. Skipping...", includePattern))
+				continue
+			}
 		}
 		// the pattern is not a directory, so we need to list the directories in the pattern.
 		log.Debug(fmt.Sprintf("The pattern '%s' is not a directory, listing directories in the pattern...", includePattern))
-		includeDirs, err := utils.ListDirs(root, includePattern == root, true, true, utils.GetExcludePattern(exclude, utils.DefaultScaExcludePatterns, includePattern == root), includePattern)
+		// A pattern such as src/* has to walk into subdirectories. A literal name is matched only at the root.
+		listRecursive := includePattern == root || isNestedWildcard(includePattern)
+		includeDirs, err := utils.ListDirs(root, listRecursive, true, true, utils.GetExcludePattern(exclude, utils.DefaultScaExcludePatterns, listRecursive), includePattern)
 		if err != nil {
 			log.Warn(fmt.Sprintf("Failed to list directories for '%s': %s", includePattern, err.Error()))
 			continue
 		}
 		dirs.AddElements(includeDirs...)
 	}
-	include := dirs.ToSlice()
-	if utils.IsPathExcluded(root, exclude) {
-		if len(include) == 0 {
-			log.Warn(fmt.Sprintf("The working directory '%s' matches exclusion patterns %s. Skipping...", root, strings.Join(exclude, ", ")))
-			return nil
-		}
-		log.Debug(fmt.Sprintf("Root directory '%s' is excluded; creating scan target from %d explicit include path(s)", root, len(include)))
+	// Named includes that resolve to nothing must not fall back to scanning the project root.
+	// An empty Include is the root scan. A request that names no includes still uses that fallback.
+	if keepNamedDirectories && len(includes) > 0 && dirs.Size() == 0 {
+		return nil
 	}
+	include := dirs.ToSlice()
 	return &results.ScanTarget{Target: root, Include: include, Exclude: exclude}
+}
+
+// isWildcardInclude reports whether includePattern is expanded by directory listing.
+// A literal missing directory is skipped. A pattern such as src/* is not a path on disk.
+func isWildcardInclude(includePattern string) bool {
+	return strings.Contains(includePattern, "*")
+}
+
+// isNestedWildcard reports whether includePattern can match a directory below the project root.
+func isNestedWildcard(includePattern string) bool {
+	return strings.Contains(includePattern, "*") && strings.ContainsAny(includePattern, `/\`)
 }
 
 func detectTechnologiesInTarget(target results.ScanTarget, otherParams *AuditParams) (technologies []techutils.Technology) {
@@ -785,10 +873,6 @@ func detectScaTargetsFromTechnologies(cmdResults *results.SecurityCommandResults
 			log.Warn("The working directory", requestedDirectory, "doesn't exist. Skipping SCA scan...")
 			continue
 		}
-		if isExcluded := utils.IsPathExcluded(requestedDirectory, exclusions); isExcluded {
-			log.Warn(fmt.Sprintf("The working directory '%s' matches exclusion patterns %s. Skipping...", requestedDirectory, strings.Join(exclusions, ", ")))
-			continue
-		}
 		dirsToDetect = append(dirsToDetect, requestedDirectory)
 	}
 	for _, requestedDirectory := range dirsToDetect {
@@ -809,7 +893,7 @@ func detectScaTargetsFromTechnologies(cmdResults *results.SecurityCommandResults
 				// No technology was detected, add scan without descriptors. (so no sca scan will be performed and set at target level)
 				if len(workingDirs) == 0 {
 					// Requested technology (from params) descriptors/indicators were not found or recursive scan with NoTech value, add scan without descriptors.
-					scanTarget := createScanTarget(requestedDirectory, exclusions)
+					scanTarget := createScanTarget(requestedDirectory, exclusions, false)
 					if scanTarget == nil {
 						continue
 					}
@@ -818,7 +902,7 @@ func detectScaTargetsFromTechnologies(cmdResults *results.SecurityCommandResults
 				}
 				for workingDir, descriptors := range workingDirs {
 					// Add scan for each detected working directory.
-					scanTarget := createScanTarget(workingDir, exclusions)
+					scanTarget := createScanTarget(workingDir, exclusions, false)
 					if scanTarget == nil {
 						continue
 					}
@@ -833,7 +917,7 @@ func detectScaTargetsFromTechnologies(cmdResults *results.SecurityCommandResults
 		// If this working dir produced no targets (e.g. JAS-only with no package managers),
 		// still create a target so secrets/IaC/SAST can run.
 		if len(cmdResults.Targets) == targetsBefore {
-			if scanTarget := createScanTarget(requestedDirectory, exclusions); scanTarget != nil {
+			if scanTarget := createScanTarget(requestedDirectory, exclusions, false); scanTarget != nil {
 				cmdResults.NewScanResults(*scanTarget)
 			}
 		}
@@ -981,9 +1065,11 @@ func createJasScansTask(auditParallelRunner *utils.SecurityParallelRunner, scanR
 			if auditParams.configProfile != nil {
 				centralConfigDownloadPath = auditParams.configProfile.GeneralConfig.ScannersDownloadPath
 			}
-			if generalError = jas.DownloadAnalyzerManagerIfNeeded(centralConfigDownloadPath, serverDetails, threadId); generalError != nil {
+			var analyzerManagerVersion string
+			if analyzerManagerVersion, generalError = jas.DownloadAnalyzerManagerIfNeeded(centralConfigDownloadPath, serverDetails, auditParams.resultsContext.ProjectKey, threadId); generalError != nil {
 				return fmt.Errorf("failed to download analyzer manager: %s", generalError.Error())
 			}
+			scanResults.SetAnalyzerManagerVersion(analyzerManagerVersion)
 			if scanner.AnalyzerManager.AnalyzerManagerFullPath, generalError = jas.GetAnalyzerManagerExecutable(); generalError != nil {
 				return fmt.Errorf("failed to set analyzer manager executable path: %s", generalError.Error())
 			}
@@ -1016,17 +1102,19 @@ func createJasScansTask(auditParallelRunner *utils.SecurityParallelRunner, scanR
 					}
 					return
 				},
-				ThirdPartyApplicabilityScan: auditParams.thirdPartyApplicabilityScan,
-				ProjectKey:                  auditParams.resultsContext.ProjectKey,
-				ApplicableScanType:          applicability.ApplicabilityScannerType,
-				SignedDescriptions:          getSignedDescriptions(auditParams.OutputFormat()),
-				SastRules:                   auditParams.SastRules(),
-				SastChangedFilesMode:        auditParams.SastChangedFilesMode(),
-				ChangedFiles:                sast.SastChangedFilesForTarget(scanResults.GitContext, targetResult.Target, getRootDir(auditParams.rootDir, scanResults)),
-				ScanResults:                 targetResult,
-				TargetCount:                 len(scanResults.Targets),
-				TargetOutputDir:             auditParams.scanResultsOutputDir,
-				AllowPartialResults:         scanResults.AllowPartialResults,
+				ThirdPartyApplicabilityScan:         auditParams.thirdPartyApplicabilityScan,
+				ProjectKey:                          auditParams.resultsContext.ProjectKey,
+				V3Flow:                              isNewFlow,
+				TransitiveContextualAnalysisEnabled: scanResults.IsTransitiveContextualAnalysisEnabled(),
+				ApplicableScanType:                  applicability.ApplicabilityScannerType,
+				SignedDescriptions:                  getSignedDescriptions(auditParams.OutputFormat()),
+				SastRules:                           auditParams.SastRules(),
+				SastChangedFilesMode:                auditParams.SastChangedFilesMode(),
+				ChangedFiles:                        sast.SastChangedFilesForTarget(scanResults.GitContext, targetResult.Target, getRootDir(auditParams.rootDir, scanResults)),
+				ScanResults:                         targetResult,
+				TargetCount:                         len(scanResults.Targets),
+				TargetOutputDir:                     auditParams.scanResultsOutputDir,
+				AllowPartialResults:                 scanResults.AllowPartialResults,
 			}
 			if generalError = runner.AddJasScannersTasks(params); generalError != nil {
 				_ = targetResult.AddTargetError(fmt.Errorf("failed to add JAS scan tasks: %s", generalError.Error()), scanResults.AllowPartialResults)
@@ -1070,12 +1158,7 @@ func processScanResults(params *AuditParams, cmdResults *results.SecurityCommand
 		if err != nil {
 			return cmdResults.AddGeneralError(fmt.Errorf("failed to upload scan results to Artifactory: %s", err.Error()), false)
 		}
-		cmdResults.SetUploadedArtifactPath(filepath.Join(params.GetRtResultRepositoryWithProjectKey(), uploadPath))
-		if uiRoute, err := getScanResultsUiRoute(params, uploadPath); err != nil {
-			log.Warn(fmt.Sprintf("failed to get scan results UI route: %s", err.Error()))
-		} else if uiRoute != "" {
-			cmdResults.SetResultsPlatformUrl(uiRoute)
-		}
+		cmdResults.SetUploadedArtifactPath(path.Join(params.GetRtResultRepositoryWithProjectKey(), uploadPath))
 	}
 	// Violations fetching
 	if cmdResults.HasViolationContext() {
@@ -1084,6 +1167,15 @@ func processScanResults(params *AuditParams, cmdResults *results.SecurityCommand
 		}
 		if err = fetchViolations(uploadPath, cmdResults, params); err != nil {
 			cmdResults.AddGeneralError(fmt.Errorf("failed to get violations: %s", err.Error()), cmdResults.AllowPartialResults)
+		}
+	}
+	if uploadPath != "" {
+		// Must run after the scan completed: Xray creates the git record the route resolves only when it persists the upload.
+		// Fetching violations already waited for the scan, otherwise wait for it here.
+		if uiRoute, err := getScanResultsUiRoute(params, uploadPath, !cmdResults.HasViolationContext()); err != nil {
+			log.Warn(fmt.Sprintf("failed to get scan results UI route: %s", err.Error()))
+		} else if uiRoute != "" {
+			cmdResults.SetResultsPlatformUrl(uiRoute)
 		}
 	}
 	return cmdResults
@@ -1101,7 +1193,7 @@ func uploadCdxResults(auditParams *AuditParams, cmdResults *results.SecurityComm
 	return
 }
 
-func getScanResultsUiRoute(auditParams *AuditParams, uploadPath string) (string, error) {
+func getScanResultsUiRoute(auditParams *AuditParams, uploadPath string, waitForScanCompletion bool) (string, error) {
 	if auditParams.GitContext() == nil {
 		return "", nil
 	}
@@ -1113,8 +1205,10 @@ func getScanResultsUiRoute(auditParams *AuditParams, uploadPath string) (string,
 	if err != nil {
 		return "", fmt.Errorf("failed to create Xray service manager: %s", err.Error())
 	}
-	if err = artifact.WaitForArtifactScanStatus(xrayManager, auditParams.GetRtResultRepositoryWithProjectKey(), uploadPath, artifact.ScanStarted()); err != nil {
-		return "", fmt.Errorf("failed to wait for artifact scan status: %s", err.Error())
+	if waitForScanCompletion {
+		if err = artifact.WaitForArtifactScanStatus(xrayManager, auditParams.GetRtResultRepositoryWithProjectKey(), uploadPath, artifact.OverallCompletion()); err != nil {
+			return "", fmt.Errorf("failed to wait for artifact scan status: %s", err.Error())
+		}
 	}
 	return xsc.GetScanResultsUiRoute(&xsc.ScanResultsUiRouteParams{
 		XrayVersion:            auditParams.GetXrayVersion(),

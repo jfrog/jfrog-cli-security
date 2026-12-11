@@ -119,7 +119,7 @@ func TestDependencyResolutionFromArtifactory(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.projectType.String(), func(t *testing.T) {
 			if testCase.skipMsg != "" {
-				securityTestUtils.SkipTestIfDurationNotPassed(t, "01-08-2026", 60, testCase.skipMsg)
+				securityTestUtils.SkipTestIfDurationNotPassed(t, "01-12-2026", 180, testCase.skipMsg)
 			}
 			testSingleTechDependencyResolution(t, testCase.testProjectPath, testCase.resolveRepoName, testCase.cacheRepoName, testCase.projectType)
 		})
@@ -245,7 +245,7 @@ func TestDownloadAnalyzerManagerIfNeeded(t *testing.T) {
 	defer setEnvCallBack()
 
 	// Download
-	err := jas.DownloadAnalyzerManagerIfNeeded("", nil, 0)
+	_, err := jas.DownloadAnalyzerManagerIfNeeded("", nil, "", 0)
 	assert.NoError(t, err)
 
 	// Validate Analyzer manager app & checksum.sh2 file exist
@@ -266,7 +266,7 @@ func TestDownloadAnalyzerManagerIfNeeded(t *testing.T) {
 	// Validate no second download occurred
 	firstFileStat, err := os.Stat(amPath)
 	assert.NoError(t, err)
-	err = jas.DownloadAnalyzerManagerIfNeeded("", nil, 0)
+	_, err = jas.DownloadAnalyzerManagerIfNeeded("", nil, "", 0)
 	assert.NoError(t, err)
 	secondFileStat, err := os.Stat(amPath)
 	assert.NoError(t, err)

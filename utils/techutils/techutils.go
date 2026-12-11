@@ -476,7 +476,13 @@ func DetectedTechnologiesList() (technologies []string) {
 	return detectedTechnologiesListInPath(wd, false)
 }
 
-// DetectedTechnologiesListForCurationAudit is the curation-audit variant of
+// DetectedTechnologiesListForCurationAudit is DetectedTechnologiesListForCurationAuditWithRequirementsFile
+// with no requirements file.
+func DetectedTechnologiesListForCurationAudit() (technologies []string) {
+	return DetectedTechnologiesListForCurationAuditWithRequirementsFile("")
+}
+
+// DetectedTechnologiesListForCurationAuditWithRequirementsFile is the curation-audit variant of
 // DetectedTechnologiesList that additionally re-routes any working directory
 // detected as Npm to Yarn whenever a parent directory is a yarn workspace
 // root that claims it. The promotion is curation-only by design — the
@@ -484,21 +490,27 @@ func DetectedTechnologiesList() (technologies []string) {
 // commands ('jf audit', 'jf scan', etc.) keep the legacy npm-fallback
 // behaviour for yarn workspace members so this change cannot regress them.
 //
+// pipRequirementsFile is the --requirements-file value; it is matched as jf audit matches it.
+//
 // Unlike DetectedTechnologiesList, this does not log the result: the caller still has
 // more promotions to apply (pnpm/yarn, pip→uv) before the list is final, and logging
 // early could show a technology immediately superseded (e.g. "Detected: pip." right
 // before "...treating as uv.").
 //
-// Used by doCurateAudit so 'jf ca --working-dirs=<workspace member>'
+// Used by techsToAudit so 'jf ca --working-dirs=<workspace member>'
 // resolves through yarn (matching how the project's lockfile was produced)
 // instead of npm (which would synthesise a different dependency set and
 // produce curation answers that don't match what yarn would have resolved).
-func DetectedTechnologiesListForCurationAudit() (technologies []string) {
+func DetectedTechnologiesListForCurationAuditWithRequirementsFile(pipRequirementsFile string) (technologies []string) {
 	wd, err := os.Getwd()
 	if errorutils.CheckError(err) != nil {
 		return
 	}
-	detected, err := DetectTechnologiesDescriptors(wd, false, []string{}, map[Technology][]string{}, "")
+	requestedDescriptors := map[Technology][]string{}
+	if pipRequirementsFile != "" {
+		requestedDescriptors[Pip] = []string{pipRequirementsFile}
+	}
+	detected, err := DetectTechnologiesDescriptors(wd, false, []string{}, requestedDescriptors, "")
 	if err != nil {
 		return
 	}
@@ -552,12 +564,12 @@ func hasUnauditedPep723Script(dir string) (bool, error) {
 			return nil //nolint:nilerr // a single unreadable entry shouldn't abort the whole yes/no scan
 		}
 		if d.IsDir() {
-			if utils.IsPathExcluded(path, utils.DefaultScaExcludePatterns) {
+			if utils.IsPathExcludedFromRoot(dir, path, utils.DefaultScaExcludePatterns) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !strings.HasSuffix(d.Name(), ".py") || utils.IsPathExcluded(path, utils.DefaultScaExcludePatterns) {
+		if !strings.HasSuffix(d.Name(), ".py") || utils.IsPathExcludedFromRoot(dir, path, utils.DefaultScaExcludePatterns) {
 			return nil
 		}
 		data, readErr := os.ReadFile(path) // #nosec G122 -- path comes from WalkDir over dir, a local project directory the CLI was already pointed at
@@ -901,13 +913,23 @@ func promoteYarnWorkspaceMembers(technologiesDetected map[Technology]map[string]
 //  2. Otherwise, a project-local uv signal (uv.lock or a pyproject.toml [tool.uv] /
 //     [[tool.uv.*]] table) → Uv wins, Pip is dropped.
 //
-// Machine-global ~/.config/uv/uv.toml is not a project signal: it is common on developer
-// machines and must not rewrite a pip-only PEP 621 project to Uv.
+// ~/.config/uv/uv.toml (machine-global) is not checked here; 'jf curation-audit' uses
+// PromotePipToUvForCurationAudit instead, which also honors it.
 //
 // dir is the working directory being evaluated - callers must pass it explicitly rather
 // than relying on the process's current directory, since a single process may evaluate
 // several targets without changing it.
 func PromotePipToUv(techs []Technology, dir string) []Technology {
+	return promotePipToUv(techs, dir, false)
+}
+
+// PromotePipToUvForCurationAudit is PromotePipToUv, plus: a machine-global
+// ~/.config/uv/uv.toml also counts as a uv signal, for 'jf curation-audit' only.
+func PromotePipToUvForCurationAudit(techs []Technology, dir string) []Technology {
+	return promotePipToUv(techs, dir, true)
+}
+
+func promotePipToUv(techs []Technology, dir string, considerGlobalUvConfig bool) []Technology {
 	if !containsTechnology(techs, Pip) {
 		return techs
 	}
@@ -923,6 +945,12 @@ func PromotePipToUv(techs []Technology, dir string) []Technology {
 	} else if data, readErr := os.ReadFile(filepath.Join(dir, "pyproject.toml")); readErr == nil &&
 		(pyProjectTomlUvTableRegex.Match(data) || pyProjectTomlUvArrayTableRegex.Match(data)) {
 		uvSignal = "pyproject.toml has uv configuration ([tool.uv] or [[tool.uv.*]])"
+	} else if considerGlobalUvConfig {
+		if home, homeErr := os.UserHomeDir(); homeErr == nil {
+			if _, statErr := os.Stat(filepath.Join(home, ".config", "uv", "uv.toml")); statErr == nil {
+				uvSignal = "~/.config/uv/uv.toml detected"
+			}
+		}
 	}
 	if uvSignal == "" {
 		return techs

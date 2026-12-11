@@ -361,7 +361,8 @@ var FakeBasicXrayResults = []services.ScanResponse{
 }
 
 func InitJasTest(t *testing.T) (*JasScanner, func()) {
-	assert.NoError(t, DownloadAnalyzerManagerIfNeeded("", nil, 0))
+	_, err := DownloadAnalyzerManagerIfNeeded("", nil, "", 0)
+	assert.NoError(t, err)
 	scanner, err := NewJasScanner(&FakeServerDetails)
 	assert.NoError(t, err)
 	return scanner, func() {
@@ -404,11 +405,6 @@ func ShouldSkipScannerByModule(target results.ScanTarget, scanType jasutils.JasS
 	lowerScanType := strings.ToLower(string(scanType))
 	if slices.Contains(target.DeprecatedAppsConfigModule.ExcludeScanners, lowerScanType) {
 		log.Debug(fmt.Sprintf("Skipping %s scan as requested by local module config...", scanType))
-		return true
-	}
-	exclusions := target.GetDeprecatedAppsConfigModuleExclusions(scanType)
-	if len(exclusions) > 0 && utils.IsPathExcluded(target.Target, exclusions) {
-		log.Debug(fmt.Sprintf("Skipping %s scan as target is excluded by local module config...", scanType))
 		return true
 	}
 	return false
@@ -523,6 +519,10 @@ func GetAnalyzerManagerXscEnvVars(newFlow bool, msi string, xrayVersion string, 
 
 func IsEntitledForJas(xrayManager *xray.XrayServicesManager, xrayVersion string) (entitled bool, err error) {
 	return xrayUtils.IsEntitled(xrayManager, xrayVersion, ApplicabilityFeatureId)
+}
+
+func IsEntitledForTransitiveContextualAnalysis(xrayManager *xray.XrayServicesManager, xrayVersion string) (entitled bool, err error) {
+	return xrayUtils.IsEntitled(xrayManager, xrayVersion, TransitiveContextualAnalysisFeatureId)
 }
 
 func CreateScannerTempDirectory(scanner *JasScanner, scanType string, threadId int) (string, error) {

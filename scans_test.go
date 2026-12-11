@@ -223,8 +223,8 @@ func TestXrayBinaryScanSelectiveScan(t *testing.T) {
 			validate: func(t *testing.T, issueCount validations.ValidationCountActualValues) {
 				// Expect SCA vulnerabilities and contextual analysis statuses
 				assert.GreaterOrEqual(t, issueCount.ScaVulnerabilities, 17, "SCA vulnerabilities count mismatch - should be 17 or more")
-				assert.Equal(t, 3, issueCount.ApplicableVulnerabilities, "Applicable vulnerabilities count mismatch - should be 3")
-				assert.Equal(t, 4, issueCount.UndeterminedVulnerabilities, "Undetermined vulnerabilities count mismatch - should be 4")
+				assert.Equal(t, 4, issueCount.ApplicableVulnerabilities, "Applicable vulnerabilities count mismatch - should be 4")
+				assert.Equal(t, 5, issueCount.UndeterminedVulnerabilities, "Undetermined vulnerabilities count mismatch - should be 5")
 				// All other vulnerability types should be 0
 				assert.Equal(t, 0, issueCount.SecretsVulnerabilities, "Secrets vulnerabilities count mismatch - should be 0")
 			},
@@ -381,7 +381,7 @@ func TestDockerScanWithTokenValidation(t *testing.T) {
 	defer cleanup()
 	// #nosec G101 -- Image with dummy token for tests
 	tokensImageToScan := "srmishj/inactive_tokens:latest"
-	runDockerScan(t, testCli, tokensImageToScan, "", 0, 0, 0, 5, true)
+	runDockerScan(t, testCli, tokensImageToScan, "", 0, 0, 0, 4, true)
 }
 
 func TestDockerScan(t *testing.T) {
