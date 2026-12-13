@@ -1,0 +1,6 @@
+{"schemaVersion":1,"complete":true,"clusters":[
+{"context":"c","clusterName":"a","status":"ok","file":"../x.cdx.json","sha256":"d90a543771a2fae65331ef69e5712dd10a7484444ebf61748776e11a280e4ae7"},
+{"context":"c","clusterName":"b","status":"ok","file":"sub/x.cdx.json","sha256":"d90a543771a2fae65331ef69e5712dd10a7484444ebf61748776e11a280e4ae7"},
+{"context":"c","clusterName":"c","status":"ok","file":"x.json","sha256":"d90a543771a2fae65331ef69e5712dd10a7484444ebf61748776e11a280e4ae7"},
+{"context":"c","clusterName":"d","status":"ok","file":"missing.cdx.json","sha256":"d90a543771a2fae65331ef69e5712dd10a7484444ebf61748776e11a280e4ae7"},
+{"context":"c","clusterName":"e","status":"ok","file":"","sha256":"d90a543771a2fae65331ef69e5712dd10a7484444ebf61748776e11a280e4ae7"}]}

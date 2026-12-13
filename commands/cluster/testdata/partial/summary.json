@@ -1,0 +1,4 @@
+{"schemaVersion":1,"complete":true,"clusters":[
+{"context":"ctx-prod","clusterName":"prod","status":"ok","file":"prod-a1b2c3d4.cdx.json","sha256":"d90a543771a2fae65331ef69e5712dd10a7484444ebf61748776e11a280e4ae7","notMeasured":["kubelet-config","secrets"]},
+{"context":"ctx-dr","clusterName":"dr","status":"unreachable","reasonCode":"dial-timeout"},
+{"context":"ctx-dev","clusterName":"dev","status":"failed","reasonCode":"some-future-code"}]}
