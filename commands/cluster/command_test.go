@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -600,4 +601,62 @@ func TestUploadFoldersDifferWhenSanitisedNamesCollide(t *testing.T) {
 	assert.NotEqual(t, pa.RepoPath, pb.RepoPath)
 	assert.Regexp(t, `^`+UploadPathPrefix+`/prod_1-[0-9a-f]{6}$`, pa.RepoPath)
 	assert.Regexp(t, `^`+UploadPathPrefix+`/prod_1-[0-9a-f]{6}$`, pb.RepoPath)
+}
+
+func TestRunRefusesNonEmptyOutputDirAndNeverUploadsStaleSummary(t *testing.T) {
+	h := newHarness(t)
+	// A previous run (or someone else) left a complete summary and a CBOM file in the directory.
+	stale := okCluster("stale")
+	writeSummary(t, h.outputDir, true, stale)
+	up := &countingUploader{}
+	err := h.run(context.Background(), &Params{}, up)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not empty")
+	assert.Zero(t, h.runner.calls, "the scanner must not run")
+	assert.Empty(t, up.names)
+	assert.Empty(t, h.stdout.String())
+}
+
+func TestRunNeverUploadsSummaryOlderThanTheRun(t *testing.T) {
+	h := newHarness(t)
+	// The scanner "writes" nothing new, but a summary with an old mtime shows up in the directory (e.g. planted during the run).
+	h.runner.run = func(_ context.Context, dir string) int {
+		writeSummary(t, dir, true, okCluster("stale"))
+		old := time.Now().Add(-time.Hour)
+		require.NoError(t, os.Chtimes(filepath.Join(dir, SummaryFileName), old, old))
+		return 110
+	}
+	up := &countingUploader{}
+	err := h.run(context.Background(), &Params{}, up)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unusable")
+	assert.Empty(t, up.names)
+}
+
+func TestResolveOutputDirRefusesGroupOrWorldWritableDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits")
+	}
+	dir := filepath.Join(t.TempDir(), "out")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o777))
+	_, err := ResolveOutputDir(&Params{OutputDir: dir})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "writable")
+	require.NoError(t, os.Chmod(dir, 0o770))
+	_, err = ResolveOutputDir(&Params{OutputDir: dir})
+	require.Error(t, err)
+	require.NoError(t, os.Chmod(dir, 0o700))
+	_, err = ResolveOutputDir(&Params{OutputDir: dir})
+	require.NoError(t, err)
+}
+
+func TestResolveOutputDirRefusesNonEmptyDirAndFile(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "x"), []byte("x"), 0o600))
+	_, err := ResolveOutputDir(&Params{OutputDir: dir})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not empty")
+	_, err = ResolveOutputDir(&Params{OutputDir: filepath.Join(dir, "x")})
+	require.Error(t, err)
 }

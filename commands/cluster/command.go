@@ -6,8 +6,11 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
@@ -43,14 +46,51 @@ func (c *ScanCommand) SetStdout(w io.Writer) *ScanCommand { c.stdout = w; return
 
 // ResolveOutputDir returns the directory the scanner writes to. When the user gave none, a CLI temp dir is created
 // so the CLI always knows where summary.json is. The directory is never deleted: it holds the CBOM files.
+// A user-given directory must not exist yet or be empty, and on unix must not be group or world writable: otherwise a
+// stale or planted summary.json / *.cdx.json could be read as the result of this run.
 func ResolveOutputDir(p *Params) (dir string, err error) {
 	if p.OutputDir == "" {
 		return fileutils.CreateTempDir()
+	}
+	info, statErr := os.Stat(p.OutputDir)
+	switch {
+	case statErr == nil:
+		if !info.IsDir() {
+			return "", errorutils.CheckErrorf("the output directory %q is not a directory", Sanitize(p.OutputDir))
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0 {
+			return "", errorutils.CheckErrorf("the output directory %q is group or world writable (mode %04o); use a private directory (chmod 700)", Sanitize(p.OutputDir), info.Mode().Perm())
+		}
+		entries, readErr := os.ReadDir(p.OutputDir)
+		if readErr != nil {
+			return "", errorutils.CheckError(readErr)
+		}
+		if len(entries) > 0 {
+			return "", errorutils.CheckErrorf("the output directory %q is not empty: use an empty or a new directory so results of an earlier run are never uploaded", Sanitize(p.OutputDir))
+		}
+		return p.OutputDir, nil
+	case !os.IsNotExist(statErr):
+		return "", errorutils.CheckError(statErr)
 	}
 	if err = os.MkdirAll(p.OutputDir, 0o700); err != nil {
 		return "", errorutils.CheckError(err)
 	}
 	return p.OutputDir, nil
+}
+
+// summaryClockSkew is the tolerance when comparing the summary modification time with the start of the run.
+const summaryClockSkew = 2 * time.Second
+
+// checkSummaryFresh fails when summary.json is older than the run, so a stale summary is never read as this run's result.
+func checkSummaryFresh(outputDir string, runStart time.Time) error {
+	info, err := os.Lstat(filepath.Join(outputDir, SummaryFileName))
+	if err != nil {
+		return nil // The reader reports a missing summary.
+	}
+	if info.ModTime().Before(runStart.Add(-summaryClockSkew)) {
+		return fmt.Errorf("%s predates this run", SummaryFileName)
+	}
+	return nil
 }
 
 // Run validates the flags, checks the prerequisites, runs the scanner, uploads every ok cluster and prints one JSON summary
@@ -95,6 +135,7 @@ func (c *ScanCommand) Run(ctx context.Context) error {
 
 // scan runs the Analyzer Manager and reads its summary. On interrupt the finished clusters of an incomplete summary are kept.
 func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *Summary, interrupted bool, err error) {
+	runStart := time.Now()
 	scanCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	exitCode, runErr := c.runner.Run(scanCtx, RunRequest{Args: BuildAnalyzerManagerArgs(c.params, outputDir), ServerDetails: c.serverDetails})
 	interrupted = scanCtx.Err() != nil
@@ -118,7 +159,11 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *Summ
 	if r, ok := c.reader.(IncompleteSummaryReader); ok && interrupted {
 		read = r.ReadIncomplete
 	}
-	if summary, err = read(outputDir); err != nil {
+	var readErr error
+	if readErr = checkSummaryFresh(outputDir, runStart); readErr == nil {
+		summary, readErr = read(outputDir)
+	}
+	if err = readErr; err != nil {
 		if interrupted {
 			return nil, true, errorutils.CheckErrorf("the scan was interrupted and no usable results were produced: %s", Sanitize(err.Error()))
 		}
