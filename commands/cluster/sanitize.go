@@ -13,6 +13,9 @@ const maxPathSegmentLength = 100
 // maxPrintedNameRunes bounds any sanitised scanner-derived value; longer values are cut and end with an ellipsis.
 const maxPrintedNameRunes = 200
 
+// maxPrintedTextRunes bounds sanitised free text such as paths and scanner output lines; far above any real path.
+const maxPrintedTextRunes = 8 * 1024
+
 var (
 	// Complete escape sequences are removed first so that their payload does not survive as plain text.
 	// CSI: ESC [ params intermediates final. OSC: ESC ] ... terminated by BEL or ESC \.
@@ -24,6 +27,12 @@ var (
 // (including C1, tab and newlines), format characters (zero-width and bidi controls), line and paragraph separators
 // and invalid UTF-8, and cuts the result to maxPrintedNameRunes runes plus an ellipsis. Every scanner-derived value that is printed or logged must go through it.
 func Sanitize(s string) string {
+	return SanitizeText(s, maxPrintedNameRunes)
+}
+
+// SanitizeText is Sanitize with a caller-chosen rune limit, for values such as paths and scanner output lines that
+// must not be cut at the name limit. A longer value is cut to maxRunes runes plus an ellipsis.
+func SanitizeText(s string, maxRunes int) string {
 	if s == "" {
 		return s
 	}
@@ -40,7 +49,7 @@ func Sanitize(s string) string {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == ' ' || r == ' ' {
 			continue
 		}
-		if count == maxPrintedNameRunes {
+		if count == maxRunes {
 			b.WriteString("…")
 			break
 		}

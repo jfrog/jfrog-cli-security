@@ -220,7 +220,7 @@ func (u *XrayUploader) attempt(ctx context.Context, params services.UploadScanCd
 }
 
 func (u *XrayUploader) successResult(c ClusterResult, resp *services.UploadScanCdxResponse, params services.UploadScanCdxParams) UploadResult {
-	result := UploadResult{Uploaded: true, Repo: Sanitize(resp.Repository), Path: Sanitize(resp.Path)}
+	result := UploadResult{Uploaded: true, Repo: Sanitize(resp.Repository), Path: SanitizeText(resp.Path, maxPrintedTextRunes)}
 	if resp.Path == "" || u.serverDetails == nil || u.serverDetails.Url == "" {
 		return result
 	}

@@ -312,3 +312,10 @@ func TestSanitizeTruncatesLongNames(t *testing.T) {
 	exact := strings.Repeat("a", maxPrintedNameRunes)
 	assert.Equal(t, exact, Sanitize(exact))
 }
+
+func TestSanitizeTextHasNoNameCapAndStripsControls(t *testing.T) {
+	long := strings.Repeat("a", 300)
+	assert.Equal(t, long, SanitizeText(long, 8192))
+	assert.Equal(t, "a\u2026", SanitizeText("abc", 1))
+	assert.Equal(t, "aredb", SanitizeText("a\x1b[31;1mred\x1b[0m\u202eb", 8192))
+}

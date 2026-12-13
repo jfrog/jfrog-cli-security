@@ -153,7 +153,7 @@ func (s *sanitizedSink) writeLine(line string) {
 	_, _ = io.WriteString(s.out, line)
 }
 
-// sanitizingLineWriter buffers child output up to the end of a line, passes each line through cluster.Sanitize and
+// sanitizingLineWriter buffers child output up to the end of a line, passes each line through cluster.SanitizeText and
 // writes it with a trailing newline. Complete lines are emitted as soon as they arrive (live streaming); a partial
 // line is emitted by Flush, or cut with an ellipsis when it exceeds maxOutputLineLength.
 type sanitizingLineWriter struct {
@@ -197,7 +197,7 @@ func (w *sanitizingLineWriter) Flush() {
 }
 
 func (w *sanitizingLineWriter) emit(suffix string) {
-	line := cluster.Sanitize(string(w.buf)) + suffix + "\n"
+	line := cluster.SanitizeText(string(w.buf), maxOutputLineLength) + suffix + "\n"
 	w.buf = w.buf[:0]
 	w.sink.writeLine(line)
 }

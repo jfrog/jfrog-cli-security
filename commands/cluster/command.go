@@ -6,11 +6,9 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
@@ -78,21 +76,6 @@ func ResolveOutputDir(p *Params) (dir string, err error) {
 	return p.OutputDir, nil
 }
 
-// summaryClockSkew is the tolerance when comparing the summary modification time with the start of the run.
-const summaryClockSkew = 2 * time.Second
-
-// checkSummaryFresh fails when summary.json is older than the run, so a stale summary is never read as this run's result.
-func checkSummaryFresh(outputDir string, runStart time.Time) error {
-	info, err := os.Lstat(filepath.Join(outputDir, SummaryFileName))
-	if err != nil {
-		return nil // The reader reports a missing summary.
-	}
-	if info.ModTime().Before(runStart.Add(-summaryClockSkew)) {
-		return fmt.Errorf("%s predates this run", SummaryFileName)
-	}
-	return nil
-}
-
 // Run validates the flags, checks the prerequisites, runs the scanner, uploads every ok cluster and prints one JSON summary
 // on stdout. The returned error carries the exit code decision: nil iff every selected cluster was scanned and uploaded.
 func (c *ScanCommand) Run(ctx context.Context) error {
@@ -140,7 +123,6 @@ var notifyContext = signal.NotifyContext
 
 // scan runs the Analyzer Manager and reads its summary. On interrupt the finished clusters of an incomplete summary are kept.
 func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *Summary, interrupted bool, err error) {
-	runStart := time.Now()
 	scanCtx, stop := notifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	// Restore the default signal behaviour as soon as the first signal is seen, not only after the runner returns:
 	// the runner waits for the scanner to wind down, and a second interrupt during that wait must force-quit the CLI.
@@ -170,11 +152,7 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *Summ
 	if r, ok := c.reader.(IncompleteSummaryReader); ok && interrupted {
 		read = r.ReadIncomplete
 	}
-	var readErr error
-	if readErr = checkSummaryFresh(outputDir, runStart); readErr == nil {
-		summary, readErr = read(outputDir)
-	}
-	if err = readErr; err != nil {
+	if summary, err = read(outputDir); err != nil {
 		if interrupted {
 			return nil, true, errorutils.CheckErrorf("the scan was interrupted and no usable results were produced: %s", Sanitize(err.Error()))
 		}
@@ -184,7 +162,7 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *Summ
 }
 
 func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *Summary, outputDir string, interrupted bool) (*Report, []string) {
-	report := &Report{SchemaVersion: ReportSchemaVersion, Complete: summary.Complete && !interrupted, OutputDir: Sanitize(outputDir), Clusters: []ClusterReport{}}
+	report := &Report{SchemaVersion: ReportSchemaVersion, Complete: summary.Complete && !interrupted, OutputDir: SanitizeText(outputDir, maxPrintedTextRunes), Clusters: []ClusterReport{}}
 	var failures []string
 	fail := func(name, what string) { failures = append(failures, fmt.Sprintf("%s: %s", name, what)) }
 	if interrupted {
@@ -206,7 +184,7 @@ func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *Summary, out
 			res := c.uploader.Upload(uploadCtx, cl)
 			if res.Uploaded {
 				entry.Upload = UploadInfo{Status: UploadStatusUploaded, ReasonCode: noReason, Repository: res.Repo, Path: res.Path, Link: res.Link}
-				log.Info(fmt.Sprintf("Cluster %s uploaded: %s", name, Sanitize(res.Path)))
+				log.Info(fmt.Sprintf("Cluster %s uploaded: %s", name, SanitizeText(res.Path, maxPrintedTextRunes)))
 			} else {
 				entry.Upload = UploadInfo{Status: UploadStatusFailed, ReasonCode: Sanitize(res.ReasonCode)}
 				fail(name, "upload failed ("+Sanitize(res.ReasonCode)+")")

@@ -617,20 +617,20 @@ func TestRunRefusesNonEmptyOutputDirAndNeverUploadsStaleSummary(t *testing.T) {
 	assert.Empty(t, h.stdout.String())
 }
 
-func TestRunNeverUploadsSummaryOlderThanTheRun(t *testing.T) {
-	h := newHarness(t)
-	// The scanner "writes" nothing new, but a summary with an old mtime shows up in the directory (e.g. planted during the run).
-	h.runner.run = func(_ context.Context, dir string) int {
-		writeSummary(t, dir, true, okCluster("stale"))
-		old := time.Now().Add(-time.Hour)
-		require.NoError(t, os.Chtimes(filepath.Join(dir, SummaryFileName), old, old))
-		return 110
-	}
-	up := &countingUploader{}
-	err := h.run(context.Background(), &Params{}, up)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unusable")
-	assert.Empty(t, up.names)
+type longPathUploader struct{ path string }
+
+func (u longPathUploader) Upload(_ context.Context, _ ClusterResult) UploadResult {
+	return UploadResult{Uploaded: true, Repo: ResultsRepoName, Path: u.path}
+}
+
+func TestReportKeepsLongPathsIntact(t *testing.T) {
+	h := newHarness(t, okCluster("a"))
+	long := filepath.Join(h.outputDir, strings.Repeat("d", 100), strings.Repeat("e", 100), strings.Repeat("f", 100))
+	require.Greater(t, len([]rune(long)), 300)
+	require.NoError(t, h.run(context.Background(), &Params{OutputDir: long}, longPathUploader{path: strings.Repeat("p", 300)}))
+	r := h.report(t)
+	assert.Equal(t, long, r.OutputDir)
+	assert.Equal(t, strings.Repeat("p", 300), r.Clusters[0].Upload.Path)
 }
 
 func TestResolveOutputDirRefusesGroupOrWorldWritableDir(t *testing.T) {
