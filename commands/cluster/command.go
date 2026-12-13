@@ -119,6 +119,8 @@ func (c *ScanCommand) Run(ctx context.Context) error {
 	}
 	summary, interrupted, err := c.scan(ctx, outputDir)
 	if err != nil {
+		// The directory may hold the scanner's partial output; tell the user where it is.
+		log.Info(fmt.Sprintf("Output directory: %s", Sanitize(outputDir)))
 		return err
 	}
 	report, failures := c.uploadAndReport(ctx, summary, outputDir, interrupted)
@@ -133,13 +135,22 @@ func (c *ScanCommand) Run(ctx context.Context) error {
 	return nil
 }
 
+// notifyContext is signal.NotifyContext; a variable so tests can observe when the signal handler is released.
+var notifyContext = signal.NotifyContext
+
 // scan runs the Analyzer Manager and reads its summary. On interrupt the finished clusters of an incomplete summary are kept.
 func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *Summary, interrupted bool, err error) {
 	runStart := time.Now()
-	scanCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	scanCtx, stop := notifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	// Restore the default signal behaviour as soon as the first signal is seen, not only after the runner returns:
+	// the runner waits for the scanner to wind down, and a second interrupt during that wait must force-quit the CLI.
+	go func() {
+		<-scanCtx.Done()
+		stop()
+	}()
 	exitCode, runErr := c.runner.Run(scanCtx, RunRequest{Args: BuildAnalyzerManagerArgs(c.params, outputDir), ServerDetails: c.serverDetails})
 	interrupted = scanCtx.Err() != nil
-	// Restore the default signal behaviour: a second interrupt during the uploads stops the CLI.
+	// A second interrupt during the uploads stops the CLI (stop is idempotent).
 	stop()
 	if runErr != nil && !interrupted {
 		return nil, false, runErr

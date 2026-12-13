@@ -660,3 +660,45 @@ func TestResolveOutputDirRefusesNonEmptyDirAndFile(t *testing.T) {
 	_, err = ResolveOutputDir(&Params{OutputDir: filepath.Join(dir, "x")})
 	require.Error(t, err)
 }
+
+func TestRunRestoresDefaultSignalBehaviourAsSoonAsFirstSignalIsSeen(t *testing.T) {
+	stopped := make(chan struct{})
+	prev := notifyContext
+	notifyContext = func(parent context.Context, _ ...os.Signal) (context.Context, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(parent)
+		var once sync.Once
+		return ctx, func() { once.Do(func() { close(stopped) }); cancel() }
+	}
+	t.Cleanup(func() { notifyContext = prev })
+
+	h := newHarness(t)
+	ctx, signalSeen := context.WithCancel(context.Background())
+	h.runner.run = func(runCtx context.Context, dir string) int {
+		writeSummary(t, dir, false, okCluster("done"))
+		signalSeen() // the first Ctrl-C; the runner is now in its grace wait
+		select {
+		case <-stopped: // stop() must run while the runner is still waiting, so a second Ctrl-C force-quits
+		case <-time.After(5 * time.Second):
+			t.Error("the signal handler was not released while the scanner was still running")
+		}
+		return 112
+	}
+	_ = h.run(ctx, &Params{AllContexts: true}, &countingUploader{})
+}
+
+func TestRunHardFailureAfterOutputDirCreatedLogsTheDirectory(t *testing.T) {
+	// Analyzer Manager hard error.
+	h := newHarness(t)
+	h.runner.exitCode = 31
+	require.Error(t, h.run(context.Background(), &Params{}, &countingUploader{}))
+	assert.Contains(t, h.stderr.String(), h.outputDir)
+
+	// Unusable summary.
+	h2 := newHarness(t)
+	h2.runner.run = func(_ context.Context, dir string) int {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, SummaryFileName), []byte("not json"), 0o600))
+		return 110
+	}
+	require.Error(t, h2.run(context.Background(), &Params{}, &countingUploader{}))
+	assert.Contains(t, h2.stderr.String(), h2.outputDir)
+}
