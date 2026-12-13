@@ -89,3 +89,19 @@ type UploadResult struct {
 type Uploader interface {
 	Upload(ctx context.Context, cluster ClusterResult) UploadResult
 }
+
+// Prerequisites are the checks and the scanner setup that live outside this package (package jas imports this one).
+type Prerequisites interface {
+	// Prepare checks entitlement, the Xray version and the Analyzer Manager version, and downloads the Analyzer Manager.
+	// It runs before any scan; the error names the missing prerequisite.
+	Prepare(ctx context.Context) error
+	// ClassifyExitCode maps the Analyzer Manager exit code: scannerRan is true when summary.json must be read,
+	// otherwise err is a specific hard error. Exit code 31 (not entitled) is never success.
+	ClassifyExitCode(exitCode int) (scannerRan bool, err error)
+}
+
+// IncompleteSummaryReader is optionally implemented by a SummaryReader. ReadIncomplete accepts a summary written
+// by a scanner that was interrupted (complete=false), so finished clusters can still be uploaded.
+type IncompleteSummaryReader interface {
+	ReadIncomplete(outputDir string) (*Summary, error)
+}

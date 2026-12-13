@@ -4,9 +4,12 @@ import (
 	"context"
 
 	"github.com/jfrog/jfrog-cli-core/v2/plugins/components"
+	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
+	securityxray "github.com/jfrog/jfrog-cli-core/v2/utils/xray"
 	flags "github.com/jfrog/jfrog-cli-security/cli/docs"
 	clusterScanDocs "github.com/jfrog/jfrog-cli-security/cli/docs/cluster/scan"
 	"github.com/jfrog/jfrog-cli-security/commands/cluster"
+	"github.com/jfrog/jfrog-cli-security/jas"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 )
 
@@ -55,5 +58,40 @@ func ClusterScanCmd(c *components.Context) error {
 		}
 		return err
 	}
-	return cluster.NewScanCommand(params).Run(context.Background())
+	serverDetails, err := CreateServerDetailsFromFlags(c)
+	if err != nil {
+		return err
+	}
+	return newClusterScanCommand(params, serverDetails).Run(context.Background())
+}
+
+// newClusterScanCommand wires the production implementations: the Analyzer Manager runner, the summary reader and the Xray uploader.
+func newClusterScanCommand(params *cluster.Params, serverDetails *config.ServerDetails) *cluster.ScanCommand {
+	return cluster.NewScanCommand(params).
+		SetServerDetails(serverDetails).
+		SetRunner(jas.NewClusterRunner()).
+		SetSummaryReader(cluster.NewSummaryReader()).
+		SetUploader(cluster.NewXrayUploader(serverDetails)).
+		SetPrerequisites(&clusterPrerequisites{serverDetails: serverDetails})
+}
+
+// clusterPrerequisites checks entitlement and versions, then downloads the Analyzer Manager (never falling back to 1.60.0).
+type clusterPrerequisites struct {
+	serverDetails *config.ServerDetails
+}
+
+func (p *clusterPrerequisites) Prepare(_ context.Context) error {
+	xrayManager, err := securityxray.CreateXrayServiceManager(p.serverDetails)
+	if err != nil {
+		return err
+	}
+	if err = jas.CheckClusterScanPrerequisites(xrayManager); err != nil {
+		return err
+	}
+	_, err = jas.DownloadClusterAnalyzerManager("", p.serverDetails)
+	return err
+}
+
+func (p *clusterPrerequisites) ClassifyExitCode(exitCode int) (bool, error) {
+	return jas.ClassifyClusterExitCode(exitCode)
 }
