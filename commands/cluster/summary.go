@@ -1,0 +1,191 @@
+package cluster
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+const (
+	// SummaryFileName is the scanner summary inside the output dir.
+	SummaryFileName = "summary.json"
+	// SupportedSchemaMajor is the only summary.json schema major version this reader understands.
+	SupportedSchemaMajor = 1
+	cbomFileSuffix       = ".cdx.json"
+	// InvalidOutputReason is the reason code T4 reports for an ok cluster whose file failed validation.
+	InvalidOutputReason = "invalid-output"
+)
+
+// maxCbomFileSize caps a CBOM file read into memory. A variable so tests can lower it.
+var maxCbomFileSize int64 = 100 << 20
+
+// rawSummary decodes only the fields the CLI needs; everything else is ignored (non-strict).
+// The scanner's summary.schema.json was not available, so the shape follows the implementation plan.
+type rawSummary struct {
+	SchemaVersion json.RawMessage `json:"schemaVersion"`
+	Complete      bool            `json:"complete"`
+	Clusters      []rawCluster    `json:"clusters"`
+}
+
+type rawCluster struct {
+	Context     string   `json:"context"`
+	ClusterName string   `json:"clusterName"`
+	Status      string   `json:"status"`
+	ReasonCode  string   `json:"reasonCode"`
+	File        string   `json:"file"`
+	SHA256      string   `json:"sha256"`
+	NotMeasured []string `json:"notMeasured"`
+}
+
+type summaryReader struct{}
+
+// NewSummaryReader returns the SummaryReader for the scanner summary.json.
+func NewSummaryReader() SummaryReader { return summaryReader{} }
+
+func (summaryReader) Read(outputDir string) (*Summary, error) {
+	absDir, err := filepath.Abs(outputDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolving output directory: %w", err)
+	}
+	data, err := readRegularFile(filepath.Join(absDir, SummaryFileName), 16<<20)
+	if err != nil {
+		return nil, fmt.Errorf("reading scanner summary: %w", err)
+	}
+	var raw rawSummary
+	if err = json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("parsing scanner summary: %w", err)
+	}
+	major, err := parseSchemaMajor(raw.SchemaVersion)
+	if err != nil {
+		return nil, err
+	}
+	if major != SupportedSchemaMajor {
+		return nil, fmt.Errorf("unsupported scanner summary schema version %d (supported: %d)", major, SupportedSchemaMajor)
+	}
+	if !raw.Complete {
+		return nil, fmt.Errorf("the scanner summary is incomplete: the scan stopped before all clusters were processed")
+	}
+	summary := &Summary{SchemaVersion: major, Complete: raw.Complete}
+	for _, rc := range raw.Clusters {
+		switch rc.Status {
+		case StatusOK, StatusUnreachable, StatusFailed:
+		default:
+			return nil, fmt.Errorf("unknown cluster status %q in the scanner summary", Sanitize(rc.Status))
+		}
+		result := ClusterResult{
+			Context:     Sanitize(rc.Context),
+			ClusterName: Sanitize(rc.ClusterName),
+			Status:      rc.Status,
+			ReasonCode:  Sanitize(rc.ReasonCode),
+			File:        rc.File,
+			SHA256:      rc.SHA256,
+		}
+		for _, n := range rc.NotMeasured {
+			result.NotMeasured = append(result.NotMeasured, Sanitize(n))
+		}
+		if rc.Status == StatusOK {
+			if path, reason := validateCbomFile(absDir, rc.File, rc.SHA256); reason != "" {
+				result.InvalidOutput = reason
+			} else {
+				result.Path = path
+			}
+		}
+		summary.Clusters = append(summary.Clusters, result)
+	}
+	return summary, nil
+}
+
+// parseSchemaMajor accepts a number (1) or a version string ("1.2") and returns the major part.
+func parseSchemaMajor(raw json.RawMessage) (int, error) {
+	text := strings.Trim(strings.TrimSpace(string(raw)), `"`)
+	if text == "" || text == "null" {
+		return 0, fmt.Errorf("the scanner summary has no schemaVersion")
+	}
+	majorText, _, _ := strings.Cut(text, ".")
+	major, err := strconv.Atoi(majorText)
+	if err != nil || major < 0 {
+		return 0, fmt.Errorf("invalid scanner summary schemaVersion %q", Sanitize(text))
+	}
+	return major, nil
+}
+
+// validateCbomFile checks an ok entry's file and returns its absolute path, or a printable reason it is invalid.
+func validateCbomFile(absDir, file, wantSHA string) (path, invalidReason string) {
+	if file == "" || file == "." || file == ".." || strings.ContainsAny(file, "/\\:\x00") || strings.Contains(file, "..") ||
+		filepath.Base(file) != file || !strings.HasSuffix(file, cbomFileSuffix) {
+		return "", "the CBOM file name is not a bare *.cdx.json name"
+	}
+	path = filepath.Join(absDir, file)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", "the CBOM file is missing"
+	}
+	if !info.Mode().IsRegular() {
+		return "", "the CBOM file is not a regular file (symlinks are not allowed)"
+	}
+	if info.Size() > maxCbomFileSize {
+		return "", fmt.Sprintf("the CBOM file size exceeds the %d byte limit", maxCbomFileSize)
+	}
+	if err = verifyFile(path, wantSHA); err != nil {
+		return "", err.Error()
+	}
+	return path, ""
+}
+
+// verifyFile reads path (size capped) and checks that its SHA-256 equals want. It returns the content through readVerified.
+func verifyFile(path, want string) error {
+	_, err := readVerified(path, want)
+	return err
+}
+
+func readVerified(path, want string) ([]byte, error) {
+	data, err := readRegularFile(path, maxCbomFileSize)
+	if err != nil {
+		return nil, fmt.Errorf("the CBOM file cannot be read")
+	}
+	sum := sha256.Sum256(data)
+	if !strings.EqualFold(hex.EncodeToString(sum[:]), strings.TrimSpace(want)) {
+		return nil, fmt.Errorf("the CBOM file checksum does not match the scanner summary")
+	}
+	return data, nil
+}
+
+// ReadCbomFile returns the bytes of a validated CBOM file for upload. It re-checks the SHA-256 on the bytes it
+// returns, so the uploaded bytes are exactly the bytes the scanner reported. Only ClusterResults with Path set
+// (status ok and validated) can be read.
+func ReadCbomFile(c ClusterResult) ([]byte, error) {
+	if c.Path == "" || c.InvalidOutput != "" {
+		return nil, fmt.Errorf("the cluster has no validated CBOM file")
+	}
+	return readVerified(c.Path, c.SHA256)
+}
+
+// readRegularFile reads a regular, non-symlink file of at most limit bytes.
+func readRegularFile(path string, limit int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s exceeds the size limit", filepath.Base(path))
+	}
+	return data, nil
+}
