@@ -142,11 +142,8 @@ func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *Summary, out
 	// Uploads of finished clusters continue after an interrupt.
 	uploadCtx := context.WithoutCancel(ctx)
 	for _, cl := range summary.Clusters {
-		name := cl.ClusterName
-		if name == "" {
-			name = cl.Context
-		}
-		entry := ClusterReport{Cluster: name, Scan: scanReport(cl), Upload: UploadInfo{Status: UploadStatusSkipped, ReasonCode: ReasonScanNotOk}}
+		name := ClusterIdentity(cl)
+		entry := ClusterReport{Cluster: name, Context: cl.Context, Scan: scanReport(cl), Upload: UploadInfo{Status: UploadStatusSkipped, ReasonCode: ReasonScanNotOk}}
 		switch {
 		case cl.Status == StatusOK && cl.InvalidOutput == "":
 			log.Info(fmt.Sprintf("Uploading the CBOM of cluster %s...", name))

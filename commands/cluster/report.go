@@ -25,6 +25,7 @@ type Report struct {
 
 type ClusterReport struct {
 	Cluster string     `json:"cluster"`
+	Context string     `json:"context"`
 	Scan    ScanReport `json:"scan"`
 	Upload  UploadInfo `json:"upload"`
 }

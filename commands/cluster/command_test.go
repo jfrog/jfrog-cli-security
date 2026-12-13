@@ -213,8 +213,8 @@ func TestRunOneClusterUploadsExactBytesAndPrintsOneJson(t *testing.T) {
 	posts := xray.posted()
 	require.Len(t, posts, 1)
 	assert.Equal(t, ResultsRepoName, posts[0].RepoName)
-	assert.Equal(t, UploadPathPrefix+"/prod", posts[0].RepoPath)
-	assert.Regexp(t, `^prod-\d{8}T\d{6}Z\.cdx\.json$`, posts[0].FileName)
+	assert.Regexp(t, `^`+UploadPathPrefix+`/ctx-prod-[0-9a-f]{6}$`, posts[0].RepoPath)
+	assert.Regexp(t, `^ctx-prod-[0-9a-f]{6}-\d{8}T\d{6}Z\.cdx\.json$`, posts[0].FileName)
 	assert.Equal(t, c.content, posts[0].Bom, "bytes are sent unmodified")
 
 	r := h.report(t)
@@ -222,7 +222,8 @@ func TestRunOneClusterUploadsExactBytesAndPrintsOneJson(t *testing.T) {
 	assert.True(t, r.Complete)
 	assert.Equal(t, h.outputDir, r.OutputDir)
 	require.Len(t, r.Clusters, 1)
-	assert.Equal(t, "prod", r.Clusters[0].Cluster)
+	assert.Equal(t, "ctx-prod", r.Clusters[0].Cluster)
+	assert.Equal(t, "ctx-prod", r.Clusters[0].Context)
 	assert.Equal(t, ScanReport{Status: StatusOK, ReasonCode: "-", NotMeasured: []string{}}, r.Clusters[0].Scan)
 	up := r.Clusters[0].Upload
 	assert.Equal(t, UploadStatusUploaded, up.Status)
@@ -270,8 +271,8 @@ func TestRunHistoryKeepsEveryUpload(t *testing.T) {
 	}
 	posts := xray.posted()
 	require.Len(t, posts, 2)
-	assert.Equal(t, "prod-20261213T150405Z.cdx.json", posts[0].FileName)
-	assert.Equal(t, "prod-20261213T150407Z.cdx.json", posts[1].FileName)
+	assert.Regexp(t, `^ctx-prod-[0-9a-f]{6}-20261213T150405Z\.cdx\.json$`, posts[0].FileName)
+	assert.Regexp(t, `^ctx-prod-[0-9a-f]{6}-20261213T150407Z\.cdx\.json$`, posts[1].FileName)
 }
 
 func TestUniqueFileNameOnSameSecondClash(t *testing.T) {
@@ -431,16 +432,16 @@ func TestRunHostileClusterNameIsSanitised(t *testing.T) {
 		assert.NotContains(t, out, "\x07")
 	}
 	r := h.report(t)
-	assert.Equal(t, "evil-cluster", r.Clusters[0].Cluster)
+	assert.Equal(t, "ctx-evil", r.Clusters[0].Cluster)
 	posts := xray.posted()
 	require.Len(t, posts, 1)
-	assert.Equal(t, UploadPathPrefix+"/evil-cluster", posts[0].RepoPath)
+	assert.Regexp(t, `^`+UploadPathPrefix+`/ctx-evil-[0-9a-f]{6}$`, posts[0].RepoPath)
 }
 
 func TestRunProgressOnStderrAndStdoutIsOneDocument(t *testing.T) {
 	h := newHarness(t, okCluster("prod"), okCluster("dev"))
 	require.NoError(t, h.run(context.Background(), &Params{}, &countingUploader{}))
-	assert.Contains(t, h.stderr.String(), "Uploading the CBOM of cluster prod")
+	assert.Contains(t, h.stderr.String(), "Uploading the CBOM of cluster ctx-prod")
 	assert.NotContains(t, h.stdout.String(), "Uploading")
 	h.report(t)
 }
@@ -542,4 +543,61 @@ func TestUploadNoLinkWithoutBaseUrlOrPath(t *testing.T) {
 	h2 := newHarness(t, c)
 	require.NoError(t, h2.run(context.Background(), &Params{}, xray2.uploader(t)))
 	assert.Empty(t, h2.report(t).Clusters[0].Upload.Link)
+}
+
+func uploadOne(t *testing.T, xray *xrayMock, cl fakeCluster) services.UploadScanCdxParams {
+	h := newHarness(t, cl)
+	require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader(t)))
+	posts := xray.posted()
+	require.NotEmpty(t, posts)
+	return posts[len(posts)-1]
+}
+
+func TestUploadFolderIsBuiltFromKubeconfigContextNotClusterName(t *testing.T) {
+	xray := newXrayMock(t)
+	victim := okCluster("prod")
+	victim.context = "prod"
+	spoof := okCluster("prod")
+	spoof.context = "attacker-ctx"
+	victimPost := uploadOne(t, xray, victim)
+	spoofPost := uploadOne(t, xray, spoof)
+	assert.Regexp(t, `^`+UploadPathPrefix+`/prod-[0-9a-f]{6}$`, victimPost.RepoPath)
+	assert.Regexp(t, `^`+UploadPathPrefix+`/attacker-ctx-[0-9a-f]{6}$`, spoofPost.RepoPath)
+	assert.NotEqual(t, victimPost.RepoPath, spoofPost.RepoPath, "a cluster-reported name must not land in another cluster's folder")
+}
+
+func TestUploadFolderFallsBackToClusterNameWhenContextEmptyAndReportAgrees(t *testing.T) {
+	xray := newXrayMock(t)
+	cl := okCluster("named")
+	cl.context = ""
+	h := newHarness(t, cl)
+	require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader(t)))
+	posts := xray.posted()
+	require.Len(t, posts, 1)
+	assert.Regexp(t, `^`+UploadPathPrefix+`/named-[0-9a-f]{6}$`, posts[0].RepoPath)
+	r := h.report(t)
+	assert.Equal(t, "named", r.Clusters[0].Cluster)
+	assert.True(t, strings.HasPrefix(posts[0].FileName, "named-"))
+
+	// Empty ClusterName with a context: the report and the artifact use the context.
+	cl2 := okCluster("x")
+	cl2.name, cl2.context = "", "only-ctx"
+	h2 := newHarness(t, cl2)
+	require.NoError(t, h2.run(context.Background(), &Params{}, xray.uploader(t)))
+	posts = xray.posted()
+	assert.Regexp(t, `^`+UploadPathPrefix+`/only-ctx-[0-9a-f]{6}$`, posts[len(posts)-1].RepoPath)
+	r2 := h2.report(t)
+	assert.Equal(t, "only-ctx", r2.Clusters[0].Cluster)
+	assert.Equal(t, "only-ctx", r2.Clusters[0].Context)
+}
+
+func TestUploadFoldersDifferWhenSanitisedNamesCollide(t *testing.T) {
+	xray := newXrayMock(t)
+	a, b := okCluster("a"), okCluster("b")
+	a.context, b.context = "prod/1", "prod:1"
+	pa := uploadOne(t, xray, a)
+	pb := uploadOne(t, xray, b)
+	assert.NotEqual(t, pa.RepoPath, pb.RepoPath)
+	assert.Regexp(t, `^`+UploadPathPrefix+`/prod_1-[0-9a-f]{6}$`, pa.RepoPath)
+	assert.Regexp(t, `^`+UploadPathPrefix+`/prod_1-[0-9a-f]{6}$`, pb.RepoPath)
 }

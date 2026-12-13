@@ -213,7 +213,7 @@ func TestSafePathSegment(t *testing.T) {
 	assert.LessOrEqual(t, len(long), 100)
 }
 
-func writeSummary(t *testing.T, body string) string {
+func writeRawSummary(t *testing.T, body string) string {
 	t.Helper()
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, SummaryFileName), []byte(body), 0o600))
@@ -236,7 +236,7 @@ func TestReadNotMeasuredTolerant(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			dir := writeSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"n","status":"unreachable","notMeasured":`+tc.field+`}]}`)
+			dir := writeRawSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"n","status":"unreachable","notMeasured":`+tc.field+`}]}`)
 			summary, err := NewSummaryReader().Read(dir)
 			require.NoError(t, err)
 			require.Len(t, summary.Clusters, 1)
@@ -246,7 +246,7 @@ func TestReadNotMeasuredTolerant(t *testing.T) {
 }
 
 func TestReadWrongTypedNonEssentialFields(t *testing.T) {
-	dir := writeSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"context":5,"clusterName":{"a":1},"status":"failed","reasonCode":["x"]}]}`)
+	dir := writeRawSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"context":5,"clusterName":{"a":1},"status":"failed","reasonCode":["x"]}]}`)
 	summary, err := NewSummaryReader().Read(dir)
 	require.NoError(t, err)
 	c := summary.Clusters[0]
@@ -258,11 +258,11 @@ func TestReadWrongTypedNonEssentialFields(t *testing.T) {
 
 func TestReadWrongTypedEssentialFields(t *testing.T) {
 	// status of the wrong type is an unknown status: the summary is refused.
-	dir := writeSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"status":3}]}`)
+	dir := writeRawSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"status":3}]}`)
 	_, err := NewSummaryReader().Read(dir)
 	assert.Error(t, err)
 	// file / sha256 of the wrong type on an ok cluster makes only that cluster invalid.
-	dir = writeSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"status":"ok","file":7,"sha256":[]}]}`)
+	dir = writeRawSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"status":"ok","file":7,"sha256":[]}]}`)
 	summary, err := NewSummaryReader().Read(dir)
 	require.NoError(t, err)
 	assert.Empty(t, summary.Clusters[0].Path)

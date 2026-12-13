@@ -2,6 +2,8 @@ package cluster
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -31,7 +33,7 @@ const (
 	ReasonRateLimited            = "rate-limited"
 	ReasonServerError            = "server-error"
 	ReasonNetworkError           = "network-error"
-	// ReasonInvalidOutput is the scan reason code of an ok cluster whose file failed validation (see InvalidOutputReason).
+	// InvalidOutputReason (summary.go) is the scan reason code of an ok cluster whose file failed validation.
 	// ReasonScanNotOk is the upload reason code of a cluster that was not uploaded because its scan was not ok.
 	ReasonScanNotOk = "scan-not-ok"
 
@@ -121,6 +123,24 @@ func newUploadManager(serverDetails *config.ServerDetails) (*xray.XrayServicesMa
 	return xray.New(serviceConfig)
 }
 
+// ClusterIdentity is the name of a cluster in the report and in the artifact path: the kubeconfig context (user-controlled),
+// falling back to the cluster-reported name only when the context is empty. The cluster-reported name is untrusted.
+func ClusterIdentity(c ClusterResult) string {
+	if c.Context != "" {
+		return c.Context
+	}
+	return c.ClusterName
+}
+
+// UploadSegment is the path segment (folder and file name prefix) of a cluster's artifacts: the safe identity plus the
+// first 6 hex chars of sha256(context + NUL + clusterName), so identities that sanitise to the same text, or a cluster
+// that reports another cluster's name, never share a folder. Example: "prod-1-3fa9c1".
+// Deviation from the spec example (jf-cluster-scan/<cluster>/...): the folder carries the hash suffix.
+func UploadSegment(c ClusterResult) string {
+	sum := sha256.Sum256([]byte(c.Context + "\x00" + c.ClusterName))
+	return SafePathSegment(ClusterIdentity(c)) + "-" + hex.EncodeToString(sum[:])[:6]
+}
+
 // uniqueFileName returns <segment>-<UTC>.cdx.json, with a numeric suffix when the same name was already used in this run.
 func (u *XrayUploader) uniqueFileName(segment string) string {
 	stamp := u.now().UTC().Format(timestampLayout)
@@ -144,7 +164,7 @@ func (u *XrayUploader) Upload(ctx context.Context, c ClusterResult) UploadResult
 		log.Debug("Reading the CBOM file failed: " + err.Error())
 		return UploadResult{ReasonCode: InvalidOutputReason}
 	}
-	segment := SafePathSegment(c.ClusterName)
+	segment := UploadSegment(c)
 	params := services.UploadScanCdxParams{
 		RepoName: ResultsRepoName,
 		RepoPath: UploadPathPrefix + "/" + segment,
