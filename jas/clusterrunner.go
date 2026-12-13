@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jfrog/gofrog/version"
@@ -96,8 +97,15 @@ func (r *ClusterRunner) Run(ctx context.Context, req cluster.RunRequest) (exitCo
 	cmd.Env = env
 	// A nil Stdin connects the child to the null device: it reads EOF at once.
 	cmd.Stdin = nil
-	cmd.Stdout = output
-	cmd.Stderr = output
+	// The scanner echoes cluster-derived text, so everything it prints is sanitised line by line before it reaches the terminal.
+	sink := &sanitizedSink{out: output}
+	stdoutWriter, stderrWriter := &sanitizingLineWriter{sink: sink}, &sanitizingLineWriter{sink: sink}
+	defer func() {
+		stdoutWriter.Flush()
+		stderrWriter.Flush()
+	}()
+	cmd.Stdout = stdoutWriter
+	cmd.Stderr = stderrWriter
 	// Do not let a descendant that keeps the output pipe open block the return after the scanner exited.
 	cmd.WaitDelay = grace
 	setProcessGroupAttr(cmd)
@@ -129,6 +137,71 @@ func (r *ClusterRunner) Run(ctx context.Context, req cluster.RunRequest) (exitCo
 }
 
 // interruptProcess asks the scanner to stop gracefully; where that is not supported (Windows) it kills the process tree.
+// maxOutputLineLength bounds one buffered output line; a longer line is cut and marked with an ellipsis.
+const maxOutputLineLength = 8 * 1024
+
+// sanitizedSink serialises the writes of the stdout and stderr line writers to the shared output.
+type sanitizedSink struct {
+	mu  sync.Mutex
+	out io.Writer
+}
+
+func (s *sanitizedSink) writeLine(line string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Output is best effort: a failing terminal must not fail the scan.
+	_, _ = io.WriteString(s.out, line)
+}
+
+// sanitizingLineWriter buffers child output up to the end of a line, passes each line through cluster.Sanitize and
+// writes it with a trailing newline. Complete lines are emitted as soon as they arrive (live streaming); a partial
+// line is emitted by Flush, or cut with an ellipsis when it exceeds maxOutputLineLength.
+type sanitizingLineWriter struct {
+	sink *sanitizedSink
+	mu   sync.Mutex
+	buf  []byte
+	// skipping is set after an over-long line was emitted: the rest of that line is dropped.
+	skipping bool
+}
+
+func (w *sanitizingLineWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, b := range p {
+		switch {
+		case b == '\n':
+			if w.skipping {
+				w.skipping = false
+			} else {
+				w.emit("")
+			}
+		case w.skipping:
+		default:
+			w.buf = append(w.buf, b)
+			if len(w.buf) >= maxOutputLineLength {
+				w.emit("...")
+				w.skipping = true
+			}
+		}
+	}
+	return len(p), nil
+}
+
+// Flush emits a pending partial line.
+func (w *sanitizingLineWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.buf) > 0 {
+		w.emit("")
+	}
+}
+
+func (w *sanitizingLineWriter) emit(suffix string) {
+	line := cluster.Sanitize(string(w.buf)) + suffix + "\n"
+	w.buf = w.buf[:0]
+	w.sink.writeLine(line)
+}
+
 func interruptProcess(p *os.Process) {
 	if p == nil {
 		return

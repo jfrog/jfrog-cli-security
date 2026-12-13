@@ -10,6 +10,9 @@ import (
 // maxPathSegmentLength bounds the cluster name used as a path segment.
 const maxPathSegmentLength = 100
 
+// maxPrintedNameRunes bounds any sanitised scanner-derived value; longer values are cut and end with an ellipsis.
+const maxPrintedNameRunes = 200
+
 var (
 	// Complete escape sequences are removed first so that their payload does not survive as plain text.
 	// CSI: ESC [ params intermediates final. OSC: ESC ] ... terminated by BEL or ESC \.
@@ -19,7 +22,7 @@ var (
 
 // Sanitize makes a scanner-derived value safe to print: it removes ANSI escape sequences, control characters
 // (including C1, tab and newlines), format characters (zero-width and bidi controls), line and paragraph separators
-// and invalid UTF-8. Every scanner-derived value that is printed or logged must go through it.
+// and invalid UTF-8, and cuts the result to maxPrintedNameRunes runes plus an ellipsis. Every scanner-derived value that is printed or logged must go through it.
 func Sanitize(s string) string {
 	if s == "" {
 		return s
@@ -27,6 +30,7 @@ func Sanitize(s string) string {
 	s = escapeSequences.ReplaceAllString(s, "")
 	var b strings.Builder
 	b.Grow(len(s))
+	count := 0
 	for len(s) > 0 {
 		r, size := utf8.DecodeRuneInString(s)
 		s = s[size:]
@@ -36,7 +40,12 @@ func Sanitize(s string) string {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == ' ' || r == ' ' {
 			continue
 		}
+		if count == maxPrintedNameRunes {
+			b.WriteString("…")
+			break
+		}
 		b.WriteRune(r)
+		count++
 	}
 	return b.String()
 }

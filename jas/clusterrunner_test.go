@@ -56,6 +56,15 @@ func runAnalyzerManagerStub(args []string) int {
 			return 99
 		}
 		return 0
+	case "hostile":
+		// Emits terminal control sequences and bidi text on both streams; the last line has no trailing newline.
+		hostile := "\x1b[31mred\x1b]52;c;QUJD\x07 \u202eevil\r\x1b[2J"
+		_, _ = os.Stderr.WriteString("err:" + hostile + "\nerr-tail:partial")
+		_, _ = os.Stdout.WriteString("out:" + hostile + "\nout-tail:partial")
+		return 0
+	case "longline":
+		_, _ = os.Stdout.WriteString(strings.Repeat("a", 20000) + "\nnext\n")
+		return 0
 	case "progress":
 		// Prints progress, then waits for the file named by param to appear, then exits 110.
 		_, _ = os.Stderr.WriteString("progress-line-stderr\n")
@@ -353,4 +362,32 @@ func TestCheckClusterScanPrerequisites(t *testing.T) {
 	err = checkClusterScanPrerequisites("3.155.0", no)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not entitled")
+}
+
+func TestClusterRunnerSanitizesChildOutput(t *testing.T) {
+	runner, out := newStubRunner(t)
+	code, err := runner.Run(context.Background(), cluster.RunRequest{Args: []string{cluster.AnalyzerManagerCommand, stubModePrefix + "hostile"}})
+	require.NoError(t, err)
+	assert.Equal(t, 0, code)
+	got := out.String()
+	for _, bad := range []string{"\x1b", "\x07", "\r", "\u202e", "\u202d", "\u2066", "\u2069"} {
+		assert.NotContains(t, got, bad)
+	}
+	assert.Contains(t, got, "red")
+	assert.Contains(t, got, "evil")
+	// The partial last line of each stream is flushed when the process exits.
+	assert.Contains(t, got, "err-tail:partial")
+	assert.Contains(t, got, "out-tail:partial")
+	assert.Contains(t, got, "\n", "lines stay separated")
+}
+
+func TestClusterRunnerTruncatesLongOutputLine(t *testing.T) {
+	runner, out := newStubRunner(t)
+	_, err := runner.Run(context.Background(), cluster.RunRequest{Args: []string{cluster.AnalyzerManagerCommand, stubModePrefix + "longline"}})
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	require.Len(t, lines, 2)
+	assert.LessOrEqual(t, len(lines[0]), maxOutputLineLength+len("..."))
+	assert.True(t, strings.HasSuffix(lines[0], "..."))
+	assert.Equal(t, "next", lines[1])
 }

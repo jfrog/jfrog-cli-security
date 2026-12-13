@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -33,14 +34,52 @@ type rawSummary struct {
 	Clusters      []rawCluster    `json:"clusters"`
 }
 
+// rawCluster fields are decoded tolerantly: their real types are unconfirmed, so a wrong-typed value must never make
+// the whole summary unusable. See rawString and notMeasuredEntries.
 type rawCluster struct {
-	Context     string   `json:"context"`
-	ClusterName string   `json:"clusterName"`
-	Status      string   `json:"status"`
-	ReasonCode  string   `json:"reasonCode"`
-	File        string   `json:"file"`
-	SHA256      string   `json:"sha256"`
-	NotMeasured []string `json:"notMeasured"`
+	Context     json.RawMessage `json:"context"`
+	ClusterName json.RawMessage `json:"clusterName"`
+	Status      json.RawMessage `json:"status"`
+	ReasonCode  json.RawMessage `json:"reasonCode"`
+	File        json.RawMessage `json:"file"`
+	SHA256      json.RawMessage `json:"sha256"`
+	NotMeasured json.RawMessage `json:"notMeasured"`
+}
+
+// rawString returns the JSON string value, or "" when the value is absent or not a string.
+func rawString(raw json.RawMessage) string {
+	var s string
+	if len(raw) == 0 || json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
+}
+
+// notMeasuredEntries turns a notMeasured value into printable strings: strings are kept, any other element is
+// stringified compactly; all are sanitised. A value that is not an array yields nil.
+func notMeasuredEntries(raw json.RawMessage) []string {
+	var items []json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &items) != nil {
+		return nil
+	}
+	var out []string
+	for _, item := range items {
+		text := rawString(item)
+		if text == "" && !isJSONString(item) {
+			var buf bytes.Buffer
+			if json.Compact(&buf, item) == nil {
+				text = buf.String()
+			} else {
+				text = string(item)
+			}
+		}
+		out = append(out, Sanitize(text))
+	}
+	return out
+}
+
+func isJSONString(raw json.RawMessage) bool {
+	return len(raw) > 0 && raw[0] == '"'
 }
 
 type summaryReader struct{}
@@ -82,24 +121,23 @@ func readSummary(outputDir string, allowIncomplete bool) (*Summary, error) {
 	}
 	summary := &Summary{SchemaVersion: major, Complete: raw.Complete}
 	for _, rc := range raw.Clusters {
-		switch rc.Status {
+		status, file, sha := rawString(rc.Status), rawString(rc.File), rawString(rc.SHA256)
+		switch status {
 		case StatusOK, StatusUnreachable, StatusFailed:
 		default:
-			return nil, fmt.Errorf("unknown cluster status %q in the scanner summary", Sanitize(rc.Status))
+			return nil, fmt.Errorf("unknown cluster status %q in the scanner summary", Sanitize(status))
 		}
 		result := ClusterResult{
-			Context:     Sanitize(rc.Context),
-			ClusterName: Sanitize(rc.ClusterName),
-			Status:      rc.Status,
-			ReasonCode:  Sanitize(rc.ReasonCode),
-			File:        rc.File,
-			SHA256:      rc.SHA256,
+			Context:     Sanitize(rawString(rc.Context)),
+			ClusterName: Sanitize(rawString(rc.ClusterName)),
+			Status:      status,
+			ReasonCode:  Sanitize(rawString(rc.ReasonCode)),
+			File:        file,
+			SHA256:      sha,
+			NotMeasured: notMeasuredEntries(rc.NotMeasured),
 		}
-		for _, n := range rc.NotMeasured {
-			result.NotMeasured = append(result.NotMeasured, Sanitize(n))
-		}
-		if rc.Status == StatusOK {
-			if path, reason := validateCbomFile(absDir, rc.File, rc.SHA256); reason != "" {
+		if status == StatusOK {
+			if path, reason := validateCbomFile(absDir, file, sha); reason != "" {
 				result.InvalidOutput = reason
 			} else {
 				result.Path = path
@@ -147,12 +185,13 @@ func validateCbomFile(absDir, file, wantSHA string) (path, invalidReason string)
 	return path, ""
 }
 
-// verifyFile reads path (size capped) and checks that its SHA-256 equals want. It returns the content through readVerified.
+// verifyFile reads path (size capped) and checks that its SHA-256 equals want.
 func verifyFile(path, want string) error {
 	_, err := readVerified(path, want)
 	return err
 }
 
+// readVerified returns the bytes of path after checking their SHA-256 equals want.
 func readVerified(path, want string) ([]byte, error) {
 	data, err := readRegularFile(path, maxCbomFileSize)
 	if err != nil {
@@ -175,20 +214,29 @@ func ReadCbomFile(c ClusterResult) ([]byte, error) {
 	return readVerified(c.Path, c.SHA256)
 }
 
-// readRegularFile reads a regular, non-symlink file of at most limit bytes.
+// readRegularFile reads a regular, non-symlink file of at most limit bytes. It opens first (no symlink follow, no
+// blocking on FIFOs) and then verifies the opened handle is the regular file Lstat saw, so a swap between the check
+// and the open cannot redirect the read.
 func readRegularFile(path string, limit int64) ([]byte, error) {
-	info, err := os.Lstat(path)
+	linfo, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() {
+	if !linfo.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
 	}
-	f, err := os.Open(path)
+	f, err := openNoFollow(path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
+	finfo, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
+		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, err
