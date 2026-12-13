@@ -1,8 +1,12 @@
 package cli
 
 import (
+	"bytes"
 	"errors"
+	"github.com/jfrog/jfrog-client-go/utils/log"
+	"io"
 	"net/http"
+	"os"
 	"sync/atomic"
 	"testing"
 
@@ -64,4 +68,36 @@ func TestClusterNamespaceIsHidden(t *testing.T) {
 		}
 	}
 	t.Fatal("cluster namespace not found")
+}
+
+// captureStdout returns what fn writes to os.Stdout.
+func captureStdout(t *testing.T, fn func()) string {
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	orig := os.Stdout
+	os.Stdout = w
+	done := make(chan string)
+	go func() {
+		data, _ := io.ReadAll(r)
+		done <- string(data)
+	}()
+	fn()
+	os.Stdout = orig
+	require.NoError(t, w.Close())
+	return <-done
+}
+
+func TestClusterScanValidationErrorPrintsHelpAndIsLoggedOnce(t *testing.T) {
+	logs := &bytes.Buffer{}
+	prev := log.GetLogger()
+	log.SetLogger(log.NewLogger(log.DEBUG, logs))
+	defer log.SetLogger(prev)
+
+	var err error
+	out := captureStdout(t, func() { _, err = runClusterApp(t, "--cbom", "--include=prod") })
+	require.Error(t, err)
+	assert.Contains(t, out, "--cbom", "the command help is printed on a validation error")
+	assert.Contains(t, out, "USAGE")
+	// The caller prints the returned error; the action must not also log it.
+	assert.NotContains(t, logs.String(), "--include")
 }

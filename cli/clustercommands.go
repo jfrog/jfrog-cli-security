@@ -10,7 +10,6 @@ import (
 	clusterScanDocs "github.com/jfrog/jfrog-cli-security/cli/docs/cluster/scan"
 	"github.com/jfrog/jfrog-cli-security/commands/cluster"
 	"github.com/jfrog/jfrog-cli-security/jas"
-	"github.com/jfrog/jfrog-client-go/utils/log"
 )
 
 func getClusterNameSpaceCommands() []components.Command {
@@ -50,9 +49,8 @@ func getClusterScanParams(c *components.Context) *cluster.Params {
 
 func ClusterScanCmd(c *components.Context) error {
 	params := getClusterScanParams(c)
-	// Validate first: a bad command line must fail before any network call, with the problem and the help.
+	// Validate first: a bad command line must fail before any network call, with the help printed; the returned error is the problem (printed once by the caller).
 	if err := params.Validate(); err != nil {
-		log.Error(err.Error())
 		if c.PrintCommandHelp != nil {
 			_ = c.PrintCommandHelp(c.CommandName)
 		}
