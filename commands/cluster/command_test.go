@@ -460,7 +460,6 @@ func TestUploadReasonCodes(t *testing.T) {
 			return true
 		}
 	}
-	hang := make(chan struct{})
 	tests := []struct {
 		name       string
 		respond    func(int, services.UploadScanCdxParams, http.ResponseWriter) bool
@@ -475,7 +474,7 @@ func TestUploadReasonCodes(t *testing.T) {
 		{"413", status(413), ReasonPayloadTooLarge, 0},
 		{"429 forever", status(429), ReasonServerError, 0},
 		{"500", status(500), ReasonServerError, 0},
-		{"timeout", func(int, services.UploadScanCdxParams, http.ResponseWriter) bool { <-hang; return true }, ReasonNetworkError, 0},
+		{"timeout", nil, ReasonNetworkError, 0},
 		{"dropped connection", func(_ int, _ services.UploadScanCdxParams, w http.ResponseWriter) bool {
 			conn, _, err := w.(http.Hijacker).Hijack()
 			require.NoError(t, err)
@@ -486,7 +485,12 @@ func TestUploadReasonCodes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			xray := newXrayMock(t)
+			hang := make(chan struct{})
+			defer close(hang)
 			xray.respond = tt.respond
+			if tt.name == "timeout" {
+				xray.respond = func(int, services.UploadScanCdxParams, http.ResponseWriter) bool { <-hang; return true }
+			}
 			u := xray.uploader(t)
 			u.timeout = 300 * time.Millisecond
 			u.maxAttempts = 2
@@ -499,8 +503,6 @@ func TestUploadReasonCodes(t *testing.T) {
 			if tt.maxRequests > 0 {
 				assert.Len(t, xray.posted(), tt.maxRequests, "a 400 must never be retried")
 			}
-			close(hang)
-			hang = make(chan struct{})
 		})
 	}
 }
