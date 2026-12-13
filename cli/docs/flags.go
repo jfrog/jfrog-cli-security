@@ -29,6 +29,7 @@ const (
 	MaliciousScan        = "malicious-scan"
 	SastServer           = "sast-server"
 	Status               = "xr-status"
+	ClusterScan          = "cluster-scan"
 
 	// TODO: Deprecated commands (remove at next CLI major version)
 	AuditMvn    = "audit-maven"
@@ -75,6 +76,22 @@ const (
 	// Sast related flags
 	AddSastRules = "add-sast-rules"
 	Port         = "port"
+)
+
+const (
+	// Cluster scan flags keys
+	ClusterCbom              = "cbom"
+	ClusterContext           = "context"
+	ClusterAllContexts       = "all-contexts"
+	ClusterInclude           = "include"
+	ClusterExclude           = "exclude"
+	ClusterJobs              = "jobs"
+	ClusterTimeout           = "cluster-timeout"
+	ClusterNoProbe           = "no-probe"
+	ClusterProbeTimeout      = "probe-timeout"
+	ClusterAPIServer         = "api-server"
+	ClusterIgnoreUnreachable = "ignore-unreachable"
+	ClusterOutputDir         = "cluster-output-dir"
 )
 
 const (
@@ -244,6 +261,10 @@ var commandFlags = map[string][]string{
 	SastServer: {
 		Port,
 	},
+	ClusterScan: {
+		ClusterCbom, ClusterContext, ClusterAllContexts, ClusterInclude, ClusterExclude, ClusterJobs, ClusterTimeout, ClusterNoProbe,
+		ClusterProbeTimeout, ClusterAPIServer, ClusterOutputDir, ServerId, ClusterIgnoreUnreachable,
+	},
 	Status: {
 		Url, XrayUrl, user, password, accessToken, ServerId, scanProjectKey, StatusOutput, InsecureTls,
 	},
@@ -398,7 +419,20 @@ var flagsMap = map[string]components.Flag{
 	Months:          components.NewStringFlag(Months, "Number of months to analyze.", components.WithIntDefaultValue(contributors.DefaultContContributorsMonths)),
 	DetailedSummary: components.NewBoolFlag(DetailedSummary, "Set to true to get a contributors detailed summary."),
 	CacheValidity:   components.NewStringFlag(CacheValidity, "Number of days a cached repository result remains valid. Set to 0 to ignore cache and force a full re-scan.", components.WithIntDefaultValue(contributors.DefaultCacheValidity)),
-	GitThreads:      components.NewStringFlag(Threads, "Number of parallel threads for scanning repositories.", components.WithIntDefaultValue(contributors.DefaultThreads)),
+	// Cluster scan flags
+	ClusterCbom:              components.NewBoolFlag(ClusterCbom, "Generate a CycloneDX CBOM (cryptographic bill of materials) of the cluster. Required."),
+	ClusterContext:           components.NewStringFlag(ClusterContext, "The kubeconfig context to scan. Default: the current context."),
+	ClusterAllContexts:       components.NewBoolFlag(ClusterAllContexts, "Scan every context in the kubeconfig."),
+	ClusterInclude:           components.NewStringFlag(ClusterInclude, "List of semicolon-separated(;) context name filters to scan. Can be used only with --all-contexts."),
+	ClusterExclude:           components.NewStringFlag(ClusterExclude, "List of semicolon-separated(;) context name filters to skip. Can be used only with --all-contexts."),
+	ClusterJobs:              components.NewStringFlag(ClusterJobs, "Number of clusters to scan in parallel."),
+	ClusterTimeout:           components.NewStringFlag(ClusterTimeout, "Maximum scan time per cluster, for example 1800s."),
+	ClusterNoProbe:           components.NewBoolFlag(ClusterNoProbe, "Do not check that the cluster API server is reachable before scanning."),
+	ClusterProbeTimeout:      components.NewStringFlag(ClusterProbeTimeout, "Timeout of the reachability check, for example 10s."),
+	ClusterAPIServer:         components.NewStringFlag(ClusterAPIServer, "Override the cluster API server address."),
+	ClusterIgnoreUnreachable: components.NewBoolFlag(ClusterIgnoreUnreachable, "Do not fail the command when a cluster is unreachable."),
+	ClusterOutputDir:         components.NewStringFlag(OutputDir, "Directory for the CBOM files and summary.json. Default: a new temporary directory. The directory is kept and holds cluster host names."),
+	GitThreads:               components.NewStringFlag(Threads, "Number of parallel threads for scanning repositories.", components.WithIntDefaultValue(contributors.DefaultThreads)),
 }
 
 func GetCommandFlags(cmdKey string) []components.Flag {
