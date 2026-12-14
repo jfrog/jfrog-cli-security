@@ -29,4 +29,11 @@ const (
 	OutputDirFlag         = "output-dir"
 	ServerIdFlag          = "server-id"
 	IgnoreUnreachableFlag = "ignore-unreachable"
+	FormatFlag            = "format"
+)
+
+// Values of --format. The default is the table; json prints the single JSON document (schemaVersion 1).
+const (
+	FormatTable = "table"
+	FormatJSON  = "json"
 )

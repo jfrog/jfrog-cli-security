@@ -185,6 +185,10 @@ func newHarness(t *testing.T, clusters ...fakeCluster) *harness {
 
 func (h *harness) run(ctx context.Context, params *Params, up Uploader) error {
 	params.Cbom = true
+	// The existing tests assert the JSON document; table tests set Format explicitly (see table_test.go).
+	if params.Format == "" {
+		params.Format = FormatJSON
+	}
 	if params.OutputDir == "" {
 		params.OutputDir = h.outputDir
 	}

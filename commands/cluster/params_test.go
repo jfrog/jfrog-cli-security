@@ -23,6 +23,10 @@ func TestParamsValidate(t *testing.T) {
 		{name: "context and all-contexts", params: Params{Cbom: true, AllContexts: true, Context: "a"}, wantErr: "cannot be used together"},
 		{name: "bad jobs", params: Params{Cbom: true, Jobs: "zero"}, wantErr: "--jobs"},
 		{name: "zero jobs", params: Params{Cbom: true, Jobs: "0"}, wantErr: "--jobs"},
+		{name: "format table", params: Params{Cbom: true, Format: "table"}},
+		{name: "format json", params: Params{Cbom: true, Format: "json"}},
+		{name: "format unknown", params: Params{Cbom: true, Format: "xml"}, wantErr: "--format"},
+		{name: "format wrong case", params: Params{Cbom: true, Format: "JSON"}, wantErr: "table, json"},
 		{name: "positional argument", params: Params{Cbom: true, Args: []string{"x"}}, wantErr: "unexpected argument"},
 	}
 	for _, tt := range tests {
@@ -45,6 +49,10 @@ func TestBuildAnalyzerManagerArgs(t *testing.T) {
 
 	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, AllContexts: true, Include: []string{"prod"}, Exclude: []string{"prod-2"}, Jobs: "2", NoProbe: true}, "/out")
 	assert.Equal(t, []string{"cluster-cbom", "--all-contexts", "--include=prod", "--exclude=prod-2", "--jobs=2", "--no-probe", "--output-dir=/out"}, args)
+
+	// --format is a CLI-side output option: it is never forwarded to the Analyzer Manager.
+	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, Format: FormatJSON}, "/out")
+	assert.Equal(t, []string{"cluster-cbom", "--output-dir=/out"}, args)
 }
 
 func TestResolveOutputDir(t *testing.T) {

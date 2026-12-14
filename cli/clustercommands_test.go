@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/jfrog/jfrog-cli-core/v2/plugins/components"
+	clusterScanDocs "github.com/jfrog/jfrog-cli-security/cli/docs/cluster/scan"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -42,7 +43,8 @@ func TestClusterScanFlagValidation(t *testing.T) {
 		wantErr string
 	}{
 		{name: "unknown flag", args: []string{"--cbom", "--repo=my-repo"}, wantErr: "flag provided but not defined"},
-		{name: "unknown format flag", args: []string{"--cbom", "--format=json"}, wantErr: "flag provided but not defined"},
+		{name: "unknown format value", args: []string{"--cbom", "--format=xml"}, wantErr: "table, json"},
+		{name: "format value is case sensitive", args: []string{"--cbom", "--format=JSON"}, wantErr: "invalid value for --format"},
 		{name: "missing cbom", args: []string{}, wantErr: "--cbom"},
 		{name: "include without all-contexts", args: []string{"--cbom", "--include=prod"}, wantErr: "--all-contexts"},
 		{name: "exclude without all-contexts", args: []string{"--cbom", "--exclude=prod"}, wantErr: "--all-contexts"},
@@ -100,4 +102,20 @@ func TestClusterScanValidationErrorPrintsHelpAndIsLoggedOnce(t *testing.T) {
 	assert.Contains(t, out, "USAGE")
 	// The caller prints the returned error; the action must not also log it.
 	assert.NotContains(t, logs.String(), "--include")
+}
+
+func TestClusterScanFormatFlagIsParsed(t *testing.T) {
+	// The flag is defined, documented in the command help, and reaches the params.
+	var cmd components.Command
+	for _, ns := range GetJfrogCliSecurityApp().Subcommands {
+		if ns.Name == "cluster" {
+			cmd = ns.Commands[0]
+		}
+	}
+	var found bool
+	for _, f := range cmd.Flags {
+		found = found || f.GetName() == "format"
+	}
+	assert.True(t, found, "--format is a flag of jf cluster scan")
+	assert.Contains(t, clusterScanDocs.GetAIDescription(), "--format json")
 }

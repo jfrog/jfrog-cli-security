@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
 )
 
@@ -23,6 +24,8 @@ type Params struct {
 	OutputDir         string
 	ServerId          string
 	IgnoreUnreachable bool
+	// Format is the stdout format: FormatTable (default when empty) or FormatJSON. It is not forwarded to the Analyzer Manager.
+	Format string
 	// Args are positional arguments; none are accepted.
 	Args []string
 }
@@ -50,6 +53,11 @@ func (p *Params) Validate() error {
 	}
 	if p.AllContexts && p.Context != "" {
 		return errorutils.CheckErrorf("--%s and --%s cannot be used together", AllContextsFlag, ContextFlag)
+	}
+	switch p.Format {
+	case "", FormatTable, FormatJSON:
+	default:
+		return errorutils.CheckErrorf("invalid value for --%s: %q, acceptable values are: %s, %s", FormatFlag, utils.Sanitize(p.Format), FormatTable, FormatJSON)
 	}
 	if p.Jobs != "" {
 		if jobs, err := strconv.Atoi(p.Jobs); err != nil || jobs < 1 {

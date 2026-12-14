@@ -26,7 +26,7 @@ type ScanCommand struct {
 	uploader Uploader
 	// prepare checks the prerequisites and downloads the Analyzer Manager; a field so tests can replace the network calls.
 	prepare func(ctx context.Context) error
-	// serverDetails are handed to the runner. stdout receives the single JSON summary; everything else goes to the logger (stderr).
+	// serverDetails are handed to the runner. stdout receives the summary (table, or one JSON document with --format json); everything else goes to the logger (stderr).
 	serverDetails *config.ServerDetails
 	stdout        io.Writer
 }
@@ -84,8 +84,8 @@ func ResolveOutputDir(p *Params) (dir string, err error) {
 	return p.OutputDir, nil
 }
 
-// Run validates the flags, checks the prerequisites, runs the scanner, uploads every ok cluster and prints one JSON summary
-// on stdout. The returned error carries the exit code decision: nil iff every selected cluster was scanned and uploaded.
+// Run validates the flags, checks the prerequisites, runs the scanner, uploads every ok cluster and prints a summary
+// on stdout: a table (default) or, with --format json, one JSON document. The returned error carries the exit code decision: nil iff every selected cluster was scanned and uploaded.
 func (c *ScanCommand) Run(ctx context.Context) error {
 	// Validation happens first, so a bad command line never reaches the network or the Analyzer Manager.
 	if err := c.params.Validate(); err != nil {
@@ -118,11 +118,16 @@ func (c *ScanCommand) Run(ctx context.Context) error {
 		return err
 	}
 	report, failures := c.uploadAndReport(ctx, summary, outputDir, interrupted)
-	if err = writeReport(c.stdout, report); err != nil {
+	if c.params.Format == FormatJSON {
+		if err = writeReport(c.stdout, report); err != nil {
+			return errorutils.CheckError(err)
+		}
+		// stdout holds only the JSON document: the directory is in it, the hostnames note goes to stderr.
+		log.Info(fmt.Sprintf("Output directory: %s", utils.Sanitize(outputDir)))
+		log.Info("The files in the output directory contain cluster hostnames and addresses; handle them accordingly.")
+	} else if err = writeTableReport(c.stdout, report, failures); err != nil {
 		return errorutils.CheckError(err)
 	}
-	log.Info(fmt.Sprintf("Output directory: %s", utils.Sanitize(outputDir)))
-	log.Info("The files in the output directory contain cluster hostnames and addresses; handle them accordingly.")
 	if len(failures) > 0 {
 		return errorutils.CheckErrorf("cluster scan did not succeed: %s", strings.Join(failures, "; "))
 	}

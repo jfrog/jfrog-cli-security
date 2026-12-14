@@ -40,6 +40,7 @@ func getClusterScanParams(c *components.Context) *cluster.Params {
 		ProbeTimeout:      c.GetStringFlagValue(flags.ClusterProbeTimeout),
 		APIServer:         c.GetStringFlagValue(flags.ClusterAPIServer),
 		OutputDir:         c.GetStringFlagValue(flags.OutputDir),
+		Format:            c.GetStringFlagValue(flags.OutputFormat),
 		ServerId:          c.GetStringFlagValue(flags.ServerId),
 		IgnoreUnreachable: c.GetBoolFlagValue(flags.ClusterIgnoreUnreachable),
 		Args:              c.Arguments,
