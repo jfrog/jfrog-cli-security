@@ -164,37 +164,48 @@ func TestRunTableSuccessFooter(t *testing.T) {
 	assert.Contains(t, h.stdout.String(), "Result: success")
 }
 
+func goldenReport() (*Report, []string) {
+	return &Report{SchemaVersion: 1, Complete: true, OutputDir: "/tmp/jfrog.cli.temp.123", Clusters: []ClusterReport{
+			{Cluster: "prod-1", Context: "prod-1", Scan: ScanReport{Status: StatusOK, ReasonCode: "-", NotMeasured: []NotMeasuredEntry{}, PostureCounts: &PostureCounts{QuantumVulnerable: 13, Hybrid: 1}},
+				Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-", Repository: "cli-scan-results", Path: "jf-cluster-scan/prod-1-3fa9c1/prod-1-3fa9c1-20260101T101500Z.cdx.json",
+					Link: "https://platform.example.com/ui/scans-list/repositories/cli-scan-results/scan-descendants/prod-1-3fa9c1-20260101T101500Z.cdx.json?page_type=cbom"}},
+			{Cluster: "quiet", Context: "quiet", Scan: ScanReport{Status: StatusEmpty, ReasonCode: "-", Partial: true, NotMeasured: []NotMeasuredEntry{{Area: "secrets", Reason: "permission-denied"}}, PostureCounts: &PostureCounts{}},
+				Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-"}},
+			{Cluster: "staging", Context: "staging", Scan: ScanReport{Status: StatusOK, ReasonCode: "-", Partial: true, NotMeasured: manyNotMeasured(), PostureCounts: &PostureCounts{QuantumSafe: 4, Unknown: 2}},
+				Upload: UploadInfo{Status: UploadStatusFailed, ReasonCode: "permission-denied"}},
+			{Cluster: "dev", Context: "dev", Scan: ScanReport{Status: StatusFailed, ReasonCode: "scan-error", NotMeasured: []NotMeasuredEntry{}},
+				Upload: UploadInfo{Status: UploadStatusSkipped, ReasonCode: ReasonScanNotOk}},
+			{Cluster: "dr", Context: "dr", Scan: ScanReport{Status: StatusUnreachable, ReasonCode: "dial-timeout", NotMeasured: []NotMeasuredEntry{}},
+				Upload: UploadInfo{Status: UploadStatusSkipped, ReasonCode: ReasonScanNotOk}},
+		}},
+		[]string{"staging: upload failed (permission-denied)", "dev: scan failed", "dr: cluster unreachable"}
+}
+
 func TestTableGoldenSample(t *testing.T) {
-	report := &Report{SchemaVersion: 1, Complete: true, OutputDir: "/tmp/jfrog.cli.temp.123", Clusters: []ClusterReport{
-		{Cluster: "prod-1", Context: "prod-1", Scan: ScanReport{Status: StatusOK, ReasonCode: "-", NotMeasured: []NotMeasuredEntry{}},
-			Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-", Repository: "cli-scan-results", Path: "jf-cluster-scan/prod-1-3fa9c1/prod-1-3fa9c1-20260101T101500Z.cdx.json",
-				Link: "https://platform.example.com/ui/scans-list/repositories/cli-scan-results/scan-descendants/prod-1-3fa9c1-20260101T101500Z.cdx.json?page_type=cbom"}},
-		{Cluster: "staging", Context: "staging", Scan: ScanReport{Status: StatusOK, ReasonCode: "-", Partial: true, NotMeasured: manyNotMeasured()},
-			Upload: UploadInfo{Status: UploadStatusFailed, ReasonCode: "permission-denied"}},
-		{Cluster: "dev", Context: "dev", Scan: ScanReport{Status: StatusFailed, ReasonCode: "scan-error", NotMeasured: []NotMeasuredEntry{}},
-			Upload: UploadInfo{Status: UploadStatusSkipped, ReasonCode: ReasonScanNotOk}},
-		{Cluster: "dr", Context: "dr", Scan: ScanReport{Status: StatusUnreachable, ReasonCode: "dial-timeout", NotMeasured: []NotMeasuredEntry{}},
-			Upload: UploadInfo{Status: UploadStatusSkipped, ReasonCode: ReasonScanNotOk}},
-	}}
+	report, failures := goldenReport()
 	var buf bytes.Buffer
-	require.NoError(t, writeTableReport(&buf, report, []string{"staging: upload failed (permission-denied)", "dev: scan failed", "dr: cluster unreachable"}))
+	require.NoError(t, writeTableReport(&buf, report, failures))
 	assert.Equal(t, goldenTable, buf.String())
 }
 
-// goldenTable is what a user sees for a mix of an uploaded, a partial (upload failed), a failed and an unreachable cluster.
-const goldenTable = `┌─────────┬──────────────┬──────────┬───────────────────┐
-│ CLUSTER │ SCAN         │ UPLOAD   │ REASON            │
-├─────────┼──────────────┼──────────┼───────────────────┤
-│ prod-1  │ ok           │ uploaded │ -                 │
-├─────────┼──────────────┼──────────┼───────────────────┤
-│ staging │ ok (partial) │ failed   │ permission-denied │
-├─────────┼──────────────┼──────────┼───────────────────┤
-│ dev     │ failed       │ skipped  │ scan-error        │
-├─────────┼──────────────┼──────────┼───────────────────┤
-│ dr      │ unreachable  │ skipped  │ dial-timeout      │
-└─────────┴──────────────┴──────────┴───────────────────┘
+// goldenTable is what a user sees for a mix of an uploaded (with posture), an empty, a partial (upload failed), a failed and an unreachable cluster.
+const goldenTable = `┌─────────┬──────────────┬──────────┬───────────────────┬────────────────────┬────────────┬────────┬──────┬─────────┐
+│ CLUSTER │ SCAN         │ UPLOAD   │ REASON            │ POSTURE            │ VULNERABLE │ HYBRID │ SAFE │ UNKNOWN │
+├─────────┼──────────────┼──────────┼───────────────────┼────────────────────┼────────────┼────────┼──────┼─────────┤
+│ prod-1  │ ok           │ uploaded │ -                 │ quantum-vulnerable │ 13         │ 1      │ 0    │ 0       │
+├─────────┼──────────────┼──────────┼───────────────────┼────────────────────┼────────────┼────────┼──────┼─────────┤
+│ quiet   │ empty        │ uploaded │ -                 │ none               │ 0          │ 0      │ 0    │ 0       │
+├─────────┼──────────────┼──────────┼───────────────────┼────────────────────┼────────────┼────────┼──────┼─────────┤
+│ staging │ ok (partial) │ failed   │ permission-denied │ unknown            │ 0          │ 0      │ 4    │ 2       │
+├─────────┼──────────────┼──────────┼───────────────────┼────────────────────┼────────────┼────────┼──────┼─────────┤
+│ dev     │ failed       │ skipped  │ scan-error        │ -                  │ -          │ -      │ -    │ -       │
+├─────────┼──────────────┼──────────┼───────────────────┼────────────────────┼────────────┼────────┼──────┼─────────┤
+│ dr      │ unreachable  │ skipped  │ dial-timeout      │ -                  │ -          │ -      │ -    │ -       │
+└─────────┴──────────────┴──────────┴───────────────────┴────────────────────┴────────────┴────────┴──────┴─────────┘
 
 Not measured:
+  quiet: 1 area not measured
+    permission-denied: secrets
   staging: 15 areas not measured
     permission-denied: apiservices, kubelet-config, cert-manager, crds, secrets, ingresses
     not-found: control-plane
@@ -205,11 +216,52 @@ Not measured:
 Links:
   prod-1: https://platform.example.com/ui/scans-list/repositories/cli-scan-results/scan-descendants/prod-1-3fa9c1-20260101T101500Z.cdx.json?page_type=cbom
 
-Total: 4 cluster(s): 2 scanned (1 partial), 1 scan failed, 1 unreachable; 1 uploaded, 1 upload failed.
+Total: 5 cluster(s): 3 scanned (1 partial), 1 scan failed, 1 unreachable; 2 uploaded, 1 upload failed.
+Posture totals: 13 quantum-vulnerable, 1 hybrid, 4 quantum-safe, 2 unknown
+empty: reached but no crypto assets were found; check "Not measured" before reading it as nothing there
 Result: FAILED (non-zero exit code): staging: upload failed (permission-denied); dev: scan failed; dr: cluster unreachable
 Output directory: /tmp/jfrog.cli.temp.123
+Per-cluster scanner logs (*.log) are in the output directory.
 The files in the output directory contain cluster hostnames and addresses; handle them accordingly.
 `
+
+func TestPostureCell(t *testing.T) {
+	tests := []struct {
+		name   string
+		counts *PostureCounts
+		want   string
+	}{
+		{"absent", nil, "-"},
+		{"all zero", &PostureCounts{}, "none"},
+		{"vulnerable wins", &PostureCounts{QuantumSafe: 5, Hybrid: 2, QuantumVulnerable: 1, Unknown: 9}, "quantum-vulnerable"},
+		{"unknown beats hybrid and safe", &PostureCounts{QuantumSafe: 5, Hybrid: 2, Unknown: 1}, "unknown"},
+		{"hybrid beats safe", &PostureCounts{QuantumSafe: 5, Hybrid: 1}, "hybrid"},
+		{"safe", &PostureCounts{QuantumSafe: 1}, "quantum-safe"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { assert.Equal(t, tt.want, postureCell(tt.counts)) })
+	}
+}
+
+func TestTableFooterHintsAndTotalsAreConditional(t *testing.T) {
+	ok := ClusterReport{Cluster: "a", Scan: ScanReport{Status: StatusOK, ReasonCode: "-", NotMeasured: []NotMeasuredEntry{}}, Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-"}}
+	var buf bytes.Buffer
+	require.NoError(t, writeTableReport(&buf, &Report{Complete: true, Clusters: []ClusterReport{ok}}, nil))
+	out := buf.String()
+	assert.NotContains(t, out, "Posture totals:", "no counts, no totals line")
+	assert.NotContains(t, out, "empty: reached")
+	assert.Contains(t, out, "Per-cluster scanner logs (*.log) are in the output directory.")
+	assert.Contains(t, out, "│ a       │ ok   │ uploaded │ -      │ -       │ -          │ -      │ -    │ -       │", "absent counts render as dashes")
+	buf.Reset()
+	require.NoError(t, writeTableReport(&buf, &Report{Complete: true}, nil))
+	assert.NotContains(t, buf.String(), "Posture totals:")
+
+	withCounts := ok
+	withCounts.Scan.PostureCounts = &PostureCounts{QuantumSafe: 1, Hybrid: 2, QuantumVulnerable: 3, Unknown: 4}
+	buf.Reset()
+	require.NoError(t, writeTableReport(&buf, &Report{Complete: true, Clusters: []ClusterReport{ok, withCounts, withCounts}}, nil))
+	assert.Contains(t, buf.String(), "Posture totals: 6 quantum-vulnerable, 4 hybrid, 2 quantum-safe, 8 unknown\n")
+}
 
 func TestScanReportJsonNotMeasuredIsAnArrayOfObjects(t *testing.T) {
 	data, err := json.Marshal(ScanReport{Status: StatusOK, ReasonCode: "-", Partial: true, NotMeasured: []NotMeasuredEntry{{Area: "crds", Reason: "permission-denied"}}})

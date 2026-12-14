@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/jedib0t/go-pretty/v6/table"
@@ -41,6 +42,8 @@ type ScanReport struct {
 	ReasonCode  string             `json:"reasonCode"`
 	Partial     bool               `json:"partial"`
 	NotMeasured []NotMeasuredEntry `json:"notMeasured"`
+	// PostureCounts is omitted when the scanner gave none (or the cluster has no CBOM).
+	PostureCounts *PostureCounts `json:"postureCounts,omitempty"`
 }
 
 type UploadInfo struct {
@@ -66,6 +69,12 @@ type clusterTableRow struct {
 	Scan    string `col-name:"Scan"`
 	Upload  string `col-name:"Upload"`
 	Reason  string `col-name:"Reason"`
+	// Posture is the worst-case verdict of the counts; the four count columns follow. "-" when the scanner gave none.
+	Posture    string `col-name:"Posture"`
+	Vulnerable string `col-name:"Vulnerable"`
+	Hybrid     string `col-name:"Hybrid"`
+	Safe       string `col-name:"Safe"`
+	Unknown    string `col-name:"Unknown"`
 }
 
 // writeTableReport prints the default human readable output: one row per cluster, then a footer with the totals, the overall
@@ -75,9 +84,18 @@ func writeTableReport(w io.Writer, report *Report, failures []string) error {
 	text := func(s string) string { return utils.SanitizeText(s, utils.MaxPrintedTextRunes) }
 	rows := make([]clusterTableRow, 0, len(report.Clusters))
 	var links, notMeasured []string
-	var scanned, partial, scanFailed, unreachable, uploaded, uploadFailed int
+	var scanned, partial, scanFailed, unreachable, uploaded, uploadFailed, empty int
+	var totals PostureCounts
+	var hasTotals bool
 	for _, cl := range report.Clusters {
-		rows = append(rows, clusterTableRow{Cluster: utils.Sanitize(cl.Cluster), Scan: scanCell(cl.Scan), Upload: utils.Sanitize(cl.Upload.Status), Reason: reasonCell(cl)})
+		rows = append(rows, clusterRow(cl))
+		if pc := cl.Scan.PostureCounts; pc != nil {
+			hasTotals = true
+			totals.QuantumSafe += pc.QuantumSafe
+			totals.Hybrid += pc.Hybrid
+			totals.QuantumVulnerable += pc.QuantumVulnerable
+			totals.Unknown += pc.Unknown
+		}
 		if cl.Scan.Partial && len(cl.Scan.NotMeasured) > 0 {
 			notMeasured = append(notMeasured, notMeasuredLines(cl)...)
 		}
@@ -85,10 +103,13 @@ func writeTableReport(w io.Writer, report *Report, failures []string) error {
 			links = append(links, line)
 		}
 		switch cl.Scan.Status {
-		case StatusOK:
+		case StatusOK, StatusEmpty:
 			scanned++
-			if cl.Scan.Partial {
+			if cl.Scan.Partial && cl.Scan.Status == StatusOK {
 				partial++
+			}
+			if cl.Scan.Status == StatusEmpty {
+				empty++
 			}
 		case StatusUnreachable:
 			unreachable++
@@ -118,6 +139,12 @@ func writeTableReport(w io.Writer, report *Report, failures []string) error {
 	}
 	fmt.Fprintf(&b, "\nTotal: %d cluster(s): %d scanned (%d partial), %d scan failed, %d unreachable; %d uploaded, %d upload failed.\n",
 		len(report.Clusters), scanned, partial, scanFailed, unreachable, uploaded, uploadFailed)
+	if hasTotals {
+		fmt.Fprintf(&b, "Posture totals: %d quantum-vulnerable, %d hybrid, %d quantum-safe, %d unknown\n", totals.QuantumVulnerable, totals.Hybrid, totals.QuantumSafe, totals.Unknown)
+	}
+	if empty > 0 {
+		b.WriteString(emptyHint + "\n")
+	}
 	if !report.Complete {
 		b.WriteString("The scan did not finish: the list above may be incomplete.\n")
 	}
@@ -127,9 +154,40 @@ func writeTableReport(w io.Writer, report *Report, failures []string) error {
 		fmt.Fprintf(&b, "Result: FAILED (non-zero exit code): %s\n", text(strings.Join(failures, "; ")))
 	}
 	fmt.Fprintf(&b, "Output directory: %s\n", text(report.OutputDir))
+	b.WriteString("Per-cluster scanner logs (*.log) are in the output directory.\n")
 	b.WriteString("The files in the output directory contain cluster hostnames and addresses; handle them accordingly.\n")
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// emptyHint explains the "empty" scan status; printed once when any cluster has it.
+const emptyHint = `empty: reached but no crypto assets were found; check "Not measured" before reading it as nothing there`
+
+func clusterRow(cl ClusterReport) clusterTableRow {
+	row := clusterTableRow{Cluster: utils.Sanitize(cl.Cluster), Scan: scanCell(cl.Scan), Upload: utils.Sanitize(cl.Upload.Status), Reason: reasonCell(cl),
+		Posture: postureCell(cl.Scan.PostureCounts), Vulnerable: noReason, Hybrid: noReason, Safe: noReason, Unknown: noReason}
+	if pc := cl.Scan.PostureCounts; pc != nil {
+		row.Vulnerable, row.Hybrid, row.Safe, row.Unknown = strconv.Itoa(pc.QuantumVulnerable), strconv.Itoa(pc.Hybrid), strconv.Itoa(pc.QuantumSafe), strconv.Itoa(pc.Unknown)
+	}
+	return row
+}
+
+// postureCell is the worst-case verdict of the counts: quantum-vulnerable if any, else unknown, else hybrid, else
+// quantum-safe; "none" when all are zero and "-" when the scanner gave no counts.
+func postureCell(pc *PostureCounts) string {
+	switch {
+	case pc == nil:
+		return noReason
+	case pc.QuantumVulnerable > 0:
+		return "quantum-vulnerable"
+	case pc.Unknown > 0:
+		return "unknown"
+	case pc.Hybrid > 0:
+		return "hybrid"
+	case pc.QuantumSafe > 0:
+		return "quantum-safe"
+	}
+	return "none"
 }
 
 // printClusterTable renders like coreutils.PrintTable (light style, separated rows) but into w, so one stream carries the whole output.
@@ -148,7 +206,7 @@ func printClusterTable(w io.Writer, rows []clusterTableRow) error {
 // scanCell is the bare scan status; never the reason or the not-measured detail (printed in the REASON column and under the table).
 func scanCell(s ScanReport) string {
 	cell := utils.Sanitize(s.Status)
-	if s.Partial {
+	if s.Partial && s.Status == StatusOK {
 		cell += " (partial)"
 	}
 	return cell
@@ -157,7 +215,7 @@ func scanCell(s ScanReport) string {
 // reasonCell is the single most relevant reason: the scan reason when the scan is not ok, else the upload reason when the upload
 // failed or was skipped for a real reason (not just because the scan was not ok), else "-".
 func reasonCell(cl ClusterReport) string {
-	if cl.Scan.Status != StatusOK && hasReason(cl.Scan.ReasonCode) {
+	if !hasCbom(cl.Scan.Status) && hasReason(cl.Scan.ReasonCode) {
 		return utils.Sanitize(cl.Scan.ReasonCode)
 	}
 	u := cl.Upload

@@ -195,7 +195,7 @@ func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *Summary, out
 		name := ClusterIdentity(cl)
 		entry := ClusterReport{Cluster: name, Context: cl.Context, Scan: scanReport(cl), Upload: UploadInfo{Status: UploadStatusSkipped, ReasonCode: ReasonScanNotOk}}
 		switch {
-		case cl.Status == StatusOK && cl.InvalidOutput == "":
+		case hasCbom(cl.Status) && cl.InvalidOutput == "":
 			log.Info(fmt.Sprintf("Uploading the CBOM of cluster %s...", name))
 			res := c.uploader.Upload(uploadCtx, cl)
 			if res.Uploaded {
@@ -205,7 +205,7 @@ func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *Summary, out
 				entry.Upload = UploadInfo{Status: UploadStatusFailed, ReasonCode: utils.Sanitize(res.ReasonCode)}
 				fail(name, "upload failed ("+utils.Sanitize(res.ReasonCode)+")")
 			}
-		case cl.Status == StatusOK:
+		case hasCbom(cl.Status):
 			log.Warn(fmt.Sprintf("Cluster %s: the CBOM file is invalid and is not uploaded: %s", name, utils.Sanitize(cl.InvalidOutput)))
 			fail(name, "invalid scanner output")
 		case cl.Status == StatusUnreachable:
@@ -222,14 +222,17 @@ func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *Summary, out
 
 func scanReport(cl ClusterResult) ScanReport {
 	r := ScanReport{Status: cl.Status, ReasonCode: cl.ReasonCode, NotMeasured: []NotMeasuredEntry{}}
-	if cl.Status == StatusOK && cl.InvalidOutput != "" {
+	if hasCbom(cl.Status) && cl.InvalidOutput != "" {
 		r.Status, r.ReasonCode = StatusFailed, InvalidOutputReason
 	}
 	if r.ReasonCode == "" {
 		r.ReasonCode = noReason
 	}
-	if cl.Status == StatusOK && cl.InvalidOutput == "" && len(cl.NotMeasured) > 0 {
-		r.Partial, r.NotMeasured = true, cl.NotMeasured
+	if hasCbom(cl.Status) && cl.InvalidOutput == "" {
+		if len(cl.NotMeasured) > 0 {
+			r.Partial, r.NotMeasured = true, cl.NotMeasured
+		}
+		r.PostureCounts = cl.PostureCounts
 	}
 	return r
 }

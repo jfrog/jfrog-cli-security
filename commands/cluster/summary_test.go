@@ -306,3 +306,50 @@ func TestReadRegularFileRejectsSymlink(t *testing.T) {
 	_, err := readRegularFile(link, 1024)
 	assert.Error(t, err)
 }
+
+func TestReadEmptyIsValidatedLikeOk(t *testing.T) {
+	summary := readFixture(t, "empty")
+	require.Len(t, summary.Clusters, 1)
+	c := summary.Clusters[0]
+	assert.Equal(t, StatusEmpty, c.Status)
+	assert.Empty(t, c.InvalidOutput)
+	assert.NotEmpty(t, c.Path)
+	data, err := ReadCbomFile(c)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), "CycloneDX")
+	assert.Equal(t, []NotMeasuredEntry{{Area: "secrets", Reason: "permission-denied"}}, c.NotMeasured)
+	assert.Equal(t, &PostureCounts{}, c.PostureCounts)
+}
+
+func TestReadEmptyWithBadChecksumIsInvalidOutput(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "e-a1b2c3d4.cdx.json"), []byte("{}"), 0o600))
+	raw := `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"e","status":"empty","file":"e-a1b2c3d4.cdx.json","sha256":"` + strings.Repeat("0", 64) + `"}]}`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, SummaryFileName), []byte(raw), 0o600))
+	summary, err := NewSummaryReader().Read(dir)
+	require.NoError(t, err)
+	assert.NotEmpty(t, summary.Clusters[0].InvalidOutput)
+	assert.Empty(t, summary.Clusters[0].Path)
+}
+
+func TestReadPostureCounts(t *testing.T) {
+	summary := readFixture(t, "posture")
+	require.Len(t, summary.Clusters, 8)
+	cl := summary.Clusters
+	assert.Equal(t, &PostureCounts{QuantumSafe: 2, Hybrid: 1, QuantumVulnerable: 13, Unknown: 0}, cl[0].PostureCounts, "unknown extra keys are ignored")
+	assert.Equal(t, &PostureCounts{}, cl[1].PostureCounts, "an empty CBOM has all zeros")
+	for i, why := range map[int]string{2: "wrong-typed value", 3: "missing key", 4: "not an object", 5: "negative or fractional"} {
+		assert.Nil(t, cl[i].PostureCounts, why)
+		assert.Equal(t, StatusOK, cl[i].Status, "%s: the summary and the cluster stay usable", why)
+	}
+	assert.Empty(t, cl[2].InvalidOutput)
+	assert.Nil(t, cl[6].PostureCounts, "counts on an unreachable cluster are dropped")
+	assert.Nil(t, cl[7].PostureCounts, "counts on a failed cluster are dropped")
+}
+
+func TestReadUnknownFutureStatusStillFails(t *testing.T) {
+	dir := writeRawSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"x","status":"emptyish"}]}`)
+	_, err := NewSummaryReader().Read(dir)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown cluster status")
+}

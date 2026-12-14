@@ -83,6 +83,7 @@ type fakeCluster struct {
 	content                       string
 	notMeasured                   []NotMeasuredEntry
 	wrongSum                      bool
+	posture                       *PostureCounts
 }
 
 func okCluster(name string) fakeCluster {
@@ -95,7 +96,10 @@ func writeSummary(t *testing.T, dir string, complete bool, clusters ...fakeClust
 	var entries []map[string]any
 	for i, c := range clusters {
 		e := map[string]any{"context": c.context, "clusterName": c.name, "status": c.status, "reasonCode": c.reason, "notMeasured": c.notMeasured}
-		if c.status == StatusOK {
+		if c.posture != nil {
+			e["postureCounts"] = map[string]int{"quantum-safe": c.posture.QuantumSafe, "hybrid": c.posture.Hybrid, "quantum-vulnerable": c.posture.QuantumVulnerable, "unknown": c.posture.Unknown}
+		}
+		if c.status == StatusOK || c.status == StatusEmpty {
 			file := fmt.Sprintf("cluster-%d.cdx.json", i)
 			require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(c.content), 0o600))
 			sum := sha256.Sum256([]byte(c.content))
@@ -701,4 +705,55 @@ func TestRunHardFailureAfterOutputDirCreatedLogsTheDirectory(t *testing.T) {
 	}
 	require.Error(t, h2.run(context.Background(), &Params{}, &countingUploader{}))
 	assert.Contains(t, h2.stderr.String(), h2.outputDir)
+}
+
+func TestRunEmptyClusterIsUploadedAndSucceeds(t *testing.T) {
+	empty := okCluster("quiet")
+	empty.status = StatusEmpty
+	empty.posture = &PostureCounts{}
+	h := newHarness(t, empty)
+	up := &countingUploader{}
+	require.NoError(t, h.run(context.Background(), &Params{}, up))
+	assert.Equal(t, []string{"quiet"}, up.names)
+	r := h.report(t)
+	require.Len(t, r.Clusters, 1)
+	assert.Equal(t, StatusEmpty, r.Clusters[0].Scan.Status)
+	assert.Equal(t, UploadStatusUploaded, r.Clusters[0].Upload.Status)
+	assert.Equal(t, &PostureCounts{}, r.Clusters[0].Scan.PostureCounts)
+	assert.Contains(t, h.stdout.String(), `"postureCounts": {`)
+	assert.Contains(t, h.stdout.String(), `"quantum-vulnerable": 0`)
+}
+
+func TestRunEmptyClusterWithBadChecksumFailsAndIsNotUploaded(t *testing.T) {
+	empty := okCluster("quiet")
+	empty.status, empty.wrongSum = StatusEmpty, true
+	h := newHarness(t, empty)
+	up := &countingUploader{}
+	require.Error(t, h.run(context.Background(), &Params{}, up))
+	assert.Empty(t, up.names)
+	r := h.report(t)
+	assert.Equal(t, StatusFailed, r.Clusters[0].Scan.Status)
+	assert.Equal(t, InvalidOutputReason, r.Clusters[0].Scan.ReasonCode)
+	assert.Nil(t, r.Clusters[0].Scan.PostureCounts)
+}
+
+func TestRunJsonOmitsPostureCountsWhenAbsent(t *testing.T) {
+	h := newHarness(t, okCluster("prod"))
+	require.NoError(t, h.run(context.Background(), &Params{}, &countingUploader{}))
+	assert.NotContains(t, h.stdout.String(), "postureCounts")
+	assert.Equal(t, 1, h.report(t).SchemaVersion)
+}
+
+func TestRunJsonPostureCountsKeys(t *testing.T) {
+	c := okCluster("prod")
+	c.posture = &PostureCounts{QuantumSafe: 1, Hybrid: 2, QuantumVulnerable: 3, Unknown: 4}
+	h := newHarness(t, c)
+	require.NoError(t, h.run(context.Background(), &Params{}, &countingUploader{}))
+	var doc struct {
+		Clusters []struct {
+			Scan map[string]any `json:"scan"`
+		} `json:"clusters"`
+	}
+	require.NoError(t, json.Unmarshal(h.stdout.Bytes(), &doc))
+	assert.Equal(t, map[string]any{"quantum-safe": 1.0, "hybrid": 2.0, "quantum-vulnerable": 3.0, "unknown": 4.0}, doc.Clusters[0].Scan["postureCounts"])
 }
