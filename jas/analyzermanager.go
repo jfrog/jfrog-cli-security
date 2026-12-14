@@ -34,8 +34,8 @@ const (
 	analyzerManagerDirName                    = "analyzerManager"
 	analyzerManagerExecutableName             = "analyzerManager"
 	analyzerManagerLogDirName                 = "analyzerManagerLogs"
-	jfUserEnvVariable                         = "JF_USER"
-	jfPasswordEnvVariable                     = "JF_PASS"
+	JfUserEnvVariable                         = "JF_USER"
+	JfPasswordEnvVariable                     = "JF_PASS"
 	jfTokenEnvVariable                        = "JF_TOKEN"
 	jfPlatformUrlEnvVariable                  = "JF_PLATFORM_URL"
 	jfPlatformXrayUrlEnvVariable              = "JF_PLATFORM_XRAY_URL"
@@ -45,11 +45,11 @@ const (
 	projectEnvVariable                        = "AM_PROJECT_KEY"
 	gitRepoEnvVariable                        = "AM_GIT_REPO_VIOLATIONS"
 	newFlowEnvVariable                        = "AM_DUMMY_MODE"
-	notEntitledExitCode                       = 31
-	unsupportedCommandExitCode                = 13
-	unsupportedOsExitCode                     = 55
+	NotEntitledExitCode                       = 31
+	UnsupportedCommandExitCode                = 13
+	UnsupportedOsExitCode                     = 55
 	ErrFailedScannerRun                       = "failed to run %s scan. Exit code received: %s"
-	jfrogCliAnalyzerManagerVersionEnvVariable = "JFROG_CLI_ANALYZER_MANAGER_VERSION"
+	JfrogCliAnalyzerManagerVersionEnvVariable = "JFROG_CLI_ANALYZER_MANAGER_VERSION"
 	JfPackageManagerEnvVariable               = "AM_PACKAGE_MANAGER"
 	JfLanguageEnvVariable                     = "AM_LANGUAGE"
 	DiffScanEnvVariable                       = "AM_DIFF_SCAN"
@@ -73,9 +73,9 @@ var scannersRequiredInstalledSoftware = [][]string{
 }
 
 var exitCodeErrorsMap = map[int]string{
-	notEntitledExitCode:        "got not entitled error from analyzer manager",
-	unsupportedCommandExitCode: "got unsupported scan command error from analyzer manager",
-	unsupportedOsExitCode:      "got unsupported operating system error from analyzer manager",
+	NotEntitledExitCode:        "got not entitled error from analyzer manager",
+	UnsupportedCommandExitCode: "got unsupported scan command error from analyzer manager",
+	UnsupportedOsExitCode:      "got unsupported operating system error from analyzer manager",
 }
 
 type AnalyzerManager struct {
@@ -136,13 +136,13 @@ func getAnalyzerManagerDownloadPath(analyzerManagerVersion string) (string, erro
 
 func GetAnalyzerManagerVersion() string {
 	if isAnalyzerManagerVersionPinned() {
-		return os.Getenv(jfrogCliAnalyzerManagerVersionEnvVariable)
+		return os.Getenv(JfrogCliAnalyzerManagerVersionEnvVariable)
 	}
 	return defaultAnalyzerManagerVersion
 }
 
 func isAnalyzerManagerVersionPinned() bool {
-	return os.Getenv(jfrogCliAnalyzerManagerVersionEnvVariable) != ""
+	return os.Getenv(JfrogCliAnalyzerManagerVersionEnvVariable) != ""
 }
 
 func GetAnalyzerManagerDirAbsolutePath() (string, error) {
@@ -179,8 +179,8 @@ func GetAnalyzerManagerExecutableName() string {
 
 func GetAnalyzerManagerEnvVariables(serverDetails *config.ServerDetails) (envVars utils.EnvironmentVariables, err error) {
 	envVars = utils.EnvironmentVariables{
-		jfUserEnvVariable:            serverDetails.User,
-		jfPasswordEnvVariable:        serverDetails.Password,
+		JfUserEnvVariable:            serverDetails.User,
+		JfPasswordEnvVariable:        serverDetails.Password,
 		jfPlatformUrlEnvVariable:     serverDetails.Url,
 		jfPlatformXrayUrlEnvVariable: serverDetails.XrayUrl,
 		jfTokenEnvVariable:           serverDetails.AccessToken,
@@ -229,7 +229,7 @@ func DownloadAnalyzerManagerIfNeeded(remoteRepo string, serverDetails *config.Se
 	analyzerManagerVersion := GetAnalyzerManagerVersion()
 	if !version.NewVersion(analyzerManagerVersion).AtLeast(firstEncryptedAnalyzerManagerVersion) {
 		err = downloadAnalyzerManagerIfNeeded(analyzerManagerVersion, analyzerManagerDir, remoteRepo, serverDetails, threadId)
-	} else if err = downloadEncryptedAnalyzerManagerIfNeeded(analyzerManagerVersion, analyzerManagerDir, remoteRepo, serverDetails, projectKey, threadId); err != nil && !isAnalyzerManagerVersionPinned() {
+	} else if err = DownloadEncryptedAnalyzerManagerIfNeeded(analyzerManagerVersion, analyzerManagerDir, remoteRepo, serverDetails, projectKey, threadId); err != nil && !isAnalyzerManagerVersionPinned() {
 		log.Warn(fmt.Sprintf("Using an older Analyzer Manager (%s) because Analyzer Manager %s couldn't be retrieved: %s. Check the JAS entitlement and the connection to Xray.", lastUnencryptedAnalyzerManagerVersion, analyzerManagerVersion, err.Error()))
 		analyzerManagerVersion = lastUnencryptedAnalyzerManagerVersion
 		err = downloadAnalyzerManagerIfNeeded(analyzerManagerVersion, analyzerManagerDir, remoteRepo, serverDetails, threadId)
@@ -240,7 +240,7 @@ func DownloadAnalyzerManagerIfNeeded(remoteRepo string, serverDetails *config.Se
 	return analyzerManagerVersion, nil
 }
 
-func downloadEncryptedAnalyzerManagerIfNeeded(analyzerManagerVersion, analyzerManagerDir, remoteRepo string, serverDetails *config.ServerDetails, projectKey string, threadId int) error {
+func DownloadEncryptedAnalyzerManagerIfNeeded(analyzerManagerVersion, analyzerManagerDir, remoteRepo string, serverDetails *config.ServerDetails, projectKey string, threadId int) error {
 	downloadPath, err := getAnalyzerManagerDownloadPath(analyzerManagerVersion)
 	if err != nil {
 		return err
@@ -303,7 +303,7 @@ func RunAnalyzerManagerWithPipes(env utils.EnvironmentVariables, cmd string, inp
 	log.Info(fmt.Sprintf("Launching: %s; command %s; arguments %v", amPath, cmd, args))
 	command := exec.Command(amPath, allArgs...)
 	command.Env = env.ToCommandEnvVars()
-	setProcessGroupAttr(command)
+	SetProcessGroupAttr(command)
 
 	stdin, pipeErr := command.StdinPipe()
 	if pipeErr != nil {
@@ -357,7 +357,7 @@ func RunAnalyzerManagerWithPipes(env utils.EnvironmentVariables, cmd string, inp
 		case waitErr = <-waitCh:
 		case <-time.After(time.Duration(timeout) * time.Second):
 			log.Warn("Timeout reached")
-			killProcessTree(command.Process)
+			KillProcessTree(command.Process)
 			return nil
 		}
 	} else {

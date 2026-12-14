@@ -1,0 +1,168 @@
+package cluster
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/jedib0t/go-pretty/v6/table"
+	"github.com/jfrog/jfrog-cli-core/v2/utils/coreutils"
+	"github.com/jfrog/jfrog-cli-security/utils"
+)
+
+// ReportSchemaVersion is the schemaVersion of the JSON summary printed on stdout with --format json.
+const ReportSchemaVersion = 1
+
+// Upload status values of the JSON summary.
+const (
+	UploadStatusUploaded = "uploaded"
+	UploadStatusFailed   = "failed"
+	UploadStatusSkipped  = "skipped"
+	noReason             = "-"
+)
+
+type Report struct {
+	SchemaVersion int             `json:"schemaVersion"`
+	Complete      bool            `json:"complete"`
+	OutputDir     string          `json:"outputDir"`
+	Clusters      []ClusterReport `json:"clusters"`
+}
+
+type ClusterReport struct {
+	Cluster string     `json:"cluster"`
+	Context string     `json:"context"`
+	Scan    ScanReport `json:"scan"`
+	Upload  UploadInfo `json:"upload"`
+}
+
+type ScanReport struct {
+	Status      string   `json:"status"`
+	ReasonCode  string   `json:"reasonCode"`
+	Partial     bool     `json:"partial"`
+	NotMeasured []string `json:"notMeasured"`
+}
+
+type UploadInfo struct {
+	Status     string `json:"status"`
+	ReasonCode string `json:"reasonCode"`
+	Repository string `json:"repository,omitempty"`
+	Path       string `json:"path,omitempty"`
+	Link       string `json:"link,omitempty"`
+}
+
+func writeReport(w io.Writer, report *Report) error {
+	data, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(append(data, '\n'))
+	return err
+}
+
+// clusterTableRow is one row of the default (table) output. Tags follow the repo's coreutils.PrintTable convention.
+type clusterTableRow struct {
+	Cluster string `col-name:"Cluster"`
+	Scan    string `col-name:"Scan"`
+	Upload  string `col-name:"Upload"`
+	Link    string `col-name:"Link"`
+}
+
+// writeTableReport prints the default human readable output: one row per cluster, then a footer with the totals, the overall
+// result, the output directory and the hostnames note. failures are the reasons the exit code is non-zero (empty on success).
+// Every value that came from the scanner is sanitised again here; links and paths are printed in full (only the large text cap applies).
+func writeTableReport(w io.Writer, report *Report, failures []string) error {
+	text := func(s string) string { return utils.SanitizeText(s, utils.MaxPrintedTextRunes) }
+	rows := make([]clusterTableRow, 0, len(report.Clusters))
+	var scanned, partial, scanFailed, unreachable, uploaded, uploadFailed int
+	for _, cl := range report.Clusters {
+		rows = append(rows, clusterTableRow{Cluster: utils.Sanitize(cl.Cluster), Scan: scanCell(cl.Scan), Upload: uploadCell(cl.Upload), Link: linkCell(cl.Upload, text)})
+		switch cl.Scan.Status {
+		case StatusOK:
+			scanned++
+			if cl.Scan.Partial {
+				partial++
+			}
+		case StatusUnreachable:
+			unreachable++
+		default:
+			scanFailed++
+		}
+		switch cl.Upload.Status {
+		case UploadStatusUploaded:
+			uploaded++
+		case UploadStatusFailed:
+			uploadFailed++
+		}
+	}
+	if len(rows) == 0 {
+		if _, err := fmt.Fprintln(w, "No cluster was scanned."); err != nil {
+			return err
+		}
+	} else if err := printClusterTable(w, rows); err != nil {
+		return err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "\nTotal: %d cluster(s): %d scanned (%d partial), %d scan failed, %d unreachable; %d uploaded, %d upload failed.\n",
+		len(report.Clusters), scanned, partial, scanFailed, unreachable, uploaded, uploadFailed)
+	if !report.Complete {
+		b.WriteString("The scan did not finish: the list above may be incomplete.\n")
+	}
+	if len(failures) == 0 {
+		b.WriteString("Result: success\n")
+	} else {
+		fmt.Fprintf(&b, "Result: FAILED (non-zero exit code): %s\n", text(strings.Join(failures, "; ")))
+	}
+	fmt.Fprintf(&b, "Output directory: %s\n", text(report.OutputDir))
+	b.WriteString("The files in the output directory contain cluster hostnames and addresses; handle them accordingly.\n")
+	_, err := io.WriteString(w, b.String())
+	return err
+}
+
+func printClusterTable(w io.Writer, rows []clusterTableRow) error {
+	tableWriter, err := coreutils.PrepareTable(rows, "", false)
+	if err != nil {
+		return err
+	}
+	// PrepareTable wraps cells at a maximal column width, which would break links across lines: lift the limit.
+	tableWriter.SetColumnConfigs([]table.ColumnConfig{{Name: "Cluster"}, {Name: "Scan"}, {Name: "Upload"}, {Name: "Link"}})
+	tableWriter.SetStyle(table.StyleLight)
+	tableWriter.Style().Options.SeparateRows = true
+	tableWriter.SetOutputMirror(w)
+	tableWriter.Render()
+	return nil
+}
+
+func scanCell(s ScanReport) string {
+	cell := utils.Sanitize(s.Status)
+	if s.ReasonCode != "" && s.ReasonCode != noReason {
+		cell += " (" + utils.Sanitize(s.ReasonCode) + ")"
+	}
+	if s.Partial {
+		items := make([]string, 0, len(s.NotMeasured))
+		for _, item := range s.NotMeasured {
+			items = append(items, utils.Sanitize(item))
+		}
+		cell += ", partial: not measured " + strings.Join(items, ", ")
+	}
+	return cell
+}
+
+func uploadCell(u UploadInfo) string {
+	cell := utils.Sanitize(u.Status)
+	if u.ReasonCode != "" && u.ReasonCode != noReason {
+		cell += " (" + utils.Sanitize(u.ReasonCode) + ")"
+	}
+	return cell
+}
+
+// linkCell is the Platform link, or repository/path when no link could be built, or "-".
+func linkCell(u UploadInfo, text func(string) string) string {
+	switch {
+	case u.Link != "":
+		return text(u.Link)
+	case u.Path != "":
+		return text(strings.TrimSuffix(u.Repository, "/") + "/" + strings.TrimPrefix(u.Path, "/"))
+	}
+	return "-"
+}

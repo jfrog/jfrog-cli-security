@@ -4,10 +4,11 @@ import (
 	"context"
 
 	"github.com/jfrog/jfrog-cli-core/v2/plugins/components"
+	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
+	"github.com/jfrog/jfrog-cli-security/cbom"
 	flags "github.com/jfrog/jfrog-cli-security/cli/docs"
 	clusterScanDocs "github.com/jfrog/jfrog-cli-security/cli/docs/cluster/scan"
 	"github.com/jfrog/jfrog-cli-security/commands/cluster"
-	"github.com/jfrog/jfrog-client-go/utils/log"
 )
 
 func getClusterNameSpaceCommands() []components.Command {
@@ -39,6 +40,7 @@ func getClusterScanParams(c *components.Context) *cluster.Params {
 		ProbeTimeout:      c.GetStringFlagValue(flags.ClusterProbeTimeout),
 		APIServer:         c.GetStringFlagValue(flags.ClusterAPIServer),
 		OutputDir:         c.GetStringFlagValue(flags.OutputDir),
+		Format:            c.GetStringFlagValue(flags.OutputFormat),
 		ServerId:          c.GetStringFlagValue(flags.ServerId),
 		IgnoreUnreachable: c.GetBoolFlagValue(flags.ClusterIgnoreUnreachable),
 		Args:              c.Arguments,
@@ -47,13 +49,25 @@ func getClusterScanParams(c *components.Context) *cluster.Params {
 
 func ClusterScanCmd(c *components.Context) error {
 	params := getClusterScanParams(c)
-	// Validate first: a bad command line must fail before any network call, with the problem and the help.
+	// Validate first: a bad command line must fail before any network call, with the help printed; the returned error is the problem (printed once by the caller).
 	if err := params.Validate(); err != nil {
-		log.Error(err.Error())
 		if c.PrintCommandHelp != nil {
 			_ = c.PrintCommandHelp(c.CommandName)
 		}
 		return err
 	}
-	return cluster.NewScanCommand(params).Run(context.Background())
+	serverDetails, err := CreateServerDetailsFromFlags(c)
+	if err != nil {
+		return err
+	}
+	return newClusterScanCommand(params, serverDetails).Run(context.Background())
+}
+
+// newClusterScanCommand wires the production implementations: the Analyzer Manager runner, the summary reader and the Xray uploader.
+func newClusterScanCommand(params *cluster.Params, serverDetails *config.ServerDetails) *cluster.ScanCommand {
+	return cluster.NewScanCommand(params).
+		SetServerDetails(serverDetails).
+		SetRunner(cbom.NewRunner()).
+		SetSummaryReader(cluster.NewSummaryReader()).
+		SetUploader(cluster.NewXrayUploader(serverDetails))
 }

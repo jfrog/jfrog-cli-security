@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -172,27 +173,6 @@ func TestReadCbomFileDetectsTampering(t *testing.T) {
 	assert.Error(t, err)
 }
 
-func TestSanitize(t *testing.T) {
-	tests := map[string]struct{ in, want string }{
-		"plain":       {"prod-eu_1.example.com:6443", "prod-eu_1.example.com:6443"},
-		"unicode":     {"クラスタ-ü", "クラスタ-ü"},
-		"newline/tab": {"a\nb\tc\r", "abc"},
-		"csi":         {"a\x1b[31;1mred\x1b[0mb", "aredb"},
-		"osc bel":     {"a\x1b]0;title\x07b", "ab"},
-		"osc st":      {"a\x1b]8;;http://x\x1b\\b", "ab"},
-		"bare esc":    {"a\x1bb", "ab"},
-		"bidi":        {"a‮b⁦c‏d", "abcd"},
-		"format":      {"a\u200bb\ufeffc", "abc"},
-		"c1":          {"a\u009bb", "ab"},
-		"line sep":    {"a b", "ab"},
-		"invalid utf": {"a\xffb", "ab"},
-		"empty":       {"", ""},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) { assert.Equal(t, tc.want, Sanitize(tc.in)) })
-	}
-}
-
 func TestSafePathSegment(t *testing.T) {
 	tests := map[string]string{
 		"prod":              "prod",
@@ -213,7 +193,7 @@ func TestSafePathSegment(t *testing.T) {
 	assert.LessOrEqual(t, len(long), 100)
 }
 
-func writeSummary(t *testing.T, body string) string {
+func writeRawSummary(t *testing.T, body string) string {
 	t.Helper()
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, SummaryFileName), []byte(body), 0o600))
@@ -236,7 +216,7 @@ func TestReadNotMeasuredTolerant(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			dir := writeSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"n","status":"unreachable","notMeasured":`+tc.field+`}]}`)
+			dir := writeRawSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"n","status":"unreachable","notMeasured":`+tc.field+`}]}`)
 			summary, err := NewSummaryReader().Read(dir)
 			require.NoError(t, err)
 			require.Len(t, summary.Clusters, 1)
@@ -246,7 +226,7 @@ func TestReadNotMeasuredTolerant(t *testing.T) {
 }
 
 func TestReadWrongTypedNonEssentialFields(t *testing.T) {
-	dir := writeSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"context":5,"clusterName":{"a":1},"status":"failed","reasonCode":["x"]}]}`)
+	dir := writeRawSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"context":5,"clusterName":{"a":1},"status":"failed","reasonCode":["x"]}]}`)
 	summary, err := NewSummaryReader().Read(dir)
 	require.NoError(t, err)
 	c := summary.Clusters[0]
@@ -258,23 +238,32 @@ func TestReadWrongTypedNonEssentialFields(t *testing.T) {
 
 func TestReadWrongTypedEssentialFields(t *testing.T) {
 	// status of the wrong type is an unknown status: the summary is refused.
-	dir := writeSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"status":3}]}`)
+	dir := writeRawSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"status":3}]}`)
 	_, err := NewSummaryReader().Read(dir)
 	assert.Error(t, err)
 	// file / sha256 of the wrong type on an ok cluster makes only that cluster invalid.
-	dir = writeSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"status":"ok","file":7,"sha256":[]}]}`)
+	dir = writeRawSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"status":"ok","file":7,"sha256":[]}]}`)
 	summary, err := NewSummaryReader().Read(dir)
 	require.NoError(t, err)
 	assert.Empty(t, summary.Clusters[0].Path)
 	assert.NotEmpty(t, summary.Clusters[0].InvalidOutput)
 }
 
+// makeFifo creates a named pipe with mkfifo; the test is skipped where that is not available (Windows).
+func makeFifo(t *testing.T, path string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fifo not supported on windows")
+	}
+	if out, err := exec.Command("mkfifo", path).CombinedOutput(); err != nil {
+		t.Skipf("mkfifo not available: %v %s", err, out)
+	}
+}
+
 func TestReadRegularFileRejectsFifo(t *testing.T) {
 	dir := t.TempDir()
 	fifo := filepath.Join(dir, "f.cdx.json")
-	if err := makeFifo(fifo); err != nil {
-		t.Skipf("fifo not supported: %v", err)
-	}
+	makeFifo(t, fifo)
 	done := make(chan error, 1)
 	go func() { _, err := readRegularFile(fifo, 1024); done <- err }()
 	select {
@@ -285,7 +274,9 @@ func TestReadRegularFileRejectsFifo(t *testing.T) {
 	}
 }
 
-func TestOpenRegularNoFollowRejectsSymlink(t *testing.T) {
+// A symlink at the path (for example swapped in by the scanner output dir owner) is never read: Lstat rejects it, and
+// the post-open SameFile check covers a swap between the Lstat and the open.
+func TestReadRegularFileRejectsSymlink(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "real")
 	require.NoError(t, os.WriteFile(target, []byte("x"), 0o600))
@@ -293,22 +284,6 @@ func TestOpenRegularNoFollowRejectsSymlink(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("symlinks not supported: %v", err)
 	}
-	if runtime.GOOS == "windows" {
-		t.Skip("no O_NOFOLLOW on windows")
-	}
-	// Simulates a swap after the Lstat: opening the symlink itself must fail.
-	f, err := openNoFollow(link)
-	if f != nil {
-		_ = f.Close()
-	}
+	_, err := readRegularFile(link, 1024)
 	assert.Error(t, err)
-}
-
-func TestSanitizeTruncatesLongNames(t *testing.T) {
-	long := strings.Repeat("あ", 300)
-	got := Sanitize(long)
-	assert.Equal(t, maxPrintedNameRunes+1, len([]rune(got)))
-	assert.True(t, strings.HasSuffix(got, "…"))
-	exact := strings.Repeat("a", maxPrintedNameRunes)
-	assert.Equal(t, exact, Sanitize(exact))
 }

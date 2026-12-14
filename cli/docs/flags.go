@@ -92,6 +92,7 @@ const (
 	ClusterAPIServer         = "api-server"
 	ClusterIgnoreUnreachable = "ignore-unreachable"
 	ClusterOutputDir         = "cluster-output-dir"
+	ClusterFormat            = "cluster-format"
 )
 
 const (
@@ -263,7 +264,7 @@ var commandFlags = map[string][]string{
 	},
 	ClusterScan: {
 		ClusterCbom, ClusterContext, ClusterAllContexts, ClusterInclude, ClusterExclude, ClusterJobs, ClusterTimeout, ClusterNoProbe,
-		ClusterProbeTimeout, ClusterAPIServer, ClusterOutputDir, ServerId, ClusterIgnoreUnreachable,
+		ClusterProbeTimeout, ClusterAPIServer, ClusterOutputDir, ClusterFormat, ServerId, ClusterIgnoreUnreachable,
 	},
 	Status: {
 		Url, XrayUrl, user, password, accessToken, ServerId, scanProjectKey, StatusOutput, InsecureTls,
@@ -431,6 +432,7 @@ var flagsMap = map[string]components.Flag{
 	ClusterProbeTimeout:      components.NewStringFlag(ClusterProbeTimeout, "Timeout of the reachability check, for example 10s."),
 	ClusterAPIServer:         components.NewStringFlag(ClusterAPIServer, "Override the cluster API server address."),
 	ClusterIgnoreUnreachable: components.NewBoolFlag(ClusterIgnoreUnreachable, "Do not fail the command when a cluster is unreachable."),
+	ClusterFormat:            components.NewStringFlag(OutputFormat, "Defines the output format of the command. Acceptable values are: table, json. With json, stdout holds exactly one JSON document.", components.WithStrDefaultValue("table")),
 	ClusterOutputDir:         components.NewStringFlag(OutputDir, "Directory for the CBOM files and summary.json. Default: a new temporary directory. The directory is kept and holds cluster host names."),
 	GitThreads:               components.NewStringFlag(Threads, "Number of parallel threads for scanning repositories.", components.WithIntDefaultValue(contributors.DefaultThreads)),
 }

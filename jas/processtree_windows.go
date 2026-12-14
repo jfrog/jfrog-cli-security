@@ -10,11 +10,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// setProcessGroupAttr is a no-op on Windows; process tree termination is handled by enumerating child processes.
-func setProcessGroupAttr(_ *exec.Cmd) {}
+// SetProcessGroupAttr is a no-op on Windows; process tree termination is handled by enumerating child processes.
+func SetProcessGroupAttr(_ *exec.Cmd) {}
 
-// killProcessTree terminates the process and all its descendants by walking the system process snapshot.
-func killProcessTree(p *os.Process) {
+// KillProcessTree terminates the process and all its descendants by walking the system process snapshot.
+func KillProcessTree(p *os.Process) {
 	if p == nil {
 		return
 	}

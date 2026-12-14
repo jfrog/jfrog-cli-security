@@ -1,0 +1,21 @@
+package cluster
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestCheckClusterScanPrerequisites(t *testing.T) {
+	yes := func() (bool, error) { return true, nil }
+	no := func() (bool, error) { return false, nil }
+	assert.NoError(t, checkClusterScanPrerequisites("3.155.0", yes))
+	assert.NoError(t, checkClusterScanPrerequisites("3.200.1", yes))
+	err := checkClusterScanPrerequisites("3.154.9", yes)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "3.155.0")
+	err = checkClusterScanPrerequisites("3.155.0", no)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not entitled")
+}

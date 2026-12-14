@@ -1,0 +1,140 @@
+package cluster_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
+	"github.com/jfrog/jfrog-cli-security/cbom"
+	"github.com/jfrog/jfrog-cli-security/commands/cluster"
+	"github.com/jfrog/jfrog-client-go/xsc/services"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const stubFixturePrefix = "--stub-fixture="
+
+// TestMain turns the test binary into an Analyzer Manager stub when started with the cluster command: it prints progress,
+// copies the fixture directory into --output-dir and exits 110. Go instead of a shell script, so it runs on Windows too.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == cluster.AnalyzerManagerCommand {
+		os.Exit(runStub(os.Args[2:]))
+	}
+	os.Exit(m.Run())
+}
+
+func runStub(args []string) int {
+	var fixture, out string
+	for _, a := range args {
+		switch {
+		case strings.HasPrefix(a, stubFixturePrefix):
+			fixture = strings.TrimPrefix(a, stubFixturePrefix)
+		case strings.HasPrefix(a, "--"+cluster.OutputDirFlag+"="):
+			out = strings.TrimPrefix(a, "--"+cluster.OutputDirFlag+"=")
+		}
+	}
+	_, _ = os.Stdout.WriteString("stub-progress-stdout\n")
+	_, _ = os.Stderr.WriteString("stub-progress-stderr\n")
+	entries, err := os.ReadDir(fixture)
+	if err != nil {
+		return 98
+	}
+	for _, e := range entries {
+		data, err := os.ReadFile(filepath.Join(fixture, e.Name()))
+		if err != nil || os.WriteFile(filepath.Join(out, e.Name()), data, 0o600) != nil {
+			return 97
+		}
+	}
+	return 110
+}
+
+// stubRunner runs the real cbom.AnalyzerManagerRunner against the test binary acting as the Analyzer Manager.
+type stubRunner struct {
+	runner  *cbom.AnalyzerManagerRunner
+	fixture string
+}
+
+func (s stubRunner) Run(ctx context.Context, req cbom.RunRequest) (int, error) {
+	req.Args = append(append([]string{}, req.Args...), stubFixturePrefix+s.fixture)
+	return s.runner.Run(ctx, req)
+}
+
+func TestEndToEndWithAnalyzerManagerStub(t *testing.T) {
+	t.Setenv("JFROG_CLI_HOME_DIR", t.TempDir())
+	var posts atomic.Int32
+	var got services.UploadScanCdxParams
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		require.NoError(t, json.Unmarshal(body, &got))
+		posts.Add(1)
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"repository":"` + got.RepoName + `","path":"` + got.RepoPath + "/" + got.FileName + `"}`))
+	}))
+	defer srv.Close()
+
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	var progress bytes.Buffer
+	var stdout bytes.Buffer
+	outDir := t.TempDir()
+	uploader := cluster.NewXrayUploader(&config.ServerDetails{Url: "https://platform.example.com/", XrayUrl: srv.URL + "/"})
+	cmd := cluster.NewScanCommand(&cluster.Params{Cbom: true, Format: cluster.FormatJSON, OutputDir: outDir}).
+		SetRunner(stubRunner{runner: &cbom.AnalyzerManagerRunner{AnalyzerManagerPath: exe, Output: &progress, InterruptGracePeriod: 5 * time.Second}, fixture: filepath.Join("testdata", "ok")}).
+		SetUploader(uploader).
+		SetPrepare(func(context.Context) error { return nil }).
+		SetStdout(&stdout)
+	require.NoError(t, cmd.Run(context.Background()))
+
+	assert.Equal(t, int32(1), posts.Load())
+	want, err := os.ReadFile(filepath.Join("testdata", "ok", "prod-a1b2c3d4.cdx.json"))
+	require.NoError(t, err)
+	assert.Equal(t, string(want), got.Bom, "the uploaded bytes are the scanner's file")
+	assert.Contains(t, progress.String(), "stub-progress-stdout", "scanner stdout is streamed to the progress writer, not to stdout")
+	assert.Contains(t, progress.String(), "stub-progress-stderr")
+	assert.NotContains(t, stdout.String(), "stub-progress")
+	dec := json.NewDecoder(&stdout)
+	var report cluster.Report
+	require.NoError(t, dec.Decode(&report))
+	assert.False(t, dec.More())
+	assert.True(t, report.Complete)
+	assert.Equal(t, cluster.UploadStatusUploaded, report.Clusters[0].Upload.Status)
+	_, err = os.Stat(filepath.Join(outDir, cluster.SummaryFileName))
+	assert.NoError(t, err, "the output dir is kept")
+}
+
+func TestEndToEndAnalyzerManagerNotEntitledIsHardError(t *testing.T) {
+	var stdout bytes.Buffer
+	cmd := cluster.NewScanCommand(&cluster.Params{Cbom: true, OutputDir: t.TempDir()}).
+		SetRunner(exitRunner{}).
+		SetUploader(failingUploader{t}).
+		SetPrepare(func(context.Context) error { return nil }).
+		SetStdout(&stdout)
+	err := cmd.Run(context.Background())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not entitled")
+	assert.Empty(t, stdout.String())
+}
+
+// exitRunner reports Analyzer Manager exit code 31 (not entitled), which must never be success.
+type exitRunner struct{}
+
+func (exitRunner) Run(context.Context, cbom.RunRequest) (int, error) {
+	return 31, nil
+}
+
+type failingUploader struct{ t *testing.T }
+
+func (f failingUploader) Upload(context.Context, cluster.ClusterResult) cluster.UploadResult {
+	f.t.Fatal("nothing may be uploaded")
+	return cluster.UploadResult{}
+}
