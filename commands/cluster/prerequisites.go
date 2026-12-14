@@ -54,7 +54,7 @@ func checkClusterScanPrerequisites(xrayVersion string, isEntitled func() (bool, 
 		return err
 	}
 	if !entitled {
-		return errorutils.CheckErrorf("the JFrog Platform is not entitled to scan clusters (feature %s)", EntitlementFeatureId)
+		return errorutils.CheckErrorf("the JFrog Platform is not entitled to scan clusters")
 	}
 	return nil
 }
