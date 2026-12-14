@@ -21,7 +21,7 @@ const (
 	// SupportedSchemaMajor is the only summary.json schema major version this reader understands.
 	SupportedSchemaMajor = 1
 	cbomFileSuffix       = ".cdx.json"
-	// InvalidOutputReason is the reason code T4 reports for an ok cluster whose file failed validation.
+	// InvalidOutputReason is the reason code T4 reports for an ok or empty cluster whose file failed validation.
 	InvalidOutputReason = "invalid-output"
 )
 
@@ -46,6 +46,25 @@ type rawCluster struct {
 	File        json.RawMessage `json:"file"`
 	SHA256      json.RawMessage `json:"sha256"`
 	NotMeasured json.RawMessage `json:"notMeasured"`
+	// PostureCounts is decoded by postureCounts: any wrong shape means absent.
+	PostureCounts json.RawMessage `json:"postureCounts"`
+}
+
+// postureCounts decodes a postureCounts value: an object whose four keys are all present non-negative integers.
+// Unknown extra keys are ignored; anything else (wrong type, missing key, negative or fractional number) yields nil.
+func postureCounts(raw json.RawMessage) *PostureCounts {
+	var fields map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &fields) != nil {
+		return nil
+	}
+	var values [4]int
+	for i, key := range []string{"quantum-safe", "hybrid", "quantum-vulnerable", "unknown"} {
+		field, ok := fields[key]
+		if !ok || json.Unmarshal(field, &values[i]) != nil || values[i] < 0 {
+			return nil
+		}
+	}
+	return &PostureCounts{QuantumSafe: values[0], Hybrid: values[1], QuantumVulnerable: values[2], Unknown: values[3]}
 }
 
 // rawString returns the JSON string value, or "" when the value is absent or not a string.
@@ -137,7 +156,7 @@ func readSummary(outputDir string, allowIncomplete bool) (*Summary, error) {
 	for _, rc := range raw.Clusters {
 		status, file, sha := rawString(rc.Status), rawString(rc.File), rawString(rc.SHA256)
 		switch status {
-		case StatusOK, StatusUnreachable, StatusFailed:
+		case StatusOK, StatusEmpty, StatusUnreachable, StatusFailed:
 		default:
 			return nil, fmt.Errorf("unknown cluster status %q in the scanner summary", utils.Sanitize(status))
 		}
@@ -150,7 +169,8 @@ func readSummary(outputDir string, allowIncomplete bool) (*Summary, error) {
 			SHA256:      sha,
 			NotMeasured: notMeasuredEntries(rc.NotMeasured),
 		}
-		if status == StatusOK {
+		if hasCbom(status) {
+			result.PostureCounts = postureCounts(rc.PostureCounts)
 			if path, reason := validateCbomFile(absDir, file, sha); reason != "" {
 				result.InvalidOutput = reason
 			} else {
@@ -220,7 +240,7 @@ func readVerified(path, want string) ([]byte, error) {
 
 // ReadCbomFile returns the bytes of a validated CBOM file for upload. It re-checks the SHA-256 on the bytes it
 // returns, so the uploaded bytes are exactly the bytes the scanner reported. Only ClusterResults with Path set
-// (status ok and validated) can be read.
+// (status ok or empty and validated) can be read.
 func ReadCbomFile(c ClusterResult) ([]byte, error) {
 	if c.Path == "" || c.InvalidOutput != "" {
 		return nil, fmt.Errorf("the cluster has no validated CBOM file")

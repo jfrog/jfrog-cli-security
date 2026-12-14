@@ -3,6 +3,7 @@ package cbom
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -65,6 +66,9 @@ func runAnalyzerManagerStub(args []string) int {
 		hostile := "\x1b[31mred\x1b]52;c;QUJD\x07 \u202eevil\r\x1b[2J"
 		_, _ = os.Stderr.WriteString("err:" + hostile + "\nerr-tail:partial")
 		_, _ = os.Stdout.WriteString("out:" + hostile + "\nout-tail:partial")
+		return 0
+	case "blank":
+		_, _ = os.Stdout.WriteString("scanner-line-1\n\n   \nscanner-line-2\n\n")
 		return 0
 	case "longline":
 		_, _ = os.Stdout.WriteString(strings.Repeat("a", 20000) + "\nnext\n")
@@ -380,4 +384,72 @@ func TestRunnerTruncatesLongOutputLine(t *testing.T) {
 	assert.LessOrEqual(t, len(lines[0]), maxOutputLineLength+len("..."))
 	assert.True(t, strings.HasSuffix(lines[0], "..."))
 	assert.Equal(t, "next", lines[1])
+}
+
+// captureLogger replaces the CLI logger with one that writes to a buffer, at the given level.
+func captureLogger(t *testing.T, level log.LevelType) *syncWriter {
+	out := &syncWriter{w: &bytes.Buffer{}}
+	prev := log.GetLogger()
+	log.SetLogger(log.NewLogger(level, out))
+	t.Cleanup(func() { log.SetLogger(prev) })
+	return out
+}
+
+func TestRunnerWithoutOutputLogsSanitisedLinesThroughTheLogger(t *testing.T) {
+	logs := captureLogger(t, log.INFO)
+	runner, _ := newStubRunner(t)
+	runner.Output = nil
+	code, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "hostile"}})
+	require.NoError(t, err)
+	assert.Equal(t, 0, code)
+	got := logs.String()
+	for _, bad := range []string{"\x1b", "\x07", "\r", "‮"} {
+		assert.NotContains(t, got, bad)
+	}
+	var scannerLines []string
+	for _, l := range strings.Split(strings.TrimRight(got, "\n"), "\n") {
+		if strings.Contains(l, "red") || strings.Contains(l, "tail:partial") {
+			scannerLines = append(scannerLines, l)
+		}
+	}
+	require.Len(t, scannerLines, 4, "two streams, each a hostile line and a partial tail: %q", got)
+	for _, l := range scannerLines {
+		assert.Contains(t, l, "[Info]", "lines carry the CLI logger prefix")
+	}
+	assert.Contains(t, got, "err-tail:partial")
+	assert.Contains(t, got, "out-tail:partial")
+}
+
+func TestRunnerLoggerDropsEmptyLinesAndRespectsLogLevel(t *testing.T) {
+	logs := captureLogger(t, log.ERROR)
+	runner, _ := newStubRunner(t)
+	runner.Output = nil
+	_, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "blank"}})
+	require.NoError(t, err)
+	assert.NotContains(t, logs.String(), "scanner-line", "Info lines are hidden at the ERROR level")
+
+	logs = captureLogger(t, log.INFO)
+	_, err = runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "blank"}})
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimRight(logs.String(), "\n"), "\n")
+	require.Len(t, lines, 2, "the blank lines are dropped: %q", logs.String())
+	assert.Contains(t, lines[0], "scanner-line-1")
+	assert.Contains(t, lines[1], "scanner-line-2")
+}
+
+func TestRunnerDefaultOutputDoesNotWriteToStdout(t *testing.T) {
+	captureLogger(t, log.INFO)
+	origStdout := os.Stdout
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	os.Stdout = w
+	runner, _ := newStubRunner(t)
+	runner.Output = nil
+	_, runErr := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "hostile"}})
+	os.Stdout = origStdout
+	require.NoError(t, w.Close())
+	data, readErr := io.ReadAll(r)
+	require.NoError(t, readErr)
+	require.NoError(t, runErr)
+	assert.Empty(t, string(data))
 }

@@ -1,0 +1,9 @@
+{"schemaVersion":1,"complete":true,"clusters":[
+{"context":"ctx-a","clusterName":"a","status":"ok","file":"a-a1b2c3d4.cdx.json","sha256":"d90a543771a2fae65331ef69e5712dd10a7484444ebf61748776e11a280e4ae7","postureCounts":{"quantum-safe":2,"hybrid":1,"quantum-vulnerable":13,"unknown":0,"future-key":7}},
+{"context":"ctx-b","clusterName":"b","status":"empty","file":"b-a1b2c3d4.cdx.json","sha256":"d90a543771a2fae65331ef69e5712dd10a7484444ebf61748776e11a280e4ae7","postureCounts":{"quantum-safe":0,"hybrid":0,"quantum-vulnerable":0,"unknown":0}},
+{"context":"ctx-c","clusterName":"c","status":"ok","file":"c-a1b2c3d4.cdx.json","sha256":"d90a543771a2fae65331ef69e5712dd10a7484444ebf61748776e11a280e4ae7","postureCounts":{"quantum-safe":"3","hybrid":1,"quantum-vulnerable":0,"unknown":0}},
+{"context":"ctx-d","clusterName":"d","status":"ok","file":"d-a1b2c3d4.cdx.json","sha256":"d90a543771a2fae65331ef69e5712dd10a7484444ebf61748776e11a280e4ae7","postureCounts":{"quantum-safe":3,"hybrid":1,"quantum-vulnerable":0}},
+{"context":"ctx-e","clusterName":"e","status":"ok","file":"e-a1b2c3d4.cdx.json","sha256":"d90a543771a2fae65331ef69e5712dd10a7484444ebf61748776e11a280e4ae7","postureCounts":[1,2,3,4]},
+{"context":"ctx-f","clusterName":"f","status":"ok","file":"e-a1b2c3d4.cdx.json","sha256":"d90a543771a2fae65331ef69e5712dd10a7484444ebf61748776e11a280e4ae7","postureCounts":{"quantum-safe":-1,"hybrid":1.5,"quantum-vulnerable":0,"unknown":0}},
+{"context":"ctx-dr","clusterName":"dr","status":"unreachable","reasonCode":"dial-timeout","postureCounts":{"quantum-safe":1,"hybrid":1,"quantum-vulnerable":1,"unknown":1}},
+{"context":"ctx-dev","clusterName":"dev","status":"failed","reasonCode":"scan-error","postureCounts":{"quantum-safe":1,"hybrid":1,"quantum-vulnerable":1,"unknown":1}}]}

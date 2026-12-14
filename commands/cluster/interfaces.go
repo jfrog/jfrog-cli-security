@@ -10,30 +10,46 @@ import "context"
 
 // Status values of a cluster in the scanner summary. Unknown values must be treated as an error by the reader.
 const (
-	StatusOK          = "ok"
+	StatusOK = "ok"
+	// StatusEmpty: the cluster was reached and scanned and a valid CBOM was written, but it holds no crypto asset.
+	// It rolls up like StatusOK (file validated, uploaded, not a failure).
+	StatusEmpty       = "empty"
 	StatusUnreachable = "unreachable"
 	StatusFailed      = "failed"
 )
+
+// hasCbom reports whether a cluster with this status wrote a CBOM file (ok or empty).
+func hasCbom(status string) bool { return status == StatusOK || status == StatusEmpty }
+
+// PostureCounts is the number of CBOM components per quantum posture, as in the scanner's clusters[].postureCounts.
+type PostureCounts struct {
+	QuantumSafe       int `json:"quantum-safe"`
+	Hybrid            int `json:"hybrid"`
+	QuantumVulnerable int `json:"quantum-vulnerable"`
+	Unknown           int `json:"unknown"`
+}
 
 // ClusterResult is one entry of the scanner summary.json. Every string is already sanitised for printing,
 // except File and SHA256 which are only meaningful through Path.
 type ClusterResult struct {
 	Context     string
 	ClusterName string
-	// Status is one of StatusOK, StatusUnreachable, StatusFailed.
+	// Status is one of StatusOK, StatusEmpty, StatusUnreachable, StatusFailed.
 	Status string
 	// ReasonCode is the scanner reason code; unknown codes are kept as is.
 	ReasonCode string
 	// File is the CBOM file name as reported by the scanner (bare *.cdx.json).
 	File   string
 	SHA256 string
-	// Path is the validated absolute path of the CBOM file. Set only for StatusOK entries whose file passed validation
+	// Path is the validated absolute path of the CBOM file. Set only for StatusOK and StatusEmpty entries whose file passed validation
 	// (bare *.cdx.json, regular file, not a symlink, under the output dir, size cap, SHA-256 match). Empty otherwise.
 	Path string
 	// InvalidOutput is non-empty when an ok entry failed file validation; the cluster must be reported as failed
 	// with reason "invalid-output" and never uploaded.
 	InvalidOutput string
 	NotMeasured   []NotMeasuredEntry
+	// PostureCounts is nil when the scanner gave none, or gave a malformed value, or the status is not ok/empty.
+	PostureCounts *PostureCounts
 }
 
 // NotMeasuredEntry is one area the scanner could not measure and why. Both strings are already sanitised.

@@ -45,7 +45,7 @@ type RunRequest struct {
 
 // Runner runs an Analyzer Manager CBOM command and returns its raw exit code.
 // The error is non-nil only when the process could not be started or waited for; a non-zero exit code is not an error.
-// Stdout and stderr of the scanner must go to the CLI stderr, stdin must be closed.
+// Stdout and stderr of the scanner must go to the CLI logger (stderr), stdin must be closed.
 // On ctx cancellation the runner waits (bounded) for the process, then returns its exit code.
 type Runner interface {
 	Run(ctx context.Context, req RunRequest) (exitCode int, err error)
@@ -56,7 +56,8 @@ type Runner interface {
 type AnalyzerManagerRunner struct {
 	// AnalyzerManagerPath overrides the located Analyzer Manager executable (tests).
 	AnalyzerManagerPath string
-	// Output receives the scanner stdout and stderr. Defaults to os.Stderr: stdout is reserved for the JSON summary.
+	// Output receives the sanitised scanner stdout and stderr lines. When nil, each line goes through the CLI logger
+	// (Info level, stderr): stdout is reserved for the summary.
 	Output io.Writer
 	// InterruptGracePeriod is how long the scanner may take to stop after an interrupt before it is killed.
 	InterruptGracePeriod time.Duration
@@ -81,10 +82,6 @@ func (r *AnalyzerManagerRunner) Run(ctx context.Context, req RunRequest) (exitCo
 	if err != nil {
 		return -1, err
 	}
-	output := r.Output
-	if output == nil {
-		output = os.Stderr
-	}
 	grace := r.InterruptGracePeriod
 	if grace <= 0 {
 		grace = defaultInterruptGracePeriod
@@ -96,7 +93,7 @@ func (r *AnalyzerManagerRunner) Run(ctx context.Context, req RunRequest) (exitCo
 	// A nil Stdin connects the child to the null device: it reads EOF at once.
 	cmd.Stdin = nil
 	// The scanner echoes cluster-derived text, so everything it prints is sanitised line by line before it reaches the terminal.
-	sink := &sanitizedSink{out: output}
+	sink := &sanitizedSink{out: r.Output}
 	stdoutWriter, stderrWriter := &sanitizingLineWriter{sink: sink}, &sanitizingLineWriter{sink: sink}
 	defer func() {
 		stdoutWriter.Flush()

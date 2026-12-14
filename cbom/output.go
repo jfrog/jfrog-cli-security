@@ -2,29 +2,40 @@ package cbom
 
 import (
 	"io"
+	"strings"
 	"sync"
 
 	"github.com/jfrog/jfrog-cli-security/utils"
+	"github.com/jfrog/jfrog-client-go/utils/log"
 )
 
 // maxOutputLineLength bounds one buffered output line; a longer line is cut and marked with an ellipsis.
 const maxOutputLineLength = 8 * 1024
 
-// sanitizedSink serialises the writes of the stdout and stderr line writers to the shared output.
+// sanitizedSink serialises the writes of the stdout and stderr line writers to the shared output. With a nil out each
+// sanitised line goes through the CLI logger at Info level (timestamp and level prefix, JFROG_CLI_LOG_LEVEL respected,
+// stderr only), and empty lines are dropped; with a writer, lines are written to it with a trailing newline.
 type sanitizedSink struct {
 	mu  sync.Mutex
 	out io.Writer
 }
 
+// writeLine receives one sanitised line without its trailing newline.
 func (s *sanitizedSink) writeLine(line string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.out == nil {
+		if strings.TrimSpace(line) != "" {
+			log.Info(line)
+		}
+		return
+	}
 	// Output is best effort: a failing terminal must not fail the scan.
-	_, _ = io.WriteString(s.out, line)
+	_, _ = io.WriteString(s.out, line+"\n")
 }
 
 // sanitizingLineWriter buffers child output up to the end of a line, passes each line through utils.SanitizeText and
-// writes it with a trailing newline. Complete lines are emitted as soon as they arrive (live streaming); a partial
+// hands it to the sink. Complete lines are emitted as soon as they arrive (live streaming); a partial
 // line is emitted by Flush, or cut with an ellipsis when it exceeds maxOutputLineLength.
 type sanitizingLineWriter struct {
 	sink *sanitizedSink
@@ -67,7 +78,7 @@ func (w *sanitizingLineWriter) Flush() {
 }
 
 func (w *sanitizingLineWriter) emit(suffix string) {
-	line := utils.SanitizeText(string(w.buf), maxOutputLineLength) + suffix + "\n"
+	line := utils.SanitizeText(string(w.buf), maxOutputLineLength) + suffix
 	w.buf = w.buf[:0]
 	w.sink.writeLine(line)
 }
