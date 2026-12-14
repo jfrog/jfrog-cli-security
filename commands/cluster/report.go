@@ -65,7 +65,6 @@ type clusterTableRow struct {
 	Cluster string `col-name:"Cluster"`
 	Scan    string `col-name:"Scan"`
 	Upload  string `col-name:"Upload"`
-	Link    string `col-name:"Link"`
 }
 
 // writeTableReport prints the default human readable output: one row per cluster, then a footer with the totals, the overall
@@ -74,9 +73,13 @@ type clusterTableRow struct {
 func writeTableReport(w io.Writer, report *Report, failures []string) error {
 	text := func(s string) string { return utils.SanitizeText(s, utils.MaxPrintedTextRunes) }
 	rows := make([]clusterTableRow, 0, len(report.Clusters))
+	var links []string
 	var scanned, partial, scanFailed, unreachable, uploaded, uploadFailed int
 	for _, cl := range report.Clusters {
-		rows = append(rows, clusterTableRow{Cluster: utils.Sanitize(cl.Cluster), Scan: scanCell(cl.Scan), Upload: uploadCell(cl.Upload), Link: linkCell(cl.Upload, text)})
+		rows = append(rows, clusterTableRow{Cluster: utils.Sanitize(cl.Cluster), Scan: scanCell(cl.Scan), Upload: uploadCell(cl.Upload)})
+		if line := linkLine(cl, text); line != "" {
+			links = append(links, line)
+		}
 		switch cl.Scan.Status {
 		case StatusOK:
 			scanned++
@@ -103,6 +106,9 @@ func writeTableReport(w io.Writer, report *Report, failures []string) error {
 		return err
 	}
 	var b strings.Builder
+	if len(links) > 0 {
+		b.WriteString("\nLinks:\n" + strings.Join(links, "\n") + "\n")
+	}
 	fmt.Fprintf(&b, "\nTotal: %d cluster(s): %d scanned (%d partial), %d scan failed, %d unreachable; %d uploaded, %d upload failed.\n",
 		len(report.Clusters), scanned, partial, scanFailed, unreachable, uploaded, uploadFailed)
 	if !report.Complete {
@@ -119,13 +125,12 @@ func writeTableReport(w io.Writer, report *Report, failures []string) error {
 	return err
 }
 
+// printClusterTable renders like coreutils.PrintTable (light style, separated rows) but into w, so one stream carries the whole output.
 func printClusterTable(w io.Writer, rows []clusterTableRow) error {
 	tableWriter, err := coreutils.PrepareTable(rows, "", false)
 	if err != nil {
 		return err
 	}
-	// PrepareTable wraps cells at a maximal column width, which would break links across lines: lift the limit.
-	tableWriter.SetColumnConfigs([]table.ColumnConfig{{Name: "Cluster"}, {Name: "Scan"}, {Name: "Upload"}, {Name: "Link"}})
 	tableWriter.SetStyle(table.StyleLight)
 	tableWriter.Style().Options.SeparateRows = true
 	tableWriter.SetOutputMirror(w)
@@ -156,13 +161,15 @@ func uploadCell(u UploadInfo) string {
 	return cell
 }
 
-// linkCell is the Platform link, or repository/path when no link could be built, or "-".
-func linkCell(u UploadInfo, text func(string) string) string {
+// linkLine is "  <cluster>: <link>" (or repository/path when no link could be built); empty when the cluster has neither.
+// Printed outside the table, in full and without escape sequences, so the URL can be copied.
+func linkLine(cl ClusterReport, text func(string) string) string {
+	u := cl.Upload
 	switch {
 	case u.Link != "":
-		return text(u.Link)
+		return "  " + utils.Sanitize(cl.Cluster) + ": " + text(u.Link)
 	case u.Path != "":
-		return text(strings.TrimSuffix(u.Repository, "/") + "/" + strings.TrimPrefix(u.Path, "/"))
+		return "  " + utils.Sanitize(cl.Cluster) + ": " + text(strings.TrimSuffix(u.Repository, "/")+"/"+strings.TrimPrefix(u.Path, "/"))
 	}
-	return "-"
+	return ""
 }

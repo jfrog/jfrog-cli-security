@@ -41,7 +41,7 @@ func TestRunDefaultOutputIsATableNotJson(t *testing.T) {
 
 	out := h.stdout.String()
 	assert.False(t, json.Valid(h.stdout.Bytes()), "the default output is not JSON")
-	for _, want := range []string{"ctx-prod", "ctx-staging", "ctx-dev", "ctx-dr", "CLUSTER", "SCAN", "UPLOAD", "LINK",
+	for _, want := range []string{"ctx-prod", "ctx-staging", "ctx-dev", "ctx-dr", "CLUSTER", "SCAN", "UPLOAD", "Links:",
 		"ok", "failed", "unreachable", "scan-error", "dial-timeout", "uploaded", "skipped", "scan-not-ok",
 		"partial", "kubelet-config", "secrets", "https://platform.example.com/ui/x?page_type=cbom",
 		"Total", "FAILED", h.outputDir, "hostnames"} {
@@ -90,17 +90,28 @@ func TestRunTableSanitisesHostileValues(t *testing.T) {
 	assert.Contains(t, out, "reason")
 }
 
-func TestRunTableKeepsLongLinkIntact(t *testing.T) {
+func TestRunTableKeepsLongLinkIntactUnderLinks(t *testing.T) {
 	link := "https://platform.example.com/ui/scans-list/repositories/cli-scan-results/scan-descendants/" + strings.Repeat("a", 500) + "?page_type=cbom"
 	h := newHarness(t, okCluster("prod"))
 	require.NoError(t, h.run(context.Background(), &Params{Format: FormatTable}, linkUploader{link: link}))
-	assert.Contains(t, h.stdout.String(), link, "the link is printed in full on one line")
+	out := h.stdout.String()
+	assert.Contains(t, out, "\n  ctx-prod: "+link+"\n", "the link is printed in full on its own line")
+	assert.NotContains(t, out[:strings.Index(out, "Links:")], "https://", "no link inside the table")
+	assert.NotContains(t, out, "LINK")
+	assert.NotContains(t, out, "\x1b")
 }
 
 func TestRunTableWithoutLinkShowsRepositoryAndPath(t *testing.T) {
 	h := newHarness(t, okCluster("prod"))
 	require.NoError(t, h.run(context.Background(), &Params{Format: FormatTable}, linkUploader{}))
-	assert.Contains(t, h.stdout.String(), ResultsRepoName+"/p/prod.cdx.json")
+	assert.Contains(t, h.stdout.String(), "Links:\n  ctx-prod: "+ResultsRepoName+"/p/prod.cdx.json\n")
+}
+
+func TestRunTableOmitsLinksWhenNothingToShow(t *testing.T) {
+	// A failed scan is not uploaded: no link and no repository/path.
+	h := newHarness(t, fakeCluster{context: "ctx-dev", name: "dev", status: StatusFailed, reason: "scan-error"})
+	require.Error(t, h.run(context.Background(), &Params{Format: FormatTable}, &countingUploader{}))
+	assert.NotContains(t, h.stdout.String(), "Links:")
 }
 
 func TestRunTableSuccessFooter(t *testing.T) {
@@ -127,17 +138,22 @@ func TestTableGoldenSample(t *testing.T) {
 }
 
 // goldenTable is what a user sees for a mix of an uploaded, a partial (upload failed), a failed and an unreachable cluster.
-const goldenTable = `┌─────────┬───────────────────────────────────────────────────┬────────────────────────────┬──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│ CLUSTER │ SCAN                                              │ UPLOAD                     │ LINK                                                                                                                                             │
-├─────────┼───────────────────────────────────────────────────┼────────────────────────────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ prod-1  │ ok                                                │ uploaded                   │ https://platform.example.com/ui/scans-list/repositories/cli-scan-results/scan-descendants/prod-1-3fa9c1-20260101T101500Z.cdx.json?page_type=cbom │
-├─────────┼───────────────────────────────────────────────────┼────────────────────────────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ staging │ ok, partial: not measured kubelet-config, secrets │ failed (permission-denied) │ -                                                                                                                                                │
-├─────────┼───────────────────────────────────────────────────┼────────────────────────────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ dev     │ failed (scan-error)                               │ skipped (scan-not-ok)      │ -                                                                                                                                                │
-├─────────┼───────────────────────────────────────────────────┼────────────────────────────┼──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ dr      │ unreachable (dial-timeout)                        │ skipped (scan-not-ok)      │ -                                                                                                                                                │
-└─────────┴───────────────────────────────────────────────────┴────────────────────────────┴──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+const goldenTable = `┌─────────┬───────────────────────────┬───────────────────────────┐
+│ CLUSTER │ SCAN                      │ UPLOAD                    │
+├─────────┼───────────────────────────┼───────────────────────────┤
+│ prod-1  │ ok                        │ uploaded                  │
+├─────────┼───────────────────────────┼───────────────────────────┤
+│ staging │ ok, partial: not measured │ failed (permission-denied │
+│         │ kubelet-config, secrets   │ )                         │
+├─────────┼───────────────────────────┼───────────────────────────┤
+│ dev     │ failed (scan-error)       │ skipped (scan-not-ok)     │
+├─────────┼───────────────────────────┼───────────────────────────┤
+│ dr      │ unreachable (dial-timeout │ skipped (scan-not-ok)     │
+│         │ )                         │                           │
+└─────────┴───────────────────────────┴───────────────────────────┘
+
+Links:
+  prod-1: https://platform.example.com/ui/scans-list/repositories/cli-scan-results/scan-descendants/prod-1-3fa9c1-20260101T101500Z.cdx.json?page_type=cbom
 
 Total: 4 cluster(s): 2 scanned (1 partial), 1 scan failed, 1 unreachable; 1 uploaded, 1 upload failed.
 Result: FAILED (non-zero exit code): staging: upload failed (permission-denied); dev: scan failed; dr: cluster unreachable
