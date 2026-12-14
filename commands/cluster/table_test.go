@@ -58,13 +58,15 @@ func TestRunDefaultOutputIsATableNotJson(t *testing.T) {
 
 	out := h.stdout.String()
 	assert.False(t, json.Valid(h.stdout.Bytes()), "the default output is not JSON")
-	for _, want := range []string{"ctx-prod", "ctx-staging", "ctx-dev", "ctx-dr", "CLUSTER", "SCAN", "UPLOAD", "Links:",
-		"ok", "failed", "unreachable", "scan-error", "dial-timeout", "uploaded", "skipped", "scan-not-ok",
+	for _, want := range []string{"ctx-prod", "ctx-staging", "ctx-dev", "ctx-dr", "CLUSTER", "SCAN", "UPLOAD", "REASON", "Links:",
+		"ok", "failed", "unreachable", "scan-error", "dial-timeout", "uploaded", "skipped",
 		"ok (partial)", "Not measured:", "ctx-staging: 15 areas not measured", "    permission-denied: apiservices, kubelet-config",
 		"    probe-failed: 5 TLS probes", "https://platform.example.com/ui/x?page_type=cbom",
 		"Total", "FAILED", h.outputDir, "hostnames"} {
 		assert.Contains(t, out, want)
 	}
+	assert.NotContains(t, out, "scan-not-ok", "a skipped-because-scan-not-ok upload shows no extra reason")
+	assert.NotContains(t, out, "failed (", "cells hold bare statuses; the reason is its own column")
 	assert.NotContains(t, out, "Uploading", "progress stays on stderr")
 	assert.NotContains(t, h.stderr.String(), "hostnames", "in table mode the note is part of the stdout footer")
 }
@@ -180,19 +182,17 @@ func TestTableGoldenSample(t *testing.T) {
 }
 
 // goldenTable is what a user sees for a mix of an uploaded, a partial (upload failed), a failed and an unreachable cluster.
-const goldenTable = `┌─────────┬───────────────────────────┬───────────────────────────┐
-│ CLUSTER │ SCAN                      │ UPLOAD                    │
-├─────────┼───────────────────────────┼───────────────────────────┤
-│ prod-1  │ ok                        │ uploaded                  │
-├─────────┼───────────────────────────┼───────────────────────────┤
-│ staging │ ok (partial)              │ failed (permission-denied │
-│         │                           │ )                         │
-├─────────┼───────────────────────────┼───────────────────────────┤
-│ dev     │ failed (scan-error)       │ skipped (scan-not-ok)     │
-├─────────┼───────────────────────────┼───────────────────────────┤
-│ dr      │ unreachable (dial-timeout │ skipped (scan-not-ok)     │
-│         │ )                         │                           │
-└─────────┴───────────────────────────┴───────────────────────────┘
+const goldenTable = `┌─────────┬──────────────┬──────────┬───────────────────┐
+│ CLUSTER │ SCAN         │ UPLOAD   │ REASON            │
+├─────────┼──────────────┼──────────┼───────────────────┤
+│ prod-1  │ ok           │ uploaded │ -                 │
+├─────────┼──────────────┼──────────┼───────────────────┤
+│ staging │ ok (partial) │ failed   │ permission-denied │
+├─────────┼──────────────┼──────────┼───────────────────┤
+│ dev     │ failed       │ skipped  │ scan-error        │
+├─────────┼──────────────┼──────────┼───────────────────┤
+│ dr      │ unreachable  │ skipped  │ dial-timeout      │
+└─────────┴──────────────┴──────────┴───────────────────┘
 
 Not measured:
   staging: 15 areas not measured

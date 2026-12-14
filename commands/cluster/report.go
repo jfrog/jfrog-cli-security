@@ -65,6 +65,7 @@ type clusterTableRow struct {
 	Cluster string `col-name:"Cluster"`
 	Scan    string `col-name:"Scan"`
 	Upload  string `col-name:"Upload"`
+	Reason  string `col-name:"Reason"`
 }
 
 // writeTableReport prints the default human readable output: one row per cluster, then a footer with the totals, the overall
@@ -76,7 +77,7 @@ func writeTableReport(w io.Writer, report *Report, failures []string) error {
 	var links, notMeasured []string
 	var scanned, partial, scanFailed, unreachable, uploaded, uploadFailed int
 	for _, cl := range report.Clusters {
-		rows = append(rows, clusterTableRow{Cluster: utils.Sanitize(cl.Cluster), Scan: scanCell(cl.Scan), Upload: uploadCell(cl.Upload)})
+		rows = append(rows, clusterTableRow{Cluster: utils.Sanitize(cl.Cluster), Scan: scanCell(cl.Scan), Upload: utils.Sanitize(cl.Upload.Status), Reason: reasonCell(cl)})
 		if cl.Scan.Partial && len(cl.Scan.NotMeasured) > 0 {
 			notMeasured = append(notMeasured, notMeasuredLines(cl)...)
 		}
@@ -144,25 +145,29 @@ func printClusterTable(w io.Writer, rows []clusterTableRow) error {
 	return nil
 }
 
-// scanCell is short and never carries the not-measured detail: that is printed under the table.
+// scanCell is the bare scan status; never the reason or the not-measured detail (printed in the REASON column and under the table).
 func scanCell(s ScanReport) string {
 	cell := utils.Sanitize(s.Status)
-	if s.ReasonCode != "" && s.ReasonCode != noReason {
-		cell += " (" + utils.Sanitize(s.ReasonCode) + ")"
-	}
 	if s.Partial {
 		cell += " (partial)"
 	}
 	return cell
 }
 
-func uploadCell(u UploadInfo) string {
-	cell := utils.Sanitize(u.Status)
-	if u.ReasonCode != "" && u.ReasonCode != noReason {
-		cell += " (" + utils.Sanitize(u.ReasonCode) + ")"
+// reasonCell is the single most relevant reason: the scan reason when the scan is not ok, else the upload reason when the upload
+// failed or was skipped for a real reason (not just because the scan was not ok), else "-".
+func reasonCell(cl ClusterReport) string {
+	if cl.Scan.Status != StatusOK && hasReason(cl.Scan.ReasonCode) {
+		return utils.Sanitize(cl.Scan.ReasonCode)
 	}
-	return cell
+	u := cl.Upload
+	if (u.Status == UploadStatusFailed || u.Status == UploadStatusSkipped) && hasReason(u.ReasonCode) && u.ReasonCode != ReasonScanNotOk {
+		return utils.Sanitize(u.ReasonCode)
+	}
+	return noReason
 }
+
+func hasReason(code string) bool { return code != "" && code != noReason }
 
 // linkLine is "  <cluster>: <link>" (or repository/path when no link could be built); empty when the cluster has neither.
 // Printed outside the table, in full and without escape sequences, so the URL can be copied.
