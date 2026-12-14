@@ -46,7 +46,7 @@ func TestReadOk(t *testing.T) {
 func TestReadPartialAndUnknownReasonCodes(t *testing.T) {
 	summary := readFixture(t, "partial")
 	require.Len(t, summary.Clusters, 3)
-	assert.Equal(t, []string{"kubelet-config", "secrets"}, summary.Clusters[0].NotMeasured)
+	assert.Equal(t, []NotMeasuredEntry{{Area: "kubelet-config"}, {Area: "secrets"}}, summary.Clusters[0].NotMeasured)
 	assert.Equal(t, StatusUnreachable, summary.Clusters[1].Status)
 	assert.Equal(t, "dial-timeout", summary.Clusters[1].ReasonCode)
 	assert.Empty(t, summary.Clusters[1].Path)
@@ -150,7 +150,7 @@ func TestReadHostileNamesSanitised(t *testing.T) {
 	assert.Equal(t, "ctxredevil", c.Context)
 	assert.Equal(t, "../evil/name", c.ClusterName)
 	assert.Equal(t, "badcode", c.ReasonCode)
-	assert.Equal(t, []string{"abc"}, c.NotMeasured)
+	assert.Equal(t, []NotMeasuredEntry{{Area: "abc"}}, c.NotMeasured)
 	// The file itself is valid, so it is still uploadable, under a safe path segment.
 	assert.NotEmpty(t, c.Path)
 	assert.Equal(t, "evil_name", SafePathSegment(c.ClusterName))
@@ -203,16 +203,21 @@ func writeRawSummary(t *testing.T, body string) string {
 func TestReadNotMeasuredTolerant(t *testing.T) {
 	tests := map[string]struct {
 		field string
-		want  []string
+		want  []NotMeasuredEntry
 	}{
-		"strings":      {`["a","b"]`, []string{"a", "b"}},
-		"objects":      {`[{"check":"x","reason":"y"}]`, []string{`{"check":"x","reason":"y"}`}},
-		"mixed":        {`["a",{"k":1},3,null]`, []string{"a", `{"k":1}`, "3", "null"}},
-		"escape in it": {`["a\u001b[31mb"]`, []string{"ab"}},
-		"not an array": {`"oops"`, nil},
-		"object":       {`{"a":1}`, nil},
-		"number":       {`7`, nil},
-		"null":         {`null`, nil},
+		"strings":          {`["a","b"]`, []NotMeasuredEntry{{Area: "a"}, {Area: "b"}}},
+		"objects":          {`[{"area":"x","reason":"y"}]`, []NotMeasuredEntry{{Area: "x", Reason: "y"}}},
+		"object extra":     {`[{"area":"x","reason":"y","more":1}]`, []NotMeasuredEntry{{Area: "x", Reason: "y"}}},
+		"area only":        {`[{"area":"x"}]`, []NotMeasuredEntry{{Area: "x"}}},
+		"unknown object":   {`[{"check":"x","reason":"y"}]`, []NotMeasuredEntry{{Area: `{"check":"x","reason":"y"}`}}},
+		"wrong typed":      {`[{"area":5,"reason":"y"}]`, []NotMeasuredEntry{{Area: `{"area":5,"reason":"y"}`}}},
+		"mixed":            {`["a",{"k":1},3,null]`, []NotMeasuredEntry{{Area: "a"}, {Area: `{"k":1}`}, {Area: "3"}, {Area: "null"}}},
+		"escape in it":     {`["a\u001b[31mb"]`, []NotMeasuredEntry{{Area: "ab"}}},
+		"escape in object": {`[{"area":"a\u001b[31mb","reason":"r\u0007s"}]`, []NotMeasuredEntry{{Area: "ab", Reason: "rs"}}},
+		"not an array":     {`"oops"`, nil},
+		"object":           {`{"a":1}`, nil},
+		"number":           {`7`, nil},
+		"null":             {`null`, nil},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -223,6 +228,20 @@ func TestReadNotMeasuredTolerant(t *testing.T) {
 			assert.Equal(t, tc.want, summary.Clusters[0].NotMeasured)
 		})
 	}
+}
+
+// TestReadRealShape reads a summary shaped like the real scanner's: object notMeasured entries, clusterUID,
+// contractVersion and toolVersion. Hostnames are synthetic.
+func TestReadRealShape(t *testing.T) {
+	summary := readFixture(t, "real-shape")
+	require.Len(t, summary.Clusters, 1)
+	c := summary.Clusters[0]
+	assert.Equal(t, StatusOK, c.Status)
+	assert.Empty(t, c.InvalidOutput)
+	require.Len(t, c.NotMeasured, 8)
+	assert.Equal(t, NotMeasuredEntry{Area: "apiservices", Reason: "permission-denied"}, c.NotMeasured[0])
+	assert.Equal(t, NotMeasuredEntry{Area: "control-plane", Reason: "not-found"}, c.NotMeasured[1])
+	assert.Equal(t, NotMeasuredEntry{Area: "probe:10.0.0.1:443/some.host.example.com:classical", Reason: "probe-failed"}, c.NotMeasured[3])
 }
 
 func TestReadWrongTypedNonEssentialFields(t *testing.T) {

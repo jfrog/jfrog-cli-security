@@ -37,10 +37,10 @@ type ClusterReport struct {
 }
 
 type ScanReport struct {
-	Status      string   `json:"status"`
-	ReasonCode  string   `json:"reasonCode"`
-	Partial     bool     `json:"partial"`
-	NotMeasured []string `json:"notMeasured"`
+	Status      string             `json:"status"`
+	ReasonCode  string             `json:"reasonCode"`
+	Partial     bool               `json:"partial"`
+	NotMeasured []NotMeasuredEntry `json:"notMeasured"`
 }
 
 type UploadInfo struct {
@@ -73,10 +73,13 @@ type clusterTableRow struct {
 func writeTableReport(w io.Writer, report *Report, failures []string) error {
 	text := func(s string) string { return utils.SanitizeText(s, utils.MaxPrintedTextRunes) }
 	rows := make([]clusterTableRow, 0, len(report.Clusters))
-	var links []string
+	var links, notMeasured []string
 	var scanned, partial, scanFailed, unreachable, uploaded, uploadFailed int
 	for _, cl := range report.Clusters {
 		rows = append(rows, clusterTableRow{Cluster: utils.Sanitize(cl.Cluster), Scan: scanCell(cl.Scan), Upload: uploadCell(cl.Upload)})
+		if cl.Scan.Partial && len(cl.Scan.NotMeasured) > 0 {
+			notMeasured = append(notMeasured, notMeasuredLines(cl)...)
+		}
 		if line := linkLine(cl, text); line != "" {
 			links = append(links, line)
 		}
@@ -106,6 +109,9 @@ func writeTableReport(w io.Writer, report *Report, failures []string) error {
 		return err
 	}
 	var b strings.Builder
+	if len(notMeasured) > 0 {
+		b.WriteString("\nNot measured:\n" + strings.Join(notMeasured, "\n") + "\n")
+	}
 	if len(links) > 0 {
 		b.WriteString("\nLinks:\n" + strings.Join(links, "\n") + "\n")
 	}
@@ -138,17 +144,14 @@ func printClusterTable(w io.Writer, rows []clusterTableRow) error {
 	return nil
 }
 
+// scanCell is short and never carries the not-measured detail: that is printed under the table.
 func scanCell(s ScanReport) string {
 	cell := utils.Sanitize(s.Status)
 	if s.ReasonCode != "" && s.ReasonCode != noReason {
 		cell += " (" + utils.Sanitize(s.ReasonCode) + ")"
 	}
 	if s.Partial {
-		items := make([]string, 0, len(s.NotMeasured))
-		for _, item := range s.NotMeasured {
-			items = append(items, utils.Sanitize(item))
-		}
-		cell += ", partial: not measured " + strings.Join(items, ", ")
+		cell += " (partial)"
 	}
 	return cell
 }
@@ -172,4 +175,53 @@ func linkLine(cl ClusterReport, text func(string) string) string {
 		return "  " + utils.Sanitize(cl.Cluster) + ": " + text(strings.TrimSuffix(u.Repository, "/")+"/"+strings.TrimPrefix(u.Path, "/"))
 	}
 	return ""
+}
+
+const (
+	probeAreaPrefix = "probe:"
+	noReasonLabel   = "unspecified"
+)
+
+// notMeasuredLines renders the not-measured detail of one partial cluster: a heading, then one line per reason (in order
+// of first appearance) with the comma separated areas; probe areas ("probe:...") are collapsed into a count per reason.
+func notMeasuredLines(cl ClusterReport) []string {
+	type group struct {
+		reason string
+		areas  []string
+		probes int
+	}
+	var groups []*group
+	index := map[string]*group{}
+	for _, entry := range cl.Scan.NotMeasured {
+		reason := utils.Sanitize(entry.Reason)
+		if reason == "" {
+			reason = noReasonLabel
+		}
+		g := index[reason]
+		if g == nil {
+			g = &group{reason: reason}
+			index[reason] = g
+			groups = append(groups, g)
+		}
+		if strings.HasPrefix(entry.Area, probeAreaPrefix) {
+			g.probes++
+		} else {
+			g.areas = append(g.areas, utils.Sanitize(entry.Area))
+		}
+	}
+	noun := "areas"
+	if len(cl.Scan.NotMeasured) == 1 {
+		noun = "area"
+	}
+	lines := []string{fmt.Sprintf("  %s: %d %s not measured", utils.Sanitize(cl.Cluster), len(cl.Scan.NotMeasured), noun)}
+	for _, g := range groups {
+		items := g.areas
+		if g.probes == 1 {
+			items = append(items, "1 TLS probe")
+		} else if g.probes > 1 {
+			items = append(items, fmt.Sprintf("%d TLS probes", g.probes))
+		}
+		lines = append(lines, "    "+g.reason+": "+strings.Join(items, ", "))
+	}
+	return lines
 }
