@@ -33,7 +33,14 @@ type ClusterResult struct {
 	// InvalidOutput is non-empty when an ok entry failed file validation; the cluster must be reported as failed
 	// with reason "invalid-output" and never uploaded.
 	InvalidOutput string
-	NotMeasured   []string
+	NotMeasured   []NotMeasuredEntry
+}
+
+// NotMeasuredEntry is one area the scanner could not measure and why. Both strings are already sanitised.
+// Reason is empty when the scanner gave none.
+type NotMeasuredEntry struct {
+	Area   string `json:"area"`
+	Reason string `json:"reason"`
 }
 
 // Summary is the part of the scanner summary.json the CLI uses.

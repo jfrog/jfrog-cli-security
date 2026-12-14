@@ -221,7 +221,7 @@ func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *Summary, out
 }
 
 func scanReport(cl ClusterResult) ScanReport {
-	r := ScanReport{Status: cl.Status, ReasonCode: cl.ReasonCode, NotMeasured: []string{}}
+	r := ScanReport{Status: cl.Status, ReasonCode: cl.ReasonCode, NotMeasured: []NotMeasuredEntry{}}
 	if cl.Status == StatusOK && cl.InvalidOutput != "" {
 		r.Status, r.ReasonCode = StatusFailed, InvalidOutputReason
 	}

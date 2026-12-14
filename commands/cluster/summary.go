@@ -57,27 +57,39 @@ func rawString(raw json.RawMessage) string {
 	return s
 }
 
-// notMeasuredEntries turns a notMeasured value into printable strings: strings are kept, any other element is
-// stringified compactly; all are sanitised. A value that is not an array yields nil.
-func notMeasuredEntries(raw json.RawMessage) []string {
+// notMeasuredEntries decodes a notMeasured value. An object with string "area" and "reason" maps to them, a plain
+// string becomes the area, anything else becomes the area as compact JSON text; all are sanitised. A value that is
+// not an array yields nil.
+func notMeasuredEntries(raw json.RawMessage) []NotMeasuredEntry {
 	var items []json.RawMessage
 	if len(raw) == 0 || json.Unmarshal(raw, &items) != nil {
 		return nil
 	}
-	var out []string
+	var out []NotMeasuredEntry
 	for _, item := range items {
-		text := rawString(item)
-		if text == "" && !isJSONString(item) {
-			var buf bytes.Buffer
-			if json.Compact(&buf, item) == nil {
-				text = buf.String()
-			} else {
-				text = string(item)
-			}
-		}
-		out = append(out, utils.Sanitize(text))
+		out = append(out, notMeasuredEntry(item))
 	}
 	return out
+}
+
+func notMeasuredEntry(item json.RawMessage) NotMeasuredEntry {
+	var obj struct {
+		Area   string `json:"area"`
+		Reason string `json:"reason"`
+	}
+	if len(item) > 0 && item[0] == '{' && json.Unmarshal(item, &obj) == nil && obj.Area != "" {
+		return NotMeasuredEntry{Area: utils.Sanitize(obj.Area), Reason: utils.Sanitize(obj.Reason)}
+	}
+	text := rawString(item)
+	if text == "" && !isJSONString(item) {
+		var buf bytes.Buffer
+		if json.Compact(&buf, item) == nil {
+			text = buf.String()
+		} else {
+			text = string(item)
+		}
+	}
+	return NotMeasuredEntry{Area: utils.Sanitize(text)}
 }
 
 func isJSONString(raw json.RawMessage) bool {

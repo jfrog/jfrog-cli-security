@@ -81,7 +81,7 @@ func (m *xrayMock) posted() []services.UploadScanCdxParams {
 type fakeCluster struct {
 	context, name, status, reason string
 	content                       string
-	notMeasured                   []string
+	notMeasured                   []NotMeasuredEntry
 	wrongSum                      bool
 }
 
@@ -225,7 +225,7 @@ func TestRunOneClusterUploadsExactBytesAndPrintsOneJson(t *testing.T) {
 	require.Len(t, r.Clusters, 1)
 	assert.Equal(t, "ctx-prod", r.Clusters[0].Cluster)
 	assert.Equal(t, "ctx-prod", r.Clusters[0].Context)
-	assert.Equal(t, ScanReport{Status: StatusOK, ReasonCode: "-", NotMeasured: []string{}}, r.Clusters[0].Scan)
+	assert.Equal(t, ScanReport{Status: StatusOK, ReasonCode: "-", NotMeasured: []NotMeasuredEntry{}}, r.Clusters[0].Scan)
 	up := r.Clusters[0].Upload
 	assert.Equal(t, UploadStatusUploaded, up.Status)
 	assert.Equal(t, ResultsRepoName, up.Repository)
@@ -311,7 +311,7 @@ func TestRunExitRule(t *testing.T) {
 	unreachable := fakeCluster{context: "c", name: "dr", status: StatusUnreachable, reason: "dial-timeout"}
 	failed := fakeCluster{context: "c", name: "dev", status: StatusFailed, reason: "boom"}
 	partial := okCluster("prod")
-	partial.notMeasured = []string{"kubelet-config"}
+	partial.notMeasured = []NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}}
 	tests := []struct {
 		name     string
 		clusters []fakeCluster
@@ -353,12 +353,12 @@ func TestRunExitRule(t *testing.T) {
 
 func TestRunPartialScanReportedPartial(t *testing.T) {
 	partial := okCluster("prod")
-	partial.notMeasured = []string{"kubelet-config", "secrets"}
+	partial.notMeasured = []NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "secrets", Reason: "not-found"}}
 	h := newHarness(t, partial)
 	require.NoError(t, h.run(context.Background(), &Params{}, &countingUploader{}))
 	scan := h.report(t).Clusters[0].Scan
 	assert.True(t, scan.Partial)
-	assert.Equal(t, []string{"kubelet-config", "secrets"}, scan.NotMeasured)
+	assert.Equal(t, []NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "secrets", Reason: "not-found"}}, scan.NotMeasured)
 }
 
 func TestRunOneFailedUploadDoesNotStopOthers(t *testing.T) {
