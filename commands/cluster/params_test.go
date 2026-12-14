@@ -1,0 +1,76 @@
+package cluster
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestParamsValidate(t *testing.T) {
+	tests := []struct {
+		name    string
+		params  Params
+		wantErr string
+	}{
+		{name: "minimal", params: Params{Cbom: true}},
+		{name: "missing cbom", params: Params{}, wantErr: "--cbom"},
+		{name: "include without all-contexts", params: Params{Cbom: true, Include: []string{"prod"}}, wantErr: "--all-contexts"},
+		{name: "exclude without all-contexts", params: Params{Cbom: true, Exclude: []string{"prod"}}, wantErr: "--all-contexts"},
+		{name: "include with all-contexts", params: Params{Cbom: true, AllContexts: true, Include: []string{"prod"}, Exclude: []string{"prod-2"}}},
+		{name: "context and all-contexts", params: Params{Cbom: true, AllContexts: true, Context: "a"}, wantErr: "cannot be used together"},
+		{name: "bad jobs", params: Params{Cbom: true, Jobs: "zero"}, wantErr: "--jobs"},
+		{name: "zero jobs", params: Params{Cbom: true, Jobs: "0"}, wantErr: "--jobs"},
+		{name: "positional argument", params: Params{Cbom: true, Args: []string{"x"}}, wantErr: "unexpected argument"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.params.Validate()
+			if tt.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+func TestBuildAnalyzerManagerArgs(t *testing.T) {
+	// No cluster flag: neither --all-contexts nor --context is forwarded (current context only).
+	args := BuildAnalyzerManagerArgs(&Params{Cbom: true}, "/out")
+	assert.Equal(t, []string{"cluster-cbom", "--output-dir=/out"}, args)
+
+	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, AllContexts: true, Include: []string{"prod"}, Exclude: []string{"prod-2"}, Jobs: "2", NoProbe: true}, "/out")
+	assert.Equal(t, []string{"cluster-cbom", "--all-contexts", "--include=prod", "--exclude=prod-2", "--jobs=2", "--no-probe", "--output-dir=/out"}, args)
+}
+
+func TestResolveOutputDir(t *testing.T) {
+	// Default: a temp dir is created and kept.
+	dir, err := ResolveOutputDir(&Params{})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, os.RemoveAll(dir)) }()
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	assert.True(t, info.IsDir())
+
+	// User dir is used as is, and created when missing.
+	userDir := filepath.Join(t.TempDir(), "results")
+	dir2, err := ResolveOutputDir(&Params{OutputDir: userDir})
+	require.NoError(t, err)
+	assert.Equal(t, userDir, dir2)
+	assert.DirExists(t, userDir)
+}
+
+func TestRunValidatesBeforeAnything(t *testing.T) {
+	err := NewScanCommand(&Params{}).Run(t.Context())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--cbom")
+}
+
+func TestSplitList(t *testing.T) {
+	assert.Equal(t, []string{"a", "b"}, SplitList(" a;;b ; "))
+	assert.Empty(t, SplitList(""))
+}
