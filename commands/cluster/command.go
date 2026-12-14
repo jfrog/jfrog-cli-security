@@ -11,6 +11,8 @@ import (
 	"syscall"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
+	"github.com/jfrog/jfrog-cli-security/cbom"
+	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
 	"github.com/jfrog/jfrog-client-go/utils/io/fileutils"
 	"github.com/jfrog/jfrog-client-go/utils/log"
@@ -19,10 +21,11 @@ import (
 // ScanCommand is "jf cluster scan --cbom".
 type ScanCommand struct {
 	params   *Params
-	runner   Runner
+	runner   cbom.Runner
 	reader   SummaryReader
 	uploader Uploader
-	prereqs  Prerequisites
+	// prepare checks the prerequisites and downloads the Analyzer Manager; a field so tests can replace the network calls.
+	prepare func(ctx context.Context) error
 	// serverDetails are handed to the runner. stdout receives the single JSON summary; everything else goes to the logger (stderr).
 	serverDetails *config.ServerDetails
 	stdout        io.Writer
@@ -32,10 +35,15 @@ func NewScanCommand(params *Params) *ScanCommand {
 	return &ScanCommand{params: params}
 }
 
-func (c *ScanCommand) SetRunner(r Runner) *ScanCommand               { c.runner = r; return c }
+func (c *ScanCommand) SetRunner(r cbom.Runner) *ScanCommand          { c.runner = r; return c }
 func (c *ScanCommand) SetSummaryReader(r SummaryReader) *ScanCommand { c.reader = r; return c }
 func (c *ScanCommand) SetUploader(u Uploader) *ScanCommand           { c.uploader = u; return c }
-func (c *ScanCommand) SetPrerequisites(p Prerequisites) *ScanCommand { c.prereqs = p; return c }
+
+// SetPrepare replaces the default prerequisite step (Xray version and entitlement check, Analyzer Manager download).
+func (c *ScanCommand) SetPrepare(f func(ctx context.Context) error) *ScanCommand {
+	c.prepare = f
+	return c
+}
 func (c *ScanCommand) SetServerDetails(s *config.ServerDetails) *ScanCommand {
 	c.serverDetails = s
 	return c
@@ -54,17 +62,17 @@ func ResolveOutputDir(p *Params) (dir string, err error) {
 	switch {
 	case statErr == nil:
 		if !info.IsDir() {
-			return "", errorutils.CheckErrorf("the output directory %q is not a directory", Sanitize(p.OutputDir))
+			return "", errorutils.CheckErrorf("the output directory %q is not a directory", utils.Sanitize(p.OutputDir))
 		}
 		if runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0 {
-			return "", errorutils.CheckErrorf("the output directory %q is group or world writable (mode %04o); use a private directory (chmod 700)", Sanitize(p.OutputDir), info.Mode().Perm())
+			return "", errorutils.CheckErrorf("the output directory %q is group or world writable (mode %04o); use a private directory (chmod 700)", utils.Sanitize(p.OutputDir), info.Mode().Perm())
 		}
 		entries, readErr := os.ReadDir(p.OutputDir)
 		if readErr != nil {
 			return "", errorutils.CheckError(readErr)
 		}
 		if len(entries) > 0 {
-			return "", errorutils.CheckErrorf("the output directory %q is not empty: use an empty or a new directory so results of an earlier run are never uploaded", Sanitize(p.OutputDir))
+			return "", errorutils.CheckErrorf("the output directory %q is not empty: use an empty or a new directory so results of an earlier run are never uploaded", utils.Sanitize(p.OutputDir))
 		}
 		return p.OutputDir, nil
 	case !os.IsNotExist(statErr):
@@ -83,7 +91,7 @@ func (c *ScanCommand) Run(ctx context.Context) error {
 	if err := c.params.Validate(); err != nil {
 		return err
 	}
-	if c.runner == nil || c.uploader == nil || c.prereqs == nil {
+	if c.runner == nil || c.uploader == nil {
 		return errorutils.CheckErrorf("'jf cluster scan' is not fully configured")
 	}
 	if c.reader == nil {
@@ -92,8 +100,11 @@ func (c *ScanCommand) Run(ctx context.Context) error {
 	if c.stdout == nil {
 		c.stdout = os.Stdout
 	}
+	if c.prepare == nil {
+		c.prepare = c.prepareScan
+	}
 	// Nothing is scanned or uploaded when a prerequisite is missing.
-	if err := c.prereqs.Prepare(ctx); err != nil {
+	if err := c.prepare(ctx); err != nil {
 		return err
 	}
 	outputDir, err := ResolveOutputDir(c.params)
@@ -103,14 +114,14 @@ func (c *ScanCommand) Run(ctx context.Context) error {
 	summary, interrupted, err := c.scan(ctx, outputDir)
 	if err != nil {
 		// The directory may hold the scanner's partial output; tell the user where it is.
-		log.Info(fmt.Sprintf("Output directory: %s", Sanitize(outputDir)))
+		log.Info(fmt.Sprintf("Output directory: %s", utils.Sanitize(outputDir)))
 		return err
 	}
 	report, failures := c.uploadAndReport(ctx, summary, outputDir, interrupted)
 	if err = writeReport(c.stdout, report); err != nil {
 		return errorutils.CheckError(err)
 	}
-	log.Info(fmt.Sprintf("Output directory: %s", Sanitize(outputDir)))
+	log.Info(fmt.Sprintf("Output directory: %s", utils.Sanitize(outputDir)))
 	log.Info("The files in the output directory contain cluster hostnames and addresses; handle them accordingly.")
 	if len(failures) > 0 {
 		return errorutils.CheckErrorf("cluster scan did not succeed: %s", strings.Join(failures, "; "))
@@ -130,7 +141,7 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *Summ
 		<-scanCtx.Done()
 		stop()
 	}()
-	exitCode, runErr := c.runner.Run(scanCtx, RunRequest{Args: BuildAnalyzerManagerArgs(c.params, outputDir), ServerDetails: c.serverDetails})
+	exitCode, runErr := c.runner.Run(scanCtx, cbom.RunRequest{Args: BuildAnalyzerManagerArgs(c.params, outputDir), ServerDetails: c.serverDetails})
 	interrupted = scanCtx.Err() != nil
 	// A second interrupt during the uploads stops the CLI (stop is idempotent).
 	stop()
@@ -138,7 +149,7 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *Summ
 		return nil, false, runErr
 	}
 	if !interrupted {
-		scannerRan, classifyErr := c.prereqs.ClassifyExitCode(exitCode)
+		scannerRan, classifyErr := cbom.ClassifyExitCode(exitCode)
 		if classifyErr != nil {
 			return nil, false, classifyErr
 		}
@@ -154,15 +165,15 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *Summ
 	}
 	if summary, err = read(outputDir); err != nil {
 		if interrupted {
-			return nil, true, errorutils.CheckErrorf("the scan was interrupted and no usable results were produced: %s", Sanitize(err.Error()))
+			return nil, true, errorutils.CheckErrorf("the scan was interrupted and no usable results were produced: %s", utils.Sanitize(err.Error()))
 		}
-		return nil, false, errorutils.CheckErrorf("the scanner results are unusable, nothing was uploaded: %s", Sanitize(err.Error()))
+		return nil, false, errorutils.CheckErrorf("the scanner results are unusable, nothing was uploaded: %s", utils.Sanitize(err.Error()))
 	}
 	return summary, interrupted, nil
 }
 
 func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *Summary, outputDir string, interrupted bool) (*Report, []string) {
-	report := &Report{SchemaVersion: ReportSchemaVersion, Complete: summary.Complete && !interrupted, OutputDir: SanitizeText(outputDir, maxPrintedTextRunes), Clusters: []ClusterReport{}}
+	report := &Report{SchemaVersion: ReportSchemaVersion, Complete: summary.Complete && !interrupted, OutputDir: utils.SanitizeText(outputDir, utils.MaxPrintedTextRunes), Clusters: []ClusterReport{}}
 	var failures []string
 	fail := func(name, what string) { failures = append(failures, fmt.Sprintf("%s: %s", name, what)) }
 	if interrupted {
@@ -184,13 +195,13 @@ func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *Summary, out
 			res := c.uploader.Upload(uploadCtx, cl)
 			if res.Uploaded {
 				entry.Upload = UploadInfo{Status: UploadStatusUploaded, ReasonCode: noReason, Repository: res.Repo, Path: res.Path, Link: res.Link}
-				log.Info(fmt.Sprintf("Cluster %s uploaded: %s", name, SanitizeText(res.Path, maxPrintedTextRunes)))
+				log.Info(fmt.Sprintf("Cluster %s uploaded: %s", name, utils.SanitizeText(res.Path, utils.MaxPrintedTextRunes)))
 			} else {
-				entry.Upload = UploadInfo{Status: UploadStatusFailed, ReasonCode: Sanitize(res.ReasonCode)}
-				fail(name, "upload failed ("+Sanitize(res.ReasonCode)+")")
+				entry.Upload = UploadInfo{Status: UploadStatusFailed, ReasonCode: utils.Sanitize(res.ReasonCode)}
+				fail(name, "upload failed ("+utils.Sanitize(res.ReasonCode)+")")
 			}
 		case cl.Status == StatusOK:
-			log.Warn(fmt.Sprintf("Cluster %s: the CBOM file is invalid and is not uploaded: %s", name, Sanitize(cl.InvalidOutput)))
+			log.Warn(fmt.Sprintf("Cluster %s: the CBOM file is invalid and is not uploaded: %s", name, utils.Sanitize(cl.InvalidOutput)))
 			fail(name, "invalid scanner output")
 		case cl.Status == StatusUnreachable:
 			if !c.params.IgnoreUnreachable {

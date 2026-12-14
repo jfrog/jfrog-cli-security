@@ -1,4 +1,4 @@
-package jas
+package cbom
 
 import (
 	"bytes"
@@ -14,19 +14,23 @@ import (
 
 	"github.com/jfrog/gofrog/version"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
-	"github.com/jfrog/jfrog-cli-security/commands/cluster"
+	"github.com/jfrog/jfrog-cli-security/jas"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-const stubModePrefix = "--stub-mode="
+const (
+	stubModePrefix = "--stub-mode="
+	// amCommand is the Analyzer Manager command the test binary answers to as the stub.
+	amCommand = "cluster-cbom"
+)
 
 // TestMain turns the test binary into an Analyzer Manager stub when it is started with the cluster command as first
 // argument. This is cross-platform, unlike a shell script. The stub mode is given as an extra argument because the
 // runner passes only a minimal environment.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == cluster.AnalyzerManagerCommand {
+	if len(os.Args) > 1 && os.Args[1] == amCommand {
 		os.Exit(runAnalyzerManagerStub(os.Args[2:]))
 	}
 	os.Exit(m.Run())
@@ -88,11 +92,11 @@ func runAnalyzerManagerStub(args []string) int {
 	return 97
 }
 
-func newStubRunner(t *testing.T) (*ClusterRunner, *syncWriter) {
+func newStubRunner(t *testing.T) (*AnalyzerManagerRunner, *syncWriter) {
 	exe, err := os.Executable()
 	require.NoError(t, err)
 	out := &syncWriter{w: &bytes.Buffer{}}
-	return &ClusterRunner{AnalyzerManagerPath: exe, Output: out, InterruptGracePeriod: 2 * time.Second}, out
+	return &AnalyzerManagerRunner{AnalyzerManagerPath: exe, Output: out, InterruptGracePeriod: 2 * time.Second}, out
 }
 
 type syncWriter struct {
@@ -112,7 +116,7 @@ func (s *syncWriter) String() string {
 	return s.w.String()
 }
 
-func TestClusterRunnerExitCodes(t *testing.T) {
+func TestRunnerExitCodes(t *testing.T) {
 	testCases := []struct {
 		code        int
 		scannerRan  bool
@@ -134,10 +138,10 @@ func TestClusterRunnerExitCodes(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run("exit "+strconv.Itoa(tc.code), func(t *testing.T) {
 			runner, _ := newStubRunner(t)
-			code, err := runner.Run(context.Background(), cluster.RunRequest{Args: []string{cluster.AnalyzerManagerCommand, stubModePrefix + "exit:" + strconv.Itoa(tc.code)}})
+			code, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "exit:" + strconv.Itoa(tc.code)}})
 			require.NoError(t, err, "a non-zero exit code is not a runner error")
 			assert.Equal(t, tc.code, code)
-			ran, classifyErr := ClassifyClusterExitCode(code)
+			ran, classifyErr := ClassifyExitCode(code)
 			assert.Equal(t, tc.scannerRan, ran)
 			if tc.errContains == "" {
 				assert.NoError(t, classifyErr)
@@ -150,12 +154,12 @@ func TestClusterRunnerExitCodes(t *testing.T) {
 }
 
 func TestClassifyNotEntitledIsNeverSuccess(t *testing.T) {
-	ran, err := ClassifyClusterExitCode(notEntitledExitCode)
+	ran, err := ClassifyExitCode(jas.NotEntitledExitCode)
 	assert.False(t, ran)
 	assert.Error(t, err)
 }
 
-func TestClusterRunnerEnvArgvAndStdin(t *testing.T) {
+func TestRunnerEnvArgvAndStdin(t *testing.T) {
 	const canary = "CANARY-7f3a9c"
 	t.Setenv("CANARY_OS_ENV", canary)
 	t.Setenv("JFROG_CLI_ENCRYPTION_KEY", canary)
@@ -175,8 +179,8 @@ func TestClusterRunnerEnvArgvAndStdin(t *testing.T) {
 	dumpFile := filepath.Join(t.TempDir(), "dump.txt")
 	// The credentials the scanner does not need must not reach it: password is set next to a token.
 	serverDetails := &config.ServerDetails{Url: "https://platform.example/", XrayUrl: "https://platform.example/xray/", AccessToken: "token-needed", Password: canary, User: "user-" + canary}
-	code, err := runner.Run(context.Background(), cluster.RunRequest{
-		Args:          []string{cluster.AnalyzerManagerCommand, "--output-dir=/out", stubModePrefix + "dump:" + dumpFile},
+	code, err := runner.Run(context.Background(), RunRequest{
+		Args:          []string{amCommand, "--output-dir=/out", stubModePrefix + "dump:" + dumpFile},
 		ServerDetails: serverDetails,
 	})
 	require.NoError(t, err)
@@ -214,25 +218,25 @@ func TestClusterRunnerEnvArgvAndStdin(t *testing.T) {
 	assert.NotContains(t, out.String(), canary)
 }
 
-func TestClusterRunnerArgvLoggedAtDebugOnly(t *testing.T) {
+func TestRunnerArgvLoggedAtDebugOnly(t *testing.T) {
 	var logBuf bytes.Buffer
 	prevLogger := log.GetLogger()
 	defer log.SetLogger(prevLogger)
 	runner, _ := newStubRunner(t)
-	args := []string{cluster.AnalyzerManagerCommand, "--output-dir=/secret-looking-dir", stubModePrefix + "exit:0"}
+	args := []string{amCommand, "--output-dir=/secret-looking-dir", stubModePrefix + "exit:0"}
 
 	log.SetLogger(log.NewLogger(log.INFO, &logBuf))
-	_, err := runner.Run(context.Background(), cluster.RunRequest{Args: args})
+	_, err := runner.Run(context.Background(), RunRequest{Args: args})
 	require.NoError(t, err)
 	assert.NotContains(t, logBuf.String(), "secret-looking-dir")
 
 	log.SetLogger(log.NewLogger(log.DEBUG, &logBuf))
-	_, err = runner.Run(context.Background(), cluster.RunRequest{Args: args})
+	_, err = runner.Run(context.Background(), RunRequest{Args: args})
 	require.NoError(t, err)
 	assert.Contains(t, logBuf.String(), "secret-looking-dir")
 }
 
-func TestClusterRunnerStreamsOutputLive(t *testing.T) {
+func TestRunnerStreamsOutputLive(t *testing.T) {
 	runner, out := newStubRunner(t)
 	release := filepath.Join(t.TempDir(), "release")
 	type result struct {
@@ -241,7 +245,7 @@ func TestClusterRunnerStreamsOutputLive(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		code, err := runner.Run(context.Background(), cluster.RunRequest{Args: []string{cluster.AnalyzerManagerCommand, stubModePrefix + "progress:" + release}})
+		code, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "progress:" + release}})
 		done <- result{code, err}
 	}()
 	// The scanner is still running (waiting for the release file) while its output is already visible.
@@ -259,7 +263,7 @@ func TestClusterRunnerStreamsOutputLive(t *testing.T) {
 	assert.Equal(t, 110, res.code)
 }
 
-func TestClusterRunnerInterrupt(t *testing.T) {
+func TestRunnerInterrupt(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("graceful interrupt of a child process is not supported on Windows")
 	}
@@ -272,7 +276,7 @@ func TestClusterRunnerInterrupt(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		code, err := runner.Run(ctx, cluster.RunRequest{Args: []string{cluster.AnalyzerManagerCommand, stubModePrefix + "interrupt:" + marker}})
+		code, err := runner.Run(ctx, RunRequest{Args: []string{amCommand, stubModePrefix + "interrupt:" + marker}})
 		done <- result{code, err}
 	}()
 	require.Eventually(t, func() bool { _, err := os.Stat(marker + ".started"); return err == nil }, 10*time.Second, 20*time.Millisecond)
@@ -286,7 +290,7 @@ func TestClusterRunnerInterrupt(t *testing.T) {
 	}
 }
 
-func TestClusterRunnerInterruptBoundedWait(t *testing.T) {
+func TestRunnerInterruptBoundedWait(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("graceful interrupt of a child process is not supported on Windows")
 	}
@@ -296,7 +300,7 @@ func TestClusterRunnerInterruptBoundedWait(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := runner.Run(ctx, cluster.RunRequest{Args: []string{cluster.AnalyzerManagerCommand, stubModePrefix + "ignore-interrupt:" + marker}})
+		_, err := runner.Run(ctx, RunRequest{Args: []string{amCommand, stubModePrefix + "ignore-interrupt:" + marker}})
 		done <- err
 	}()
 	require.Eventually(t, func() bool { _, err := os.Stat(marker + ".started"); return err == nil }, 10*time.Second, 20*time.Millisecond)
@@ -309,64 +313,50 @@ func TestClusterRunnerInterruptBoundedWait(t *testing.T) {
 	}
 }
 
-func TestClusterRunnerStartFailure(t *testing.T) {
-	runner := &ClusterRunner{AnalyzerManagerPath: filepath.Join(t.TempDir(), "missing"), Output: &bytes.Buffer{}}
-	_, err := runner.Run(context.Background(), cluster.RunRequest{Args: []string{cluster.AnalyzerManagerCommand}})
+func TestRunnerStartFailure(t *testing.T) {
+	runner := &AnalyzerManagerRunner{AnalyzerManagerPath: filepath.Join(t.TempDir(), "missing"), Output: &bytes.Buffer{}}
+	_, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand}})
 	assert.Error(t, err)
 }
 
-func TestCheckClusterAnalyzerManagerVersion(t *testing.T) {
+func TestCheckAnalyzerManagerVersion(t *testing.T) {
+	// An empty pin means "not pinned": the default version is selected.
+	t.Setenv(jas.JfrogCliAnalyzerManagerVersionEnvVariable, "")
+	defaultVersion := jas.GetAnalyzerManagerVersion()
 	testCases := []struct {
 		version string
 		wantErr bool
 	}{
-		{version: lastUnencryptedAnalyzerManagerVersion, wantErr: true},
-		{version: defaultAnalyzerManagerVersion, wantErr: defaultAnalyzerManagerVersionTooOldForCluster()},
-		{version: MinClusterAnalyzerManagerVersion},
+		{version: "1.60.0", wantErr: true},
+		{version: defaultVersion, wantErr: !version.NewVersion(defaultVersion).AtLeast(MinAnalyzerManagerVersion)},
+		{version: MinAnalyzerManagerVersion},
 		{version: "99.0.0"},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.version, func(t *testing.T) {
-			err := CheckClusterAnalyzerManagerVersion(tc.version)
+			err := CheckAnalyzerManagerVersion(tc.version)
 			if !tc.wantErr {
 				assert.NoError(t, err)
 				return
 			}
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), MinClusterAnalyzerManagerVersion)
+			assert.Contains(t, err.Error(), MinAnalyzerManagerVersion)
 		})
 	}
 }
 
-func TestClusterAnalyzerManagerVersionUsesPin(t *testing.T) {
-	t.Setenv(jfrogCliAnalyzerManagerVersionEnvVariable, "99.1.0")
-	assert.NoError(t, CheckClusterAnalyzerManagerVersion(GetAnalyzerManagerVersion()))
-	t.Setenv(jfrogCliAnalyzerManagerVersionEnvVariable, "")
+func TestAnalyzerManagerVersionUsesPin(t *testing.T) {
+	t.Setenv(jas.JfrogCliAnalyzerManagerVersionEnvVariable, "99.1.0")
+	assert.NoError(t, CheckAnalyzerManagerVersion(jas.GetAnalyzerManagerVersion()))
+	t.Setenv(jas.JfrogCliAnalyzerManagerVersionEnvVariable, "")
 }
 
-// Compile-time check that the runner satisfies the contract of package cluster.
-var _ cluster.Runner = (*ClusterRunner)(nil)
+// Compile-time check that the runner satisfies the Runner contract.
+var _ Runner = (*AnalyzerManagerRunner)(nil)
 
-func defaultAnalyzerManagerVersionTooOldForCluster() bool {
-	return !version.NewVersion(defaultAnalyzerManagerVersion).AtLeast(MinClusterAnalyzerManagerVersion)
-}
-
-func TestCheckClusterScanPrerequisites(t *testing.T) {
-	yes := func() (bool, error) { return true, nil }
-	no := func() (bool, error) { return false, nil }
-	assert.NoError(t, checkClusterScanPrerequisites("3.155.0", yes))
-	assert.NoError(t, checkClusterScanPrerequisites("3.200.1", yes))
-	err := checkClusterScanPrerequisites("3.154.9", yes)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "3.155.0")
-	err = checkClusterScanPrerequisites("3.155.0", no)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not entitled")
-}
-
-func TestClusterRunnerSanitizesChildOutput(t *testing.T) {
+func TestRunnerSanitizesChildOutput(t *testing.T) {
 	runner, out := newStubRunner(t)
-	code, err := runner.Run(context.Background(), cluster.RunRequest{Args: []string{cluster.AnalyzerManagerCommand, stubModePrefix + "hostile"}})
+	code, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "hostile"}})
 	require.NoError(t, err)
 	assert.Equal(t, 0, code)
 	got := out.String()
@@ -381,9 +371,9 @@ func TestClusterRunnerSanitizesChildOutput(t *testing.T) {
 	assert.Contains(t, got, "\n", "lines stay separated")
 }
 
-func TestClusterRunnerTruncatesLongOutputLine(t *testing.T) {
+func TestRunnerTruncatesLongOutputLine(t *testing.T) {
 	runner, out := newStubRunner(t)
-	_, err := runner.Run(context.Background(), cluster.RunRequest{Args: []string{cluster.AnalyzerManagerCommand, stubModePrefix + "longline"}})
+	_, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "longline"}})
 	require.NoError(t, err)
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	require.Len(t, lines, 2)

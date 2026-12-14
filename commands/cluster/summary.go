@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/jfrog/jfrog-cli-security/utils"
 )
 
 const (
@@ -73,7 +75,7 @@ func notMeasuredEntries(raw json.RawMessage) []string {
 				text = string(item)
 			}
 		}
-		out = append(out, Sanitize(text))
+		out = append(out, utils.Sanitize(text))
 	}
 	return out
 }
@@ -125,13 +127,13 @@ func readSummary(outputDir string, allowIncomplete bool) (*Summary, error) {
 		switch status {
 		case StatusOK, StatusUnreachable, StatusFailed:
 		default:
-			return nil, fmt.Errorf("unknown cluster status %q in the scanner summary", Sanitize(status))
+			return nil, fmt.Errorf("unknown cluster status %q in the scanner summary", utils.Sanitize(status))
 		}
 		result := ClusterResult{
-			Context:     Sanitize(rawString(rc.Context)),
-			ClusterName: Sanitize(rawString(rc.ClusterName)),
+			Context:     utils.Sanitize(rawString(rc.Context)),
+			ClusterName: utils.Sanitize(rawString(rc.ClusterName)),
 			Status:      status,
-			ReasonCode:  Sanitize(rawString(rc.ReasonCode)),
+			ReasonCode:  utils.Sanitize(rawString(rc.ReasonCode)),
 			File:        file,
 			SHA256:      sha,
 			NotMeasured: notMeasuredEntries(rc.NotMeasured),
@@ -157,7 +159,7 @@ func parseSchemaMajor(raw json.RawMessage) (int, error) {
 	majorText, _, _ := strings.Cut(text, ".")
 	major, err := strconv.Atoi(majorText)
 	if err != nil || major < 0 {
-		return 0, fmt.Errorf("invalid scanner summary schemaVersion %q", Sanitize(text))
+		return 0, fmt.Errorf("invalid scanner summary schemaVersion %q", utils.Sanitize(text))
 	}
 	return major, nil
 }
@@ -214,9 +216,9 @@ func ReadCbomFile(c ClusterResult) ([]byte, error) {
 	return readVerified(c.Path, c.SHA256)
 }
 
-// readRegularFile reads a regular, non-symlink file of at most limit bytes. It opens first (no symlink follow, no
-// blocking on FIFOs) and then verifies the opened handle is the regular file Lstat saw, so a swap between the check
-// and the open cannot redirect the read.
+// readRegularFile reads a regular, non-symlink file of at most limit bytes. Lstat rejects symlinks and FIFOs before
+// the open (so the open cannot block on a FIFO), then the opened handle is verified to be the regular file Lstat saw
+// (os.SameFile), so a swap of the path between the check and the open cannot redirect the read.
 func readRegularFile(path string, limit int64) ([]byte, error) {
 	linfo, err := os.Lstat(path)
 	if err != nil {
@@ -225,7 +227,7 @@ func readRegularFile(path string, limit int64) ([]byte, error) {
 	if !linfo.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
 	}
-	f, err := openNoFollow(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}

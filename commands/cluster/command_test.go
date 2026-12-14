@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
+	"github.com/jfrog/jfrog-cli-security/cbom"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/jfrog/jfrog-client-go/xsc/services"
 	"github.com/stretchr/testify/assert"
@@ -121,7 +122,7 @@ type fakeRunner struct {
 	t        *testing.T
 }
 
-func (f *fakeRunner) Run(ctx context.Context, req RunRequest) (int, error) {
+func (f *fakeRunner) Run(ctx context.Context, req cbom.RunRequest) (int, error) {
 	f.calls++
 	f.args = req.Args
 	dir := ""
@@ -139,18 +140,13 @@ func (f *fakeRunner) Run(ctx context.Context, req RunRequest) (int, error) {
 	return f.exitCode, f.err
 }
 
+// fakePrereqs replaces the network part of the command (Xray check, Analyzer Manager download).
 type fakePrereqs struct {
 	prepareErr error
 	prepared   int
 }
 
 func (f *fakePrereqs) Prepare(context.Context) error { f.prepared++; return f.prepareErr }
-func (f *fakePrereqs) ClassifyExitCode(code int) (bool, error) {
-	if code == 0 || (code >= 110 && code <= 114) {
-		return true, nil
-	}
-	return false, fmt.Errorf("analyzer manager exit code %d", code)
-}
 
 type countingUploader struct {
 	mu    sync.Mutex
@@ -192,7 +188,7 @@ func (h *harness) run(ctx context.Context, params *Params, up Uploader) error {
 	if params.OutputDir == "" {
 		params.OutputDir = h.outputDir
 	}
-	return NewScanCommand(params).SetRunner(h.runner).SetUploader(up).SetPrerequisites(h.prereqs).SetStdout(h.stdout).Run(ctx)
+	return NewScanCommand(params).SetRunner(h.runner).SetUploader(up).SetPrepare(h.prereqs.Prepare).SetStdout(h.stdout).Run(ctx)
 }
 
 func (h *harness) report(t *testing.T) *Report {
@@ -449,7 +445,7 @@ func TestRunProgressOnStderrAndStdoutIsOneDocument(t *testing.T) {
 
 func TestRunValidatesFirstNoPrerequisiteCheck(t *testing.T) {
 	h := newHarness(t)
-	err := NewScanCommand(&Params{}).SetRunner(h.runner).SetUploader(&countingUploader{}).SetPrerequisites(h.prereqs).Run(context.Background())
+	err := NewScanCommand(&Params{}).SetRunner(h.runner).SetUploader(&countingUploader{}).SetPrepare(h.prereqs.Prepare).Run(context.Background())
 	require.Error(t, err)
 	assert.Zero(t, h.prereqs.prepared)
 	assert.Zero(t, h.runner.calls)

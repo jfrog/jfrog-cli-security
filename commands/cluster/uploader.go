@@ -178,7 +178,7 @@ func (u *XrayUploader) Upload(ctx context.Context, c ClusterResult) UploadResult
 			return u.successResult(c, resp, params)
 		}
 		lastReason = classifyUploadError(err)
-		log.Debug(fmt.Sprintf("Upload attempt %d failed (%s): %s", attempt, lastReason, Sanitize(err.Error())))
+		log.Debug(fmt.Sprintf("Upload attempt %d failed (%s): %s", attempt, lastReason, utils.Sanitize(err.Error())))
 		if lastReason != ReasonRateLimited {
 			return UploadResult{ReasonCode: lastReason}
 		}
@@ -220,7 +220,7 @@ func (u *XrayUploader) attempt(ctx context.Context, params services.UploadScanCd
 }
 
 func (u *XrayUploader) successResult(c ClusterResult, resp *services.UploadScanCdxResponse, params services.UploadScanCdxParams) UploadResult {
-	result := UploadResult{Uploaded: true, Repo: Sanitize(resp.Repository), Path: SanitizeText(resp.Path, maxPrintedTextRunes)}
+	result := UploadResult{Uploaded: true, Repo: utils.Sanitize(resp.Repository), Path: utils.SanitizeText(resp.Path, utils.MaxPrintedTextRunes)}
 	if resp.Path == "" || u.serverDetails == nil || u.serverDetails.Url == "" {
 		return result
 	}

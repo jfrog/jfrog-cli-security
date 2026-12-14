@@ -1,16 +1,12 @@
 package cluster
 
 // This file is the contract between the cluster scan tasks:
-//   - T2 implements Runner (Analyzer Manager passthrough, in package jas).
+//   - T2 implements the Analyzer Manager passthrough runner (package cbom).
 //   - T3 implements SummaryReader (summary.json reader, file validation and sanitiser).
 //   - T4 implements Uploader and the orchestration that uses all three.
 // Keep these signatures stable; change them only together with the tasks that implement them.
 
-import (
-	"context"
-
-	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
-)
+import "context"
 
 // Status values of a cluster in the scanner summary. Unknown values must be treated as an error by the reader.
 const (
@@ -18,23 +14,6 @@ const (
 	StatusUnreachable = "unreachable"
 	StatusFailed      = "failed"
 )
-
-// RunRequest is what a Runner needs to start the scanner.
-type RunRequest struct {
-	// Args is the Analyzer Manager argument list after the binary name, starting with AnalyzerManagerCommand.
-	// Built by BuildAnalyzerManagerArgs. It contains --output-dir. Log it at Debug level only.
-	Args []string
-	// ServerDetails are the Platform credentials Analyzer Manager needs (entitlement check). May be nil in tests.
-	ServerDetails *config.ServerDetails
-}
-
-// Runner runs the Analyzer Manager cluster-cbom command and returns its raw exit code.
-// The error is non-nil only when the process could not be started or waited for; a non-zero exit code is not an error.
-// Stdout and stderr of the scanner must go to the CLI stderr, stdin must be closed.
-// On ctx cancellation the runner waits (bounded) for the process, then returns its exit code.
-type Runner interface {
-	Run(ctx context.Context, req RunRequest) (exitCode int, err error)
-}
 
 // ClusterResult is one entry of the scanner summary.json. Every string is already sanitised for printing,
 // except File and SHA256 which are only meaningful through Path.
@@ -88,16 +67,6 @@ type UploadResult struct {
 // It never returns an error for an upload failure: that is reported in UploadResult.
 type Uploader interface {
 	Upload(ctx context.Context, cluster ClusterResult) UploadResult
-}
-
-// Prerequisites are the checks and the scanner setup that live outside this package (package jas imports this one).
-type Prerequisites interface {
-	// Prepare checks entitlement, the Xray version and the Analyzer Manager version, and downloads the Analyzer Manager.
-	// It runs before any scan; the error names the missing prerequisite.
-	Prepare(ctx context.Context) error
-	// ClassifyExitCode maps the Analyzer Manager exit code: scannerRan is true when summary.json must be read,
-	// otherwise err is a specific hard error. Exit code 31 (not entitled) is never success.
-	ClassifyExitCode(exitCode int) (scannerRan bool, err error)
 }
 
 // IncompleteSummaryReader is optionally implemented by a SummaryReader. ReadIncomplete accepts a summary written

@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
+	"github.com/jfrog/jfrog-cli-security/cbom"
 	"github.com/jfrog/jfrog-cli-security/commands/cluster"
-	"github.com/jfrog/jfrog-cli-security/jas"
 	"github.com/jfrog/jfrog-client-go/xsc/services"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -58,22 +58,15 @@ func runStub(args []string) int {
 	return 110
 }
 
-// stubRunner runs the real jas.ClusterRunner against the test binary acting as the Analyzer Manager.
+// stubRunner runs the real cbom.AnalyzerManagerRunner against the test binary acting as the Analyzer Manager.
 type stubRunner struct {
-	runner  *jas.ClusterRunner
+	runner  *cbom.AnalyzerManagerRunner
 	fixture string
 }
 
-func (s stubRunner) Run(ctx context.Context, req cluster.RunRequest) (int, error) {
+func (s stubRunner) Run(ctx context.Context, req cbom.RunRequest) (int, error) {
 	req.Args = append(append([]string{}, req.Args...), stubFixturePrefix+s.fixture)
 	return s.runner.Run(ctx, req)
-}
-
-type prereqs struct{}
-
-func (prereqs) Prepare(context.Context) error { return nil }
-func (prereqs) ClassifyExitCode(code int) (bool, error) {
-	return jas.ClassifyClusterExitCode(code)
 }
 
 func TestEndToEndWithAnalyzerManagerStub(t *testing.T) {
@@ -96,9 +89,9 @@ func TestEndToEndWithAnalyzerManagerStub(t *testing.T) {
 	outDir := t.TempDir()
 	uploader := cluster.NewXrayUploader(&config.ServerDetails{Url: "https://platform.example.com/", XrayUrl: srv.URL + "/"})
 	cmd := cluster.NewScanCommand(&cluster.Params{Cbom: true, OutputDir: outDir}).
-		SetRunner(stubRunner{runner: &jas.ClusterRunner{AnalyzerManagerPath: exe, Output: &progress, InterruptGracePeriod: 5 * time.Second}, fixture: filepath.Join("testdata", "ok")}).
+		SetRunner(stubRunner{runner: &cbom.AnalyzerManagerRunner{AnalyzerManagerPath: exe, Output: &progress, InterruptGracePeriod: 5 * time.Second}, fixture: filepath.Join("testdata", "ok")}).
 		SetUploader(uploader).
-		SetPrerequisites(prereqs{}).
+		SetPrepare(func(context.Context) error { return nil }).
 		SetStdout(&stdout)
 	require.NoError(t, cmd.Run(context.Background()))
 
@@ -124,7 +117,7 @@ func TestEndToEndAnalyzerManagerNotEntitledIsHardError(t *testing.T) {
 	cmd := cluster.NewScanCommand(&cluster.Params{Cbom: true, OutputDir: t.TempDir()}).
 		SetRunner(exitRunner{}).
 		SetUploader(failingUploader{t}).
-		SetPrerequisites(prereqs{}).
+		SetPrepare(func(context.Context) error { return nil }).
 		SetStdout(&stdout)
 	err := cmd.Run(context.Background())
 	require.Error(t, err)
@@ -135,7 +128,7 @@ func TestEndToEndAnalyzerManagerNotEntitledIsHardError(t *testing.T) {
 // exitRunner reports Analyzer Manager exit code 31 (not entitled), which must never be success.
 type exitRunner struct{}
 
-func (exitRunner) Run(context.Context, cluster.RunRequest) (int, error) {
+func (exitRunner) Run(context.Context, cbom.RunRequest) (int, error) {
 	return 31, nil
 }
 

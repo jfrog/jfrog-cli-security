@@ -95,7 +95,7 @@ func TestDownloadAnalyzerManagerIfNeeded(t *testing.T) {
 			}))
 			defer mockServer.Close()
 			t.Setenv(coreutils.HomeDir, t.TempDir())
-			t.Setenv(jfrogCliAnalyzerManagerVersionEnvVariable, testCase.pinnedVersion)
+			t.Setenv(JfrogCliAnalyzerManagerVersionEnvVariable, testCase.pinnedVersion)
 			serverDetails := &config.ServerDetails{ArtifactoryUrl: mockServer.URL + "/artifactory/", XrayUrl: mockServer.URL + "/xray/"}
 
 			analyzerManagerVersion, err := DownloadAnalyzerManagerIfNeeded("releases-remote", serverDetails, "", 0)
