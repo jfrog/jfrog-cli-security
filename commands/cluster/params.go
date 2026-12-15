@@ -2,6 +2,7 @@ package cluster
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -54,6 +55,26 @@ func (p *Params) Validate() error {
 	if p.AllContexts && p.Context != "" {
 		return errorutils.CheckErrorf("--%s and --%s cannot be used together", AllContextsFlag, ContextFlag)
 	}
+	if err := validatePatterns(IncludeFlag, p.Include); err != nil {
+		return err
+	}
+	if err := validatePatterns(ExcludeFlag, p.Exclude); err != nil {
+		return err
+	}
+	if p.Jobs != "" && !p.AllContexts {
+		return errorutils.CheckErrorf("--%s can be used only together with --%s", JobsFlag, AllContextsFlag)
+	}
+	if p.APIServer != "" && p.AllContexts {
+		return errorutils.CheckErrorf("--%s and --%s cannot be used together", APIServerFlag, AllContextsFlag)
+	}
+	for flag, value := range map[string]string{ClusterTimeoutFlag: p.ClusterTimeout, ProbeTimeoutFlag: p.ProbeTimeout} {
+		if value == "" {
+			continue
+		}
+		if n, err := strconv.Atoi(value); err != nil || n < 1 {
+			return errorutils.CheckErrorf("invalid value for --%s: %q, must be a positive integer", flag, utils.Sanitize(value))
+		}
+	}
 	switch p.Format {
 	case "", FormatTable, FormatJSON:
 	default:
@@ -62,6 +83,16 @@ func (p *Params) Validate() error {
 	if p.Jobs != "" {
 		if jobs, err := strconv.Atoi(p.Jobs); err != nil || jobs < 1 {
 			return errorutils.CheckErrorf("invalid value for --%s: %q, must be a positive number", JobsFlag, p.Jobs)
+		}
+	}
+	return nil
+}
+
+// validatePatterns checks that every item of a repeatable regex flag compiles as a Go regular expression.
+func validatePatterns(flag string, patterns []string) error {
+	for _, pattern := range patterns {
+		if _, err := regexp.Compile(pattern); err != nil {
+			return errorutils.CheckErrorf("invalid regular expression %q in --%s: %s", utils.Sanitize(pattern), flag, utils.Sanitize(err.Error()))
 		}
 	}
 	return nil
@@ -80,8 +111,13 @@ func BuildAnalyzerManagerArgs(p *Params, outputDir string) []string {
 	if p.AllContexts {
 		args = append(args, "--"+AllContextsFlag)
 	}
-	add(IncludeFlag, strings.Join(p.Include, ","))
-	add(ExcludeFlag, strings.Join(p.Exclude, ","))
+	// The scanner's --include and --exclude are repeatable: one flag per item.
+	for _, pattern := range p.Include {
+		add(IncludeFlag, pattern)
+	}
+	for _, pattern := range p.Exclude {
+		add(ExcludeFlag, pattern)
+	}
 	add(JobsFlag, p.Jobs)
 	add(ClusterTimeoutFlag, p.ClusterTimeout)
 	if p.NoProbe {

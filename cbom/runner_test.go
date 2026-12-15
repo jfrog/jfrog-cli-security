@@ -67,8 +67,12 @@ func runAnalyzerManagerStub(args []string) int {
 		_, _ = os.Stderr.WriteString("err:" + hostile + "\nerr-tail:partial")
 		_, _ = os.Stdout.WriteString("out:" + hostile + "\nout-tail:partial")
 		return 0
+	case "routing":
+		_, _ = os.Stderr.WriteString("[3/12] prod-eu: scanning\n")
+		_, _ = os.Stdout.WriteString("report-line\n")
+		return 0
 	case "blank":
-		_, _ = os.Stdout.WriteString("scanner-line-1\n\n   \nscanner-line-2\n\n")
+		_, _ = os.Stderr.WriteString("scanner-line-1\n\n   \nscanner-line-2\n\n")
 		return 0
 	case "longline":
 		_, _ = os.Stdout.WriteString(strings.Repeat("a", 20000) + "\nnext\n")
@@ -173,6 +177,12 @@ func TestRunnerEnvArgvAndStdin(t *testing.T) {
 	t.Setenv("AWS_PROFILE", "aws-allowed")
 	t.Setenv("HTTPS_PROXY", "http://proxy-allowed:3128")
 	t.Setenv("AZURE_CLIENT_ID", "azure-allowed")
+	t.Setenv("JFROG_CLI_LOG_LEVEL", canary)
+	t.Setenv("AM_LOG_LEVEL", canary)
+	t.Setenv("JF_TOKEN", canary)
+	for _, name := range []string{"USER", "LOGNAME", "LANG", "TZ", "PATHEXT", "GOOGLE_APPLICATION_CREDENTIALS", "USE_GKE_GCLOUD_AUTH_PLUGIN", "LC_ALL", "OCI_CLI_PROFILE", "XDG_RUNTIME_DIR", "http_proxy", "no_proxy", "APPDATA", "LOCALAPPDATA", "SYSTEMDRIVE", "COMSPEC", "HOMEDRIVE", "HOMEPATH", "USERNAME", "CLOUDSDK_CORE_PROJECT"} {
+		t.Setenv(name, "allowed-"+name)
+	}
 
 	var logBuf bytes.Buffer
 	prevLogger := log.GetLogger()
@@ -201,6 +211,9 @@ func TestRunnerEnvArgvAndStdin(t *testing.T) {
 	assert.Contains(t, envPart, "AWS_PROFILE=aws-allowed")
 	assert.Contains(t, envPart, "HTTPS_PROXY=http://proxy-allowed:3128")
 	assert.Contains(t, envPart, "AZURE_CLIENT_ID=azure-allowed")
+	for _, name := range []string{"USER", "LOGNAME", "LANG", "TZ", "PATHEXT", "GOOGLE_APPLICATION_CREDENTIALS", "USE_GKE_GCLOUD_AUTH_PLUGIN", "LC_ALL", "OCI_CLI_PROFILE", "XDG_RUNTIME_DIR", "http_proxy", "no_proxy", "APPDATA", "LOCALAPPDATA", "SYSTEMDRIVE", "COMSPEC", "HOMEDRIVE", "HOMEPATH", "USERNAME", "CLOUDSDK_CORE_PROJECT"} {
+		assert.Contains(t, "\n"+envPart+"\n", "\n"+name+"=allowed-"+name+"\n")
+	}
 	assert.Contains(t, envPart, "JF_TOKEN=token-needed")
 	assert.Contains(t, envPart, "JF_PLATFORM_URL=https://platform.example/")
 	assert.Contains(t, envPart, "JF_PLATFORM_XRAY_URL=https://platform.example/xray/")
@@ -412,12 +425,29 @@ func TestRunnerWithoutOutputLogsSanitisedLinesThroughTheLogger(t *testing.T) {
 			scannerLines = append(scannerLines, l)
 		}
 	}
-	require.Len(t, scannerLines, 4, "two streams, each a hostile line and a partial tail: %q", got)
+	require.Len(t, scannerLines, 2, "only stderr lines (a hostile line and a partial tail) are Info: %q", got)
 	for _, l := range scannerLines {
 		assert.Contains(t, l, "[Info]", "lines carry the CLI logger prefix")
 	}
 	assert.Contains(t, got, "err-tail:partial")
-	assert.Contains(t, got, "out-tail:partial")
+	assert.NotContains(t, got, "out-tail:partial", "scanner stdout is Debug")
+}
+
+func TestRunnerRoutesStderrToInfoAndStdoutToDebug(t *testing.T) {
+	runner, _ := newStubRunner(t)
+	runner.Output = nil
+	logs := captureLogger(t, log.INFO)
+	_, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "routing"}})
+	require.NoError(t, err)
+	assert.Contains(t, logs.String(), "[Info] [3/12] prod-eu: scanning")
+	assert.NotContains(t, logs.String(), "report-line")
+
+	logs = captureLogger(t, log.DEBUG)
+	_, err = runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "routing"}})
+	require.NoError(t, err)
+	assert.Contains(t, logs.String(), "[Debug] report-line")
+	assert.NotContains(t, logs.String(), "[Info] report-line")
+	assert.NotContains(t, logs.String(), "[Debug] [3/12]")
 }
 
 func TestRunnerLoggerDropsEmptyLinesAndRespectsLogLevel(t *testing.T) {

@@ -258,7 +258,7 @@ func TestRunAllContextsUploadsEveryCluster(t *testing.T) {
 	require.NoError(t, h.run(context.Background(), params, xray.uploader(t)))
 	args := strings.Join(h.runner.args, " ")
 	assert.Contains(t, args, "--all-contexts")
-	assert.Contains(t, args, "--include=a,b,c")
+	assert.Contains(t, args, "--include=a --include=b --include=c")
 	assert.Contains(t, args, "--exclude=x")
 	assert.Len(t, xray.posted(), 3)
 	assert.Len(t, h.report(t).Clusters, 3)

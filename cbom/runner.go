@@ -23,15 +23,16 @@ import (
 const defaultInterruptGracePeriod = 30 * time.Second
 
 // Environment variables that are passed to the scanner, besides the JFrog ones. Nothing else of the CLI environment is.
+// The list follows the scanner's own retain list, so kubeconfig exec/auth-provider plugins (aws, gcloud, az, oci) keep working.
+// The Analyzer Manager scrubs the JF_, JFROG_, AM_ and ARTIFACTORY_ prefixes from the scanner environment.
 var (
 	envAllowedNames = []string{
-		"HOME", "USERPROFILE", "PATH", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP", "KUBECONFIG",
-		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
-		"SSL_CERT_FILE", "SSL_CERT_DIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME",
-		// Needed by kubeconfig exec/auth-provider plugins.
-		"AZURE_CONFIG_DIR", "CLOUDSDK_CONFIG",
+		"HOME", "USER", "USERNAME", "LOGNAME", "PATH", "PATHEXT", "KUBECONFIG", "LANG", "TZ", "TMPDIR", "TEMP", "TMP",
+		"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR",
+		"GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_CONFIG", "USE_GKE_GCLOUD_AUTH_PLUGIN",
+		"APPDATA", "LOCALAPPDATA", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "HOMEDRIVE", "HOMEPATH",
 	}
-	envAllowedPrefixes = []string{"AWS_", "AZURE_", "GOOGLE_", "GCLOUD_", "CLOUDSDK_", "GKE_"}
+	envAllowedPrefixes = []string{"AWS_", "AZURE_", "CLOUDSDK_", "GOOGLE_", "LC_", "OCI_", "XDG_", "GCLOUD_", "GKE_"}
 )
 
 // RunRequest is what a Runner needs to start the scanner.
@@ -57,7 +58,7 @@ type AnalyzerManagerRunner struct {
 	// AnalyzerManagerPath overrides the located Analyzer Manager executable (tests).
 	AnalyzerManagerPath string
 	// Output receives the sanitised scanner stdout and stderr lines. When nil, each line goes through the CLI logger
-	// (Info level, stderr): stdout is reserved for the summary.
+	// (stderr; the scanner progress on its stderr at Info level, its own stdout report at Debug level): stdout is reserved for the summary.
 	Output io.Writer
 	// InterruptGracePeriod is how long the scanner may take to stop after an interrupt before it is killed.
 	InterruptGracePeriod time.Duration
@@ -94,7 +95,7 @@ func (r *AnalyzerManagerRunner) Run(ctx context.Context, req RunRequest) (exitCo
 	cmd.Stdin = nil
 	// The scanner echoes cluster-derived text, so everything it prints is sanitised line by line before it reaches the terminal.
 	sink := &sanitizedSink{out: r.Output}
-	stdoutWriter, stderrWriter := &sanitizingLineWriter{sink: sink}, &sanitizingLineWriter{sink: sink}
+	stdoutWriter, stderrWriter := &sanitizingLineWriter{sink: sink}, &sanitizingLineWriter{sink: sink, progress: true}
 	defer func() {
 		stdoutWriter.Flush()
 		stderrWriter.Flush()
