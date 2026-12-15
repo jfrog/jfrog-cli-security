@@ -139,6 +139,12 @@ func TestRunTableWithoutLinkShowsRepositoryAndPath(t *testing.T) {
 	assert.Contains(t, h.stdout.String(), "Links:\n  ctx-prod: "+ResultsRepoName+"/p/prod.cdx.json\n")
 }
 
+func TestRunTableSeparatesLinksWithBlankLine(t *testing.T) {
+	h := newHarness(t, okCluster("prod"), okCluster("stage"))
+	require.NoError(t, h.run(context.Background(), &Params{Format: FormatTable}, linkUploader{}))
+	assert.Contains(t, h.stdout.String(), "\nLinks:\n  ctx-prod: "+ResultsRepoName+"/p/prod.cdx.json\n\n  ctx-stage: "+ResultsRepoName+"/p/stage.cdx.json\n\nTotal:")
+}
+
 func TestRunTableOmitsLinksWhenNothingToShow(t *testing.T) {
 	// A failed scan is not uploaded: no link and no repository/path.
 	h := newHarness(t, fakeCluster{context: "ctx-dev", name: "dev", status: StatusFailed, reason: "scan-error"})

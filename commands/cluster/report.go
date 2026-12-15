@@ -135,7 +135,7 @@ func writeTableReport(w io.Writer, report *Report, failures []string) error {
 		b.WriteString("\nNot measured:\n" + strings.Join(notMeasured, "\n") + "\n")
 	}
 	if len(links) > 0 {
-		b.WriteString("\nLinks:\n" + strings.Join(links, "\n") + "\n")
+		b.WriteString("\nLinks:\n" + strings.Join(links, "\n\n") + "\n")
 	}
 	fmt.Fprintf(&b, "\nTotal: %d cluster(s): %d scanned (%d partial), %d scan failed, %d unreachable; %d uploaded, %d upload failed.\n",
 		len(report.Clusters), scanned, partial, scanFailed, unreachable, uploaded, uploadFailed)

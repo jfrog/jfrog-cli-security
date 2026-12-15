@@ -13,20 +13,25 @@ import (
 const maxOutputLineLength = 8 * 1024
 
 // sanitizedSink serialises the writes of the stdout and stderr line writers to the shared output. With a nil out each
-// sanitised line goes through the CLI logger at Info level (timestamp and level prefix, JFROG_CLI_LOG_LEVEL respected,
-// stderr only), and empty lines are dropped; with a writer, lines are written to it with a trailing newline.
+// sanitised line goes through the CLI logger (timestamp and level prefix, JFROG_CLI_LOG_LEVEL respected, stderr only),
+// and empty lines are dropped. Scanner stderr carries the progress lines and is logged at Info; scanner stdout is its own
+// report, which duplicates the CLI summary, and is logged at Debug; with a writer, lines are written to it with a trailing newline.
 type sanitizedSink struct {
 	mu  sync.Mutex
 	out io.Writer
 }
 
 // writeLine receives one sanitised line without its trailing newline.
-func (s *sanitizedSink) writeLine(line string) {
+func (s *sanitizedSink) writeLine(line string, progress bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.out == nil {
 		if strings.TrimSpace(line) != "" {
-			log.Info(line)
+			if progress {
+				log.Info(line)
+			} else {
+				log.Debug(line)
+			}
 		}
 		return
 	}
@@ -39,8 +44,10 @@ func (s *sanitizedSink) writeLine(line string) {
 // line is emitted by Flush, or cut with an ellipsis when it exceeds maxOutputLineLength.
 type sanitizingLineWriter struct {
 	sink *sanitizedSink
-	mu   sync.Mutex
-	buf  []byte
+	// progress marks the scanner stderr stream (Info level when logged); the stdout stream is logged at Debug.
+	progress bool
+	mu       sync.Mutex
+	buf      []byte
 	// skipping is set after an over-long line was emitted: the rest of that line is dropped.
 	skipping bool
 }
@@ -80,5 +87,5 @@ func (w *sanitizingLineWriter) Flush() {
 func (w *sanitizingLineWriter) emit(suffix string) {
 	line := utils.SanitizeText(string(w.buf), maxOutputLineLength) + suffix
 	w.buf = w.buf[:0]
-	w.sink.writeLine(line)
+	w.sink.writeLine(line, w.progress)
 }

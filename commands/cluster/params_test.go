@@ -23,6 +23,17 @@ func TestParamsValidate(t *testing.T) {
 		{name: "context and all-contexts", params: Params{Cbom: true, AllContexts: true, Context: "a"}, wantErr: "cannot be used together"},
 		{name: "bad jobs", params: Params{Cbom: true, Jobs: "zero"}, wantErr: "--jobs"},
 		{name: "zero jobs", params: Params{Cbom: true, Jobs: "0"}, wantErr: "--jobs"},
+		{name: "jobs without all-contexts", params: Params{Cbom: true, Jobs: "2"}, wantErr: "--jobs can be used only together with --all-contexts"},
+		{name: "jobs with all-contexts", params: Params{Cbom: true, AllContexts: true, Jobs: "2"}},
+		{name: "api-server with all-contexts", params: Params{Cbom: true, AllContexts: true, APIServer: "https://k"}, wantErr: "--api-server"},
+		{name: "api-server alone", params: Params{Cbom: true, APIServer: "https://k"}},
+		{name: "bad cluster-timeout", params: Params{Cbom: true, ClusterTimeout: "abc"}, wantErr: "--cluster-timeout"},
+		{name: "zero cluster-timeout", params: Params{Cbom: true, ClusterTimeout: "0"}, wantErr: "--cluster-timeout"},
+		{name: "good cluster-timeout", params: Params{Cbom: true, ClusterTimeout: "30"}},
+		{name: "negative probe-timeout", params: Params{Cbom: true, ProbeTimeout: "-1"}, wantErr: "--probe-timeout"},
+		{name: "good probe-timeout", params: Params{Cbom: true, ProbeTimeout: "5"}},
+		{name: "bad include regex", params: Params{Cbom: true, AllContexts: true, Include: []string{"ok", "(unclosed"}}, wantErr: `"(unclosed"`},
+		{name: "bad exclude regex", params: Params{Cbom: true, AllContexts: true, Exclude: []string{"[a-"}}, wantErr: `"[a-"`},
 		{name: "format table", params: Params{Cbom: true, Format: "table"}},
 		{name: "format json", params: Params{Cbom: true, Format: "json"}},
 		{name: "format unknown", params: Params{Cbom: true, Format: "xml"}, wantErr: "--format"},
@@ -49,6 +60,10 @@ func TestBuildAnalyzerManagerArgs(t *testing.T) {
 
 	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, AllContexts: true, Include: []string{"prod"}, Exclude: []string{"prod-2"}, Jobs: "2", NoProbe: true}, "/out")
 	assert.Equal(t, []string{"cluster-cbom", "--all-contexts", "--include=prod", "--exclude=prod-2", "--jobs=2", "--no-probe", "--output-dir=/out"}, args)
+
+	// --include and --exclude are repeatable scanner flags: one flag per item.
+	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, AllContexts: true, Include: []string{"prod", "stage"}, Exclude: []string{"dev"}}, "/out")
+	assert.Equal(t, []string{"cluster-cbom", "--all-contexts", "--include=prod", "--include=stage", "--exclude=dev", "--output-dir=/out"}, args)
 
 	// --format is a CLI-side output option: it is never forwarded to the Analyzer Manager.
 	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, Format: FormatJSON}, "/out")
