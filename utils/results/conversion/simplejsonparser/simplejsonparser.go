@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/CycloneDX/cyclonedx-go"
+	"github.com/jfrog/gofrog/datastructures"
 	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-cli-security/utils/formats"
 	"github.com/jfrog/jfrog-cli-security/utils/formats/cdxutils"
@@ -119,7 +120,7 @@ func (sjc *CmdResultsSimpleJsonConverter) ParseSbomLicenses(sbom *cyclonedx.BOM)
 			}
 			impactPaths := results.BuildImpactPath(component, bomIndex)
 			sjc.current.Licenses = append(sjc.current.Licenses, formats.LicenseRow{
-				LicenseKey:  license.License.ID,
+				LicenseKey:  cdxutils.LicenseKey(license.License),
 				LicenseName: name,
 				ImpactedDependencyDetails: formats.ImpactedDependencyDetails{
 					ImpactedDependencyName:    normalizeCdxComponentName(compName, compType),
@@ -274,13 +275,25 @@ func (sjc *CmdResultsSimpleJsonConverter) createVulnerabilityOrViolationRowFromC
 
 func toReferences(vulnerability cyclonedx.Vulnerability) (references []string) {
 	references = []string{}
-	// If vulnerability has references, we convert them to a string slice.
-	if vulnerability.References == nil {
-		return
+	seen := datastructures.MakeSet[string]()
+	add := func(url string) {
+		if url != "" && !seen.Exists(url) {
+			seen.Add(url)
+			references = append(references, url)
+		}
 	}
-	for _, ref := range *vulnerability.References {
-		if ref.Source != nil && ref.Source.URL != "" {
-			references = append(references, ref.Source.URL)
+	// The reference URLs are written as advisories; a BOM written by an older
+	// version, or by another tool, may hold them as references.
+	if vulnerability.Advisories != nil {
+		for _, advisory := range *vulnerability.Advisories {
+			add(advisory.URL)
+		}
+	}
+	if vulnerability.References != nil {
+		for _, ref := range *vulnerability.References {
+			if ref.Source != nil {
+				add(ref.Source.URL)
+			}
 		}
 	}
 	return

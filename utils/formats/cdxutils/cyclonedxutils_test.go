@@ -1166,8 +1166,11 @@ func TestScanLicenseToCycloneDx(t *testing.T) {
 		license  string
 		expected cyclonedx.License
 	}{
-		{name: "prefer key as id", key: "Apache-2.0-Key", license: "Apache-2.0", expected: cyclonedx.License{ID: "Apache-2.0-Key"}},
+		{name: "prefer key as id", key: "Apache-2.0", license: "Apache License 2.0", expected: cyclonedx.License{ID: "Apache-2.0"}},
 		{name: "fallback to name", key: "", license: "Apache-2.0", expected: cyclonedx.License{Name: "Apache-2.0"}},
+		{name: "custom license ref is not an id", key: "LicenseRef-jfrog-x11-dec1", license: "", expected: cyclonedx.License{Name: "LicenseRef-jfrog-x11-dec1"}},
+		{name: "custom license ref keeps the key over the name", key: "LicenseRef-jfrog-x11-dec1", license: "X11 DEC1", expected: cyclonedx.License{Name: "LicenseRef-jfrog-x11-dec1"}},
+		{name: "document ref is not an id", key: "DocumentRef-other:LicenseRef-x", license: "", expected: cyclonedx.License{Name: "DocumentRef-other:LicenseRef-x"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2087,5 +2090,56 @@ func TestExtractPackageVersionKeys(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.expected, ExtractPackageVersionKeys(tt.bom))
 		})
+	}
+}
+
+func TestGetAdvisories(t *testing.T) {
+	tests := []struct {
+		name       string
+		references []string
+		expected   *[]cyclonedx.Advisory
+	}{
+		{name: "none", references: nil, expected: nil},
+		{name: "only empty", references: []string{""}, expected: nil},
+		{
+			name:       "urls become advisories",
+			references: []string{"https://example.com/a", "", "https://example.com/b"},
+			expected:   &[]cyclonedx.Advisory{{URL: "https://example.com/a"}, {URL: "https://example.com/b"}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, getAdvisories(tt.references))
+		})
+	}
+}
+
+func TestCreateBaseVulnerabilityWritesNoReferences(t *testing.T) {
+	// CycloneDX requires id and source on every vulnerability reference; the
+	// reference URLs carry no id, so they must not be written as references.
+	vuln := CreateBaseVulnerability(CdxVulnerabilityParams{ID: "CVE-2024-0001", References: []string{"https://example.com/a"}})
+	assert.Nil(t, vuln.References)
+	assert.Equal(t, &[]cyclonedx.Advisory{{URL: "https://example.com/a"}}, vuln.Advisories)
+}
+
+func TestLicenseKey(t *testing.T) {
+	tests := []struct {
+		name     string
+		license  *cyclonedx.License
+		expected string
+	}{
+		{name: "nil", license: nil, expected: ""},
+		{name: "spdx id", license: &cyclonedx.License{ID: "MIT"}, expected: "MIT"},
+		{name: "custom ref kept as name", license: &cyclonedx.License{Name: "LicenseRef-jfrog-x11-dec1"}, expected: "LicenseRef-jfrog-x11-dec1"},
+		{name: "free-text name has no key", license: &cyclonedx.License{Name: "Apache 2.0"}, expected: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, LicenseKey(tt.license))
+		})
+	}
+	// Every key written by ScanLicenseToCycloneDx reads back unchanged.
+	for _, key := range []string{"MIT", "Apache-2.0", "LicenseRef-jfrog-x11-dec1", "DocumentRef-a:LicenseRef-b"} {
+		assert.Equal(t, key, LicenseKey(ScanLicenseToCycloneDx(key, "Some Name")), key)
 	}
 }
