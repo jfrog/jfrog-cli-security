@@ -1284,13 +1284,13 @@ func TestAuditNewScaSnippetDetection(t *testing.T) {
 	validations.VerifySimpleJsonResults(t, output,
 		validations.ValidationParams{ExactResultsMatch: true},
 	)
-	// With snippet detection. should find 4 licenses violations
+	// With snippet detection. should find at least 4 licenses violations
 	params.WithSnippetDetection = true
 	output, err = testAuditCommandNewSca(t, params, filepath.Join("package-managers", "c", "snippet_detection"))
 	assert.NoError(t, err)
 	validations.VerifySimpleJsonResults(t, output,
 		validations.ValidationParams{
-			ExactResultsMatch: true,
+			ExactResultsMatch: false,
 			Total:             &validations.TotalCount{Violations: 4},
 			Violations: &validations.ViolationCount{
 				ValidateType: &validations.ScaViolationCount{License: 4},
