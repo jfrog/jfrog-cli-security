@@ -361,12 +361,12 @@ func TestApplicabilityScan_CreateConfigFile_CatalogIntegration(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
-			_ = json.NewEncoder(w).Encode(map[string]catalogServices.IndirectContextualResponse{
+			require.NoError(t, json.NewEncoder(w).Encode(map[string]catalogServices.IndirectContextualResponse{
 				"CVE-2024-1234": {
 					PackageVersionKey: xrayutils.PackageVersionKey{Type: "npm", Name: "lodash", Version: "4.17.21", Ecosystem: xrayutils.GenericEcosystem},
 					Functions:         []string{"merge"},
 				},
-			})
+			}))
 		}))
 		defer server.Close()
 

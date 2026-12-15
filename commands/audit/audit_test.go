@@ -2336,7 +2336,7 @@ func TestProcessScanResultsSetsUploadedArtifactPath(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(services.UploadScanCdxResponse{Repository: "frogbot", Path: "git.example.com:8443/collection/repo/main/commits/source_code.cdx.json"})
+		require.NoError(t, json.NewEncoder(w).Encode(services.UploadScanCdxResponse{Repository: "frogbot", Path: "git.example.com:8443/collection/repo/main/commits/source_code.cdx.json"}))
 	}))
 	defer server.Close()
 	auditBasicParams := (&AuditBasicParams{}).
