@@ -43,6 +43,8 @@ const (
 	ApplicabilityStatusPropertyName             = "jfrog:contextual-analysis:status"
 	ApplicabilityEvidenceReasonPropertyTemplate = "jfrog:contextual-analysis:evidence:reason:" + LocationIdTemplate
 	ApplicabilityEvidencePropertyTemplate       = "jfrog:contextual-analysis:evidence:" + LocationIdTemplate
+	// The "extra:" form must not match Xray's evidence regex, so Xray versions that don't read it ignore it.
+	ApplicabilityEvidenceTransitivePathsPropertyTemplate = "jfrog:contextual-analysis:evidence:extra:" + LocationIdTemplate + ":transitive-paths"
 )
 
 var (
@@ -627,7 +629,8 @@ func getEvidence(result *sarif.Result, location *sarif.Location, invocations ...
 			EndColumn:   sarifutils.GetLocationEndColumn(location),
 			Snippet:     sarifutils.GetLocationSnippetText(location),
 		},
-		Reason: sarifutils.GetResultMsgText(result),
+		Reason:          sarifutils.GetResultMsgText(result),
+		TransitivePaths: sarifutils.GetResultPropertyTransitivePaths(result),
 	}
 }
 
@@ -948,7 +951,9 @@ func SearchTargetResultsByRelativePath(relativeTarget string, resultsToCompare *
 }
 
 func DepsTreeToSbom(trees ...*xrayUtils.GraphNode) (components *[]cyclonedx.Component, dependencies *[]cyclonedx.Dependency) {
-	parsed := datastructures.MakeSet[string]()
+	// Distinct occurrences of the same component can have different children.
+	// Visit each node object; AppendComponents and AppendDependencies merge by ref.
+	parsed := datastructures.MakeSet[*xrayUtils.GraphNode]()
 	bom := cyclonedx.NewBOM()
 	bom.Components = &[]cyclonedx.Component{}
 	bom.Dependencies = &[]cyclonedx.Dependency{}
@@ -966,15 +971,15 @@ func DepsTreeToSbom(trees ...*xrayUtils.GraphNode) (components *[]cyclonedx.Comp
 	return bom.Components, bom.Dependencies
 }
 
-func getDataFromNode(node *xrayUtils.GraphNode, parsed *datastructures.Set[string]) (*[]cyclonedx.Component, *[]cyclonedx.Dependency) {
+func getDataFromNode(node *xrayUtils.GraphNode, parsed *datastructures.Set[*xrayUtils.GraphNode]) (*[]cyclonedx.Component, *[]cyclonedx.Dependency) {
 	bom := cyclonedx.NewBOM()
 	bom.Components = &[]cyclonedx.Component{}
 	bom.Dependencies = &[]cyclonedx.Dependency{}
-	if parsed.Exists(node.Id) {
-		// The node was already parsed, no need to parse it again
+	if parsed.Exists(node) {
+		// This exact node was already traversed (including shared subgraphs and cycles).
 		return bom.Components, bom.Dependencies
 	}
-	parsed.Add(node.Id)
+	parsed.Add(node)
 	// Create a new component and add it to the sbom
 	*bom.Components = append(*bom.Components, CreateScaComponentFromXrayCompId(node.Id))
 	if len(node.Nodes) > 0 {
@@ -1246,7 +1251,7 @@ func populateBinaryNodeDataFromBom(node *xrayUtils.BinaryGraphNode, sbom *cyclon
 func toBinaryNode(sbom *cyclonedx.BOM, ref string) *xrayUtils.BinaryGraphNode {
 	component := cdxutils.SearchComponentByRef(sbom.Components, ref)
 	if component == nil {
-		log.Debug("Binary Component with ref %s not found in SBOM, skipping.", ref)
+		log.Debug(fmt.Sprintf("Binary Component with ref %s not found in SBOM, skipping.", ref))
 		return nil
 	}
 	// Create a new BinaryGraphNode and set its ID
@@ -1399,17 +1404,24 @@ func AttachApplicabilityToVulnerability(destination *cyclonedx.BOM, vulnerabilit
 	for _, evidence := range applicability.Evidence {
 		// Get or create the file component from the BOM
 		fileComponent := GetOrCreateFileComponent(destination, evidence.File)
-		// Attach the fileComponent evidence affects to the vulnerability and add the evidence snippet
-		AddFileIssueAffects(vulnerability, *fileComponent,
-			cyclonedx.Property{
+		properties := []cyclonedx.Property{
+			{
 				Name:  fmt.Sprintf(ApplicabilityEvidencePropertyTemplate, fileComponent.BOMRef, evidence.StartLine, evidence.StartColumn, evidence.EndLine, evidence.EndColumn),
 				Value: evidence.Snippet,
 			},
-			cyclonedx.Property{
+			{
 				Name:  fmt.Sprintf(ApplicabilityEvidenceReasonPropertyTemplate, fileComponent.BOMRef, evidence.StartLine, evidence.StartColumn, evidence.EndLine, evidence.EndColumn),
 				Value: evidence.Reason,
 			},
-		)
+		}
+		if evidence.TransitivePaths != "" {
+			properties = append(properties, cyclonedx.Property{
+				Name:  fmt.Sprintf(ApplicabilityEvidenceTransitivePathsPropertyTemplate, fileComponent.BOMRef, evidence.StartLine, evidence.StartColumn, evidence.EndLine, evidence.EndColumn),
+				Value: evidence.TransitivePaths,
+			})
+		}
+		// Attach the fileComponent evidence affects to the vulnerability and add the evidence snippet
+		AddFileIssueAffects(vulnerability, *fileComponent, properties...)
 	}
 }
 
@@ -1563,18 +1575,30 @@ func CdxEvidencesToPreferredLocation(component cyclonedx.Component) (location *f
 		}
 	}
 	// We need to pick the preferred location from the evidences (we prefer descriptors over lock files)
-	for _, occurrence := range *component.Evidence.Occurrences {
-		if techutils.IsTechnologyDescriptor(occurrence.Location) != techutils.NoTech {
-			return &formats.Location{
-				File: occurrence.Location,
-			}
-		}
+	if location := firstDescriptorLocation(*component.Evidence.Occurrences, false); location != nil {
+		return location
+	}
+	if location := firstDescriptorLocation(*component.Evidence.Occurrences, true); location != nil {
+		return location
 	}
 	// We take the first location as the main location
 	log.Debug(fmt.Sprintf("Multiple locations found for component %s evidence, using the first one as location", component.Name))
 	return &formats.Location{
 		File: (*component.Evidence.Occurrences)[0].Location,
 	}
+}
+
+func firstDescriptorLocation(occurrences []cyclonedx.EvidenceOccurrence, allowLockFile bool) *formats.Location {
+	for _, occurrence := range occurrences {
+		if techutils.IsTechnologyDescriptor(occurrence.Location) == techutils.NoTech {
+			continue
+		}
+		if !allowLockFile && techutils.IsLockFilePackageDescriptor(occurrence.Location) {
+			continue
+		}
+		return &formats.Location{File: occurrence.Location}
+	}
+	return nil
 }
 
 func getExternalReferencesUrls(component cyclonedx.Component) (externalReferences []string) {

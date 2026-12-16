@@ -46,7 +46,7 @@ type JasScanner struct {
 	AnalyzerManager       AnalyzerManager
 	ServerDetails         *config.ServerDetails
 	ScannerDirCleanupFunc func() error
-	EnvVars               map[string]string
+	EnvVars               utils.EnvironmentVariables
 	DiffMode              bool
 	ResultsToCompare      *results.SecurityCommandResults
 	Exclusions            []string
@@ -92,7 +92,7 @@ func NewJasScanner(serverDetails *config.ServerDetails, options ...JasScannerOpt
 	return
 }
 
-func WithEnvVars(diffMode JasDiffScanEnvValue, envVars map[string]string) JasScannerOption {
+func WithEnvVars(diffMode JasDiffScanEnvValue, envVars utils.EnvironmentVariables) JasScannerOption {
 	return func(scanner *JasScanner) (err error) {
 		scanner.EnvVars, err = getJasEnvVars(scanner.ServerDetails, diffMode, envVars)
 		return
@@ -120,7 +120,7 @@ func WithMinSeverity(minSeverity severityutils.Severity) JasScannerOption {
 	}
 }
 
-func getJasEnvVars(serverDetails *config.ServerDetails, diffMode JasDiffScanEnvValue, vars map[string]string) (map[string]string, error) {
+func getJasEnvVars(serverDetails *config.ServerDetails, diffMode JasDiffScanEnvValue, vars utils.EnvironmentVariables) (utils.EnvironmentVariables, error) {
 	amBasicVars, err := GetAnalyzerManagerEnvVariables(serverDetails)
 	if err != nil {
 		return nil, err
@@ -128,7 +128,7 @@ func getJasEnvVars(serverDetails *config.ServerDetails, diffMode JasDiffScanEnvV
 	if diffMode != NotDiffScanEnvValue {
 		amBasicVars[DiffScanEnvVariable] = string(diffMode)
 	}
-	return utils.MergeMaps(utils.ToEnvVarsMap(os.Environ()), amBasicVars, vars), nil
+	return utils.EnvironmentVariables(utils.MergeMaps(utils.ToEnvVarsMap(os.Environ()), amBasicVars, vars)), nil
 }
 
 func (js *JasScanner) GetResultsToCompareByRelativePath(relativeTarget string, technologies ...techutils.Technology) (resultsToCompare *results.TargetResults) {
@@ -361,7 +361,8 @@ var FakeBasicXrayResults = []services.ScanResponse{
 }
 
 func InitJasTest(t *testing.T) (*JasScanner, func()) {
-	assert.NoError(t, DownloadAnalyzerManagerIfNeeded("", nil, 0))
+	_, err := DownloadAnalyzerManagerIfNeeded("", nil, "", 0)
+	assert.NoError(t, err)
 	scanner, err := NewJasScanner(&FakeServerDetails)
 	assert.NoError(t, err)
 	return scanner, func() {
@@ -404,11 +405,6 @@ func ShouldSkipScannerByModule(target results.ScanTarget, scanType jasutils.JasS
 	lowerScanType := strings.ToLower(string(scanType))
 	if slices.Contains(target.DeprecatedAppsConfigModule.ExcludeScanners, lowerScanType) {
 		log.Debug(fmt.Sprintf("Skipping %s scan as requested by local module config...", scanType))
-		return true
-	}
-	exclusions := target.GetDeprecatedAppsConfigModuleExclusions(scanType)
-	if len(exclusions) > 0 && utils.IsPathExcluded(target.Target, exclusions) {
-		log.Debug(fmt.Sprintf("Skipping %s scan as target is excluded by local module config...", scanType))
 		return true
 	}
 	return false
@@ -496,8 +492,8 @@ func CheckForSecretValidation(xrayManager *xray.XrayServicesManager, xrayVersion
 	return err == nil && isEnabled
 }
 
-func GetAnalyzerManagerXscEnvVars(newFlow bool, msi string, xrayVersion string, gitRepoUrl, projectKey string, watches []string, technologies ...techutils.Technology) map[string]string {
-	envVars := map[string]string{
+func GetAnalyzerManagerXscEnvVars(newFlow bool, msi string, xrayVersion string, gitRepoUrl, projectKey string, watches []string, technologies ...techutils.Technology) utils.EnvironmentVariables {
+	envVars := utils.EnvironmentVariables{
 		utils.JfMsiEnvVariable:   msi,
 		newFlowEnvVariable:       strconv.FormatBool(newFlow),
 		jfXrayVersionEnvVariable: xrayVersion,
@@ -523,6 +519,10 @@ func GetAnalyzerManagerXscEnvVars(newFlow bool, msi string, xrayVersion string, 
 
 func IsEntitledForJas(xrayManager *xray.XrayServicesManager, xrayVersion string) (entitled bool, err error) {
 	return xrayUtils.IsEntitled(xrayManager, xrayVersion, ApplicabilityFeatureId)
+}
+
+func IsEntitledForTransitiveContextualAnalysis(xrayManager *xray.XrayServicesManager, xrayVersion string) (entitled bool, err error) {
+	return xrayUtils.IsEntitled(xrayManager, xrayVersion, TransitiveContextualAnalysisFeatureId)
 }
 
 func CreateScannerTempDirectory(scanner *JasScanner, scanType string, threadId int) (string, error) {

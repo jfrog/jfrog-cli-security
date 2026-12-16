@@ -2,9 +2,12 @@ package technologies
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	buildInfoUtils "github.com/jfrog/build-info-go/utils"
@@ -19,9 +22,9 @@ import (
 	"github.com/jfrog/jfrog-client-go/xray/services"
 	xscservices "github.com/jfrog/jfrog-client-go/xsc/services"
 
+	xrayUtils "github.com/jfrog/jfrog-cli-core/v2/utils/xray"
 	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-cli-security/utils/techutils"
-	"github.com/jfrog/jfrog-cli-security/utils/xray"
 	"github.com/jfrog/jfrog-cli-security/utils/xray/scangraph"
 )
 
@@ -49,7 +52,9 @@ type BuildInfoBomGeneratorParams struct {
 	Args               []string
 	InstallCommandArgs []string
 	// Curation params
-	IsCurationCmd        bool
+	IsCurationCmd bool
+	// AuditId is the curation run's audit ID, forwarded to probes that make their own HTTP requests (e.g. npm/yarn direct-dep probing) so they tag those requests the same way as the main audit flow.
+	AuditId              string
 	MvnIncludePluginDeps bool
 	ParallelRequests     int
 	// OutputFormat is the --format flag value forwarded from the curation command.
@@ -57,9 +62,10 @@ type BuildInfoBomGeneratorParams struct {
 	// Set by curation commands only; generic audit/scan commands leave this unset.
 	OutputFormat outFormat.OutputFormat
 	// Java params
-	IsMavenDepTreeInstalled bool
-	UseWrapper              bool
-	UseIncludedBuilds       bool
+	IsMavenDepTreeInstalled       bool
+	UseWrapper                    bool
+	UseIncludedBuilds             bool
+	GradleExcludeTestDependencies bool
 	// Python params
 	PipRequirementsFile string
 	// Npm params
@@ -67,16 +73,43 @@ type BuildInfoBomGeneratorParams struct {
 	NpmOverwritePackageLock bool
 	NpmRunNative            bool
 	NpmLegacyPeerDeps       bool
+	// NpmForceLogsMax, when non-empty, is appended as --logs-max <value> to the install command.
+	// Leave empty unless ambient logs-max is known to be 0 — never override a nonzero setting.
+	NpmForceLogsMax string
 	// Yarn params
 	// YarnOverwriteYarnLock refreshes yarn.lock when older than package.json (mirrors NpmOverwritePackageLock).
 	// Curation sets this to true; audit/scan leave it false to trust the existing lockfile.
 	YarnOverwriteYarnLock bool
+	// YarnCredentialsFromFallback is true when .yarnrc.yml had no token of its own and
+	// ServerDetails' credentials came from the 'jf c' server config instead. When false, the
+	// same token is already in use by .yarnrc.yml's native resolution, so injecting it into
+	// the subprocess env would just add a redundant network call.
+	YarnCredentialsFromFallback bool
 	// Pnpm params
 	MaxTreeDepth string
 	// Docker params
 	DockerImageName string
+	// Hugging Face params
+	// HuggingFaceModel is the model/dataset reference to audit, e.g. "mcpotato/42-eicar-street:main".
+	// Set by the curation command's --hugging-face-model flag.
+	// When empty, BuildDependencyTree auto-discovers references from HFWorkingDirectory.
+	HuggingFaceModel string
+	// HFWorkingDirectory is the project root used for Hugging Face auto-discovery.
+	// Defaults to "." when empty.
+	HFWorkingDirectory string
+	// HFProjectName overrides the HF root-node name (falls back to the working
+	// directory basename when empty). Set by the curation command to a collision-free
+	// name when auditing multiple --working-dirs entries that share a basename.
+	HFProjectName string
 	// NuGet params
+	// Path to the '.sln'/'.slnx' file to use ('--solution-path'). It may point outside the scanned directory.
+	// A relative path is resolved against the scanned directory first, then against SolutionPathBaseDir.
 	SolutionFilePath string
+	// The directory the command was run from, used as a fallback base for a relative SolutionFilePath.
+	// It is needed because the command may change into each scanned (working) directory. Optional.
+	SolutionPathBaseDir string
+	// Uv params
+	ScriptPath string
 }
 
 func (bbp *BuildInfoBomGeneratorParams) SetNpmScope(depType string) *BuildInfoBomGeneratorParams {
@@ -107,7 +140,7 @@ func GetScaExcludePattern(configProfile *xscservices.ConfigProfile, isRecursive 
 func RunXrayDependenciesTreeScanGraph(scanGraphParams *scangraph.ScanGraphParams) (results []services.ScanResponse, err error) {
 	var scanResults *services.ScanResponse
 	technology := scanGraphParams.Technology()
-	xrayManager, err := xray.CreateXrayServiceManager(scanGraphParams.ServerDetails(), xray.WithScopedProjectKey(scanGraphParams.XrayGraphScanParams().ProjectKey))
+	xrayManager, err := xrayUtils.CreateXrayServiceManager(scanGraphParams.ServerDetails(), xrayUtils.WithScopedProjectKey(scanGraphParams.XrayGraphScanParams().ProjectKey))
 	if err != nil {
 		return nil, err
 	}
@@ -132,6 +165,97 @@ func RunXrayDependenciesTreeScanGraph(scanGraphParams *scangraph.ScanGraphParams
 
 func CreateTestWorkspace(t *testing.T, sourceDir string) (string, func()) {
 	return tests.CreateTestWorkspace(t, filepath.Join("..", "..", "..", "..", "..", "tests", "testdata", sourceDir))
+}
+
+// windowsBatchForwarderSource: tiny helper EnsureWindowsExeShim compiles and places next to
+// each fake poetry/uv/pipenv ".bat", forwarding to it by explicit path via cmd.exe.
+const windowsBatchForwarderSource = `package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+func main() {
+	self, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "winbatforward: cannot resolve own path:", err)
+		os.Exit(1)
+	}
+	script := strings.TrimSuffix(self, filepath.Ext(self)) + ".bat"
+	cmd := exec.Command("cmd.exe", append([]string{"/c", script}, os.Args[1:]...)...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Env = os.Environ()
+	runErr := cmd.Run()
+	var exitErr *exec.ExitError
+	if errors.As(runErr, &exitErr) {
+		os.Exit(exitErr.ExitCode())
+	}
+	if runErr != nil {
+		fmt.Fprintln(os.Stderr, "winbatforward:", runErr)
+		os.Exit(1)
+	}
+}
+`
+
+var (
+	windowsBatchForwarderMu   sync.Mutex
+	windowsBatchForwarderPath string
+)
+
+// EnsureWindowsExeShim drops a real bareName+".exe" next to a fake bareName+".bat" in
+// dir, so Windows launches it reliably. No-op on other platforms.
+func EnsureWindowsExeShim(t *testing.T, dir, bareName string) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		return
+	}
+	forwarder, err := buildWindowsBatchForwarder()
+	if err != nil {
+		t.Fatalf("building windows batch forwarder shim: %s", err)
+	}
+	data, err := os.ReadFile(forwarder)
+	if err != nil {
+		t.Fatalf("reading windows batch forwarder shim: %s", err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, bareName+".exe"), data, 0755); err != nil { // #nosec G703 -- dir is a test-controlled t.TempDir(), bareName a hardcoded literal from the caller
+		t.Fatalf("writing windows batch forwarder shim: %s", err)
+	}
+}
+
+// buildWindowsBatchForwarder compiles the forwarder once per process (pid-scoped path)
+// and caches it only on success, so a transient build failure is retried, not permanent.
+func buildWindowsBatchForwarder() (string, error) {
+	windowsBatchForwarderMu.Lock()
+	defer windowsBatchForwarderMu.Unlock()
+	if windowsBatchForwarderPath != "" {
+		return windowsBatchForwarderPath, nil
+	}
+	srcFile, err := os.CreateTemp("", "winbatforward-*.go")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.Remove(srcFile.Name()) }()
+	if _, err = srcFile.WriteString(windowsBatchForwarderSource); err != nil {
+		_ = srcFile.Close()
+		return "", err
+	}
+	if err = srcFile.Close(); err != nil {
+		return "", err
+	}
+	outPath := filepath.Join(os.TempDir(), fmt.Sprintf("jfrog-cli-sec-winbatforward-%d.exe", os.Getpid()))
+	cmd := exec.Command("go", "build", "-o", outPath, srcFile.Name())
+	if out, buildErr := cmd.CombinedOutput(); buildErr != nil {
+		return "", fmt.Errorf("go build failed: %w: %s", buildErr, out)
+	}
+	windowsBatchForwarderPath = outPath
+	return windowsBatchForwarderPath, nil
 }
 
 // GetExecutableVersion gets an executable version and prints to the debug log if possible.

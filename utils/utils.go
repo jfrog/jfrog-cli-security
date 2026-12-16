@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -23,6 +25,7 @@ import (
 
 	"time"
 
+	biutils "github.com/jfrog/build-info-go/utils"
 	"github.com/jfrog/gofrog/datastructures"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/coreutils"
@@ -38,9 +41,12 @@ const (
 	BaseDocumentationURL = "https://docs.jfrog.com/security/docs/"
 	JasInfoURL           = BaseDocumentationURL + "advanced-security"
 
-	EntitlementsMinVersion        = "3.66.5"
-	GitRepoKeyAnalyticsMinVersion = "3.114.0"
-	StaticScanMinVersion          = "3.133.0"
+	EntitlementsMinVersion            = "3.66.5"
+	GitRepoKeyAnalyticsMinXrayVersion = "3.114.0"
+	ExternalAnalyticsMinXrayVersion   = "3.152.3"
+	StaticScanMinVersion              = "3.133.0"
+	XrayCdxUploadMinVersion           = "3.155.0"
+	DefaultXrayCdxUploadRepoName      = "cli-scan-results"
 
 	XrayToolName = "JFrog Xray Scanner"
 
@@ -59,9 +65,9 @@ const (
 
 var (
 	// Exclude pattern for files.
-	DefaultJasExcludePatterns = []string{"**/.git/**", "**/*test*/**", "**/*venv*/**", NodeModulesPattern, "**/target/**", "**/dist/**"}
+	DefaultJasExcludePatterns = []string{"**/*.git/**", "**/*test*/**", "**/*venv*/**", NodeModulesPattern, "**/target/**", "**/dist/**"}
 	// Exclude pattern for directories.
-	DefaultScaExcludePatterns = []string{"*.git*", "*node_modules*", "*target*", "*venv*", "*test*", "dist"}
+	DefaultScaExcludePatterns = []string{"*.git", "*node_modules*", "*target*", "*venv*", "*test*", "dist"}
 )
 
 const (
@@ -70,6 +76,7 @@ const (
 	IacScan                   SubScanType = "iac"
 	SastScan                  SubScanType = "sast"
 	SecretsScan               SubScanType = "secrets"
+	ServicesScan              SubScanType = "services"
 	SecretTokenValidationScan SubScanType = "secrets_token_validation"
 	MaliciousCodeScan         SubScanType = "malicious_code"
 )
@@ -80,6 +87,7 @@ var subScanTypeToText = map[SubScanType]string{
 	IacScan:                "IaC",
 	SastScan:               "SAST",
 	SecretsScan:            "Secrets",
+	ServicesScan:           "Services",
 	MaliciousCodeScan:      "Malicious Code",
 }
 
@@ -94,6 +102,17 @@ type SubScanType string
 
 func (s SubScanType) String() string {
 	return string(s)
+}
+
+func SubScanTypesToStrings(scanTypes []SubScanType) []string {
+	if len(scanTypes) == 0 {
+		return nil
+	}
+	strs := make([]string, len(scanTypes))
+	for i, t := range scanTypes {
+		strs[i] = t.String()
+	}
+	return strs
 }
 
 const (
@@ -112,7 +131,7 @@ func (s CommandType) IsTargetBinary() bool {
 }
 
 func GetAllSupportedScans() []SubScanType {
-	return []SubScanType{ScaScan, ContextualAnalysisScan, IacScan, SastScan, SecretsScan, SecretTokenValidationScan, MaliciousCodeScan}
+	return []SubScanType{ScaScan, ContextualAnalysisScan, IacScan, SastScan, SecretsScan, ServicesScan, SecretTokenValidationScan, MaliciousCodeScan}
 }
 
 // IsScanRequested returns true if the scan is requested, otherwise false. If requestedScans is empty, all scans are considered requested.
@@ -120,7 +139,7 @@ func IsScanRequested(cmdType CommandType, subScan SubScanType, centralConfigRequ
 	if centralConfigRequestedParam != nil {
 		return *centralConfigRequestedParam
 	}
-	if cmdType.IsTargetBinary() && (subScan == IacScan || subScan == SastScan) {
+	if cmdType.IsTargetBinary() && (subScan == IacScan || subScan == SastScan || subScan == ServicesScan) {
 		return false
 	}
 	if subScan == MaliciousCodeScan {
@@ -131,7 +150,7 @@ func IsScanRequested(cmdType CommandType, subScan SubScanType, centralConfigRequ
 }
 
 func getScanFindingName(scanType SubScanType) string {
-	if scanType == SecretsScan {
+	if scanType == SecretsScan || scanType == ServicesScan {
 		return fmt.Sprintf("%s exposures", subScanTypeToText[scanType])
 	}
 	return fmt.Sprintf("%s vulnerabilities", subScanTypeToText[scanType])
@@ -274,13 +293,40 @@ func toHash(hash crypto.Hash, values ...string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// map[string]string to []string (key=value format)
-func ToCommandEnvVars(envVarsMap map[string]string) (converted []string) {
-	converted = make([]string, 0, len(envVarsMap))
-	for key, value := range envVarsMap {
+type EnvironmentVariables map[string]string
+
+func (envVars EnvironmentVariables) ToCommandEnvVars() []string {
+	converted := make([]string, 0, len(envVars))
+	for key, value := range envVars {
 		converted = append(converted, fmt.Sprintf("%s=%s", key, value))
 	}
-	return
+	return converted
+}
+
+func (envVars EnvironmentVariables) ToString() string {
+	envVarsStr := []string{}
+	for key, value := range envVars {
+		envVarsStr = append(envVarsStr, fmt.Sprintf("%s=%s", key, MaskSensitiveData(key, value)))
+	}
+	return strings.Join(envVarsStr, "\n")
+}
+
+func MaskSensitiveData(flagName, flagValue string) (masked string) {
+	// Mask url if required
+	if strings.Contains(strings.ToLower(flagName), "url") {
+		// Regex to match credentials in URL: http(s)://username:password@host...
+		re := regexp.MustCompile(`(https?://)([^:/\s]+):([^@/\s]+)@`)
+		masked = re.ReplaceAllString(flagValue, `${1}${2}:****@`)
+		return masked
+	}
+	// Mask password, token, key, passphrase flags
+	lowerFlagName := strings.ToLower(flagName)
+	if strings.Contains(lowerFlagName, "password") || strings.Contains(lowerFlagName, "passphrase") ||
+		strings.Contains(lowerFlagName, "token") || strings.Contains(lowerFlagName, "key") {
+		return "****"
+	}
+	// Return original input if no masking required
+	return flagValue
 }
 
 // []string (key=value format) to map[string]string
@@ -367,12 +413,16 @@ func DumpContentToFile(fileContent []byte, scanResultsOutputDir string, prefix, 
 	if threadId >= 0 {
 		logPrefix = clientutils.GetLogMsgPrefix(threadId, false)
 	}
-	resultsFileFullPath = filepath.Join(scanResultsOutputDir, fmt.Sprintf("%s_%s.%s", strings.ToLower(prefix), GetCurrentTimeUnix(), suffix))
+	resultsFileFullPath = filepath.Join(scanResultsOutputDir, BuildResultFileName(prefix, suffix))
 	log.Debug(fmt.Sprintf("%sScans output directory was provided, saving %s scan results to file '%s'...", logPrefix, prefix, resultsFileFullPath))
 	if err = os.WriteFile(resultsFileFullPath, fileContent, 0644); errorutils.CheckError(err) != nil {
 		return "", fmt.Errorf("failed to write %s scan results to file: %s", prefix, err.Error())
 	}
 	return
+}
+
+func BuildResultFileName(prefix, suffix string) string {
+	return fmt.Sprintf("%s_%s.%s", strings.ToLower(prefix), GetCurrentTimeUnix(), suffix)
 }
 
 func GetCurrentTimeUnix() string {
@@ -388,34 +438,101 @@ func GetGitRepoUrlKey(gitRepoHttpsCloneUrl string) string {
 }
 
 func DownloadResourceFromPlatformIfNeeded(resourceName, downloadPath, targetDir, targetArtifactName string, explodeArtifact bool, remoteRepo string, remoteServerDetails *config.ServerDetails, threadId int) error {
-	// Get JPD / Releases remote details to download the resource from.
-	rtDetails, remotePath, err := GetReleasesRemoteDetails(resourceName, downloadPath, remoteRepo, remoteServerDetails)
+	resource, err := GetRemoteResource(resourceName, downloadPath, remoteRepo, remoteServerDetails)
 	if err != nil {
 		return err
 	}
-	// Check if the resource should be downloaded.
-	// First get the latest resource checksum from Artifactory.
+	if cached, err := resource.IsCached(targetDir); err != nil || cached {
+		return err
+	}
+	return resource.Download(targetDir, targetArtifactName, explodeArtifact, threadId, nil)
+}
+
+type RemoteResource struct {
+	name          string
+	serverDetails *config.ServerDetails
+	path          string
+	details       *fileutils.FileDetails
+}
+
+// Get the details of the resource from the JPD / Releases remote it is downloaded from.
+func GetRemoteResource(resourceName, downloadPath, remoteRepo string, remoteServerDetails *config.ServerDetails) (*RemoteResource, error) {
+	rtDetails, remotePath, fallbackRemotePath, err := GetReleasesRemoteDetails(resourceName, downloadPath, remoteRepo, remoteServerDetails)
+	if err != nil {
+		return nil, err
+	}
 	client, httpClientDetails, err := dependencies.CreateHttpClient(rtDetails)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	downloadUrl := rtDetails.ArtifactoryUrl + remotePath
 	remoteFileDetails, _, err := client.GetRemoteFileDetails(downloadUrl, &httpClientDetails)
+	if err != nil && fallbackRemotePath != "" && isLayoutMismatchError(err) {
+		fallbackUrl := rtDetails.ArtifactoryUrl + fallbackRemotePath
+		var fallbackErr error
+		if remoteFileDetails, _, fallbackErr = client.GetRemoteFileDetails(fallbackUrl, &httpClientDetails); fallbackErr != nil {
+			return nil, fmt.Errorf("couldn't get remote file details for %s: %w; and for %s: %w", downloadUrl, err, fallbackUrl, fallbackErr)
+		}
+		remotePath = fallbackRemotePath
+	} else if err != nil {
+		return nil, fmt.Errorf("couldn't get remote file details for %s: %s", downloadUrl, err.Error())
+	}
+	return &RemoteResource{name: resourceName, serverDetails: rtDetails, path: remotePath, details: remoteFileDetails}, nil
+}
+
+// A wrong repository layout returns 404, or 403 when the user's permissions cover only specific folders of the repository.
+func isLayoutMismatchError(err error) bool {
+	var httpErr *errorutils.HttpResponseError
+	return errors.As(err, &httpErr) && (httpErr.StatusCode == http.StatusNotFound || httpErr.StatusCode == http.StatusForbidden)
+}
+
+// Returns true when targetDir already holds the latest version of the resource.
+func (rr *RemoteResource) IsCached(targetDir string) (bool, error) {
+	return isArtifactChecksumsMatch(rr.details, filepath.Join(targetDir, dependencies.ChecksumFileName), true)
+}
+
+// When decryptionKey is set, the downloaded archive is decrypted before it is extracted.
+func (rr *RemoteResource) Download(targetDir, targetArtifactName string, explodeArtifact bool, threadId int, decryptionKey []byte) (err error) {
+	log.Info(clientutils.GetLogMsgPrefix(threadId, false) + fmt.Sprintf("The '%s' app is not cached locally. Downloading it now...", rr.name))
+	if decryptionKey == nil {
+		err = dependencies.DownloadDependency(rr.serverDetails, rr.path, filepath.Join(targetDir, targetArtifactName), explodeArtifact)
+	} else {
+		err = downloadEncryptedArchive(rr.serverDetails, rr.path, targetDir, targetArtifactName, explodeArtifact, decryptionKey)
+	}
 	if err != nil {
-		return fmt.Errorf("couldn't get remote file details for %s: %s", downloadUrl, err.Error())
-	}
-	// Find current resource checksum.
-	checksumFilePath := filepath.Join(targetDir, dependencies.ChecksumFileName)
-	if match, err := isArtifactChecksumsMatch(remoteFileDetails, checksumFilePath, true); err != nil || match {
-		// If the checksums are identical, there's no need to download.
 		return err
 	}
-	// Download & unzip the resource files
-	log.Info(clientutils.GetLogMsgPrefix(threadId, false) + fmt.Sprintf("The '%s' app is not cached locally. Downloading it now...", resourceName))
-	if err = dependencies.DownloadDependency(rtDetails, remotePath, filepath.Join(targetDir, targetArtifactName), explodeArtifact); err != nil {
+	return dependencies.CreateChecksumFile(filepath.Join(targetDir, dependencies.ChecksumFileName), rr.details.Checksum.Sha256)
+}
+
+func downloadEncryptedArchive(rtDetails *config.ServerDetails, remotePath, targetDir, archiveName string, explodeArchive bool, decryptionKey []byte) (err error) {
+	tempDirPath, err := fileutils.CreateTempDir()
+	if err != nil {
 		return err
 	}
-	return dependencies.CreateChecksumFile(checksumFilePath, remoteFileDetails.Checksum.Sha256)
+	defer func() {
+		err = errors.Join(err, fileutils.RemoveTempDir(tempDirPath))
+	}()
+	encryptedArchivePath := filepath.Join(tempDirPath, "encrypted", archiveName)
+	if err = dependencies.DownloadDependency(rtDetails, remotePath, encryptedArchivePath, false); err != nil {
+		return err
+	}
+	decryptedDirPath := filepath.Join(tempDirPath, "decrypted")
+	if err = errorutils.CheckError(os.Mkdir(decryptedDirPath, 0700)); err != nil {
+		return err
+	}
+	if err = decryptAesCtrFile(decryptionKey, encryptedArchivePath, filepath.Join(decryptedDirPath, archiveName)); err != nil {
+		return err
+	}
+	if explodeArchive {
+		if err = clientutils.ExtractArchive(decryptedDirPath, archiveName, archiveName, "", false); err != nil {
+			return fmt.Errorf("failed to extract the decrypted %s, the decryption key may be wrong: %w", archiveName, err)
+		}
+	}
+	if err = coreutils.SetPermissionsRecursively(decryptedDirPath, 0755); err != nil {
+		return err
+	}
+	return biutils.CopyDir(decryptedDirPath, targetDir, true, nil)
 }
 
 func isArtifactChecksumsMatch(remoteFileDetails *fileutils.FileDetails, localFilePath string, contentIsTheChecksum bool) (match bool, err error) {

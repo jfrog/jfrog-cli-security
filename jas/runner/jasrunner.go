@@ -11,9 +11,12 @@ import (
 	"github.com/jfrog/jfrog-cli-security/jas/iac"
 	"github.com/jfrog/jfrog-cli-security/jas/sast"
 	"github.com/jfrog/jfrog-cli-security/jas/secrets"
+	servicesScan "github.com/jfrog/jfrog-cli-security/jas/services"
 	"github.com/jfrog/jfrog-cli-security/utils"
+	catalogutils "github.com/jfrog/jfrog-cli-security/utils/catalog"
 	"github.com/jfrog/jfrog-cli-security/utils/jasutils"
 	"github.com/jfrog/jfrog-cli-security/utils/results"
+	catalogServices "github.com/jfrog/jfrog-client-go/catalog/services"
 	clientutils "github.com/jfrog/jfrog-client-go/utils"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/jfrog/jfrog-client-go/xsc/services"
@@ -43,6 +46,14 @@ type JasRunnerParams struct {
 	CvesProvider                CveProvider
 	ApplicableScanType          applicability.ApplicabilityScanType
 	ThirdPartyApplicabilityScan bool
+	ProjectKey                  string
+	// V3Flow is true for the V3 (SBOM-based) audit flow. Indirect CVE contextual (reachability) paths from
+	// Catalog are only ever fetched for this flow - the V2 graph-scan flow (e.g. binary scan) is out of scope.
+	V3Flow bool
+	// TransitiveContextualAnalysisEnabled is the caller's resolved gate for the transitive_contextual_analysis
+	// feature (entitlement check result, already false on error or when the underlying JAS entitlement is missing).
+	// Indirect CVE contextual paths are only fetched when true.
+	TransitiveContextualAnalysisEnabled bool
 	// SAST scan flags
 	SastChangedFilesMode bool
 	SignedDescriptions   bool
@@ -81,6 +92,11 @@ func AddJasScannersTasks(params JasRunnerParams) error {
 	}
 
 	if generalError := addJasScanTaskIfNeeded(params, utils.IacScan, runIacScan(&params)); generalError != nil {
+		// Scan task addition failure should not impact the other scanners tasks addition, therefore we accumulate the errors and return the overall error at the end.
+		errorsCollection = errors.Join(errorsCollection, generalError)
+	}
+
+	if generalError := addJasScanTaskIfNeeded(params, utils.ServicesScan, runServicesScan(&params)); generalError != nil {
 		// Scan task addition failure should not impact the other scanners tasks addition, therefore we accumulate the errors and return the overall error at the end.
 		errorsCollection = errors.Join(errorsCollection, generalError)
 	}
@@ -149,6 +165,29 @@ func runSecretsScan(params *JasRunnerParams) parallel.TaskFunc {
 	}
 }
 
+func runServicesScan(params *JasRunnerParams) parallel.TaskFunc {
+	return func(threadId int) (err error) {
+		defer func() {
+			params.Runner.JasScannersWg.Done()
+		}()
+		servicesScanParams := servicesScan.ServicesScanParams{
+			ThreadId:         threadId,
+			TargetCount:      params.TargetCount,
+			ResultsToCompare: getSourceRunsToCompare(params, jasutils.Services),
+			Target:           params.ScanResults.ScanTarget,
+		}
+		vulnerabilitiesResults, violationsResults, err := servicesScan.RunServicesScan(params.Scanner, servicesScanParams)
+		params.Runner.ResultsMu.Lock()
+		defer params.Runner.ResultsMu.Unlock()
+		// We first add the scan results and only then check for errors, so we can store the exit code in order to report it in the end
+		params.ScanResults.AddJasScanResults(jasutils.Services, vulnerabilitiesResults, violationsResults, jas.GetAnalyzerManagerExitCode(err))
+		if err = jas.ParseAnalyzerManagerError(jasutils.Services, err); err != nil {
+			return fmt.Errorf("%s%s", clientutils.GetLogMsgPrefix(threadId, false), err.Error())
+		}
+		return dumpSarifRunToFileIfNeeded(params.TargetOutputDir, jasutils.Services, threadId, vulnerabilitiesResults, violationsResults)
+	}
+}
+
 func runIacScan(params *JasRunnerParams) parallel.TaskFunc {
 	return func(threadId int) (err error) {
 		defer func() {
@@ -172,6 +211,15 @@ func runIacScan(params *JasRunnerParams) parallel.TaskFunc {
 	}
 }
 
+// The config profile enables changed files mode through the SAST differential scanning option.
+func (params JasRunnerParams) sastChangedFilesMode() bool {
+	if params.SastChangedFilesMode {
+		return true
+	}
+	return params.ConfigProfile != nil && len(params.ConfigProfile.Modules) > 0 &&
+		params.ConfigProfile.Modules[0].ScanConfig.SastScannerConfig.EnableFastDiffMode
+}
+
 func runSastScan(params *JasRunnerParams) parallel.TaskFunc {
 	return func(threadId int) (err error) {
 		defer func() {
@@ -185,7 +233,7 @@ func runSastScan(params *JasRunnerParams) parallel.TaskFunc {
 				TargetCount:        params.TargetCount,
 				ThreadId:           threadId,
 				SastChangedFiles:   params.ChangedFiles,
-				ChangedFilesMode:   params.SastChangedFilesMode || (params.ConfigProfile != nil && params.ConfigProfile.Modules[0].ScanConfig.SastScannerConfig.EnableFastDiffMode),
+				ChangedFilesMode:   params.sastChangedFilesMode(),
 				ResultsToCompare:   getSourceRunsToCompare(params, jasutils.Sast),
 			},
 			params.Scanner,
@@ -210,11 +258,22 @@ func runContextualScan(params *JasRunnerParams) parallel.TaskFunc {
 		params.Runner.ScaScansWg.Wait()
 		// Get the direct and indirect cves from the sca scan.
 		directCves, indirectCves := params.CvesProvider()
+		// Get the contextual (reachability) paths for the indirect cves from Catalog, if we have a resolved SBOM to derive the package list from.
+		var indirectCvePaths map[string]catalogServices.IndirectContextualResponse
+		if shouldFetchIndirectCvePaths(params, indirectCves) {
+			var pathsErr error
+			if indirectCvePaths, pathsErr = catalogutils.GetIndirectCvePaths(params.ServerDetails, params.ProjectKey, indirectCves, params.ScanResults.ScaResults.Sbom); pathsErr != nil {
+				log.Warn("failed to get indirect CVE contextual paths from Catalog, continuing without them: " + pathsErr.Error())
+			} else {
+				log.Debug(fmt.Sprintf("fetched indirect CVE contextual paths from Catalog for %d/%d indirect CVEs", len(indirectCvePaths), len(indirectCves)))
+			}
+		}
 		// Run the applicability scan only if we have cves to scan.
 		caScanResults, err := applicability.RunApplicabilityScan(
 			applicability.ContextualAnalysisScanParams{
 				DirectDependenciesCves:       directCves,
 				IndirectDependenciesCves:     indirectCves,
+				IndirectCvePaths:             indirectCvePaths,
 				ScanType:                     params.ApplicableScanType,
 				ThirdPartyContextualAnalysis: params.ThirdPartyApplicabilityScan,
 				ThreadId:                     threadId,
@@ -232,6 +291,19 @@ func runContextualScan(params *JasRunnerParams) parallel.TaskFunc {
 		}
 		return dumpSarifRunToFileIfNeeded(params.TargetOutputDir, jasutils.Applicability, threadId, caScanResults)
 	}
+}
+
+// shouldFetchIndirectCvePaths reports whether Catalog should be queried for indirect CVE contextual (reachability)
+// paths: only for the new (V3) flow, when the platform is entitled for transitive_contextual_analysis, with a
+// resolved SBOM to derive the package list from, and at least one indirect CVE to look up.
+func shouldFetchIndirectCvePaths(params *JasRunnerParams, indirectCves []string) bool {
+	if !params.V3Flow || !params.TransitiveContextualAnalysisEnabled {
+		return false
+	}
+	if len(indirectCves) == 0 {
+		return false
+	}
+	return params.ScanResults.ScaResults != nil && params.ScanResults.ScaResults.Sbom != nil
 }
 
 func getSourceRunsToCompare(params *JasRunnerParams, scanType jasutils.JasScanType) []*sarif.Run {

@@ -2,7 +2,7 @@
   "name": "jfrog-cli-tests",
   "version": "v1.0.0",
   "description": "test package",
-  "packageManager": "yarn@4.5.3",
+  "packageManager": "yarn@4.5.0",
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1"

@@ -1,6 +1,7 @@
 package applicability
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/jfrog/jfrog-cli-security/utils/formats/sarifutils"
 	"github.com/jfrog/jfrog-cli-security/utils/jasutils"
 	"github.com/jfrog/jfrog-cli-security/utils/results"
+	catalogServices "github.com/jfrog/jfrog-client-go/catalog/services"
 	clientutils "github.com/jfrog/jfrog-client-go/utils"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/owenrumney/go-sarif/v3/pkg/report/v210/sarif"
@@ -31,6 +33,7 @@ type ApplicabilityScanType string
 type ApplicabilityScanManager struct {
 	directDependenciesCves   []string
 	indirectDependenciesCves []string
+	indirectCvePaths         map[string]catalogServices.IndirectContextualResponse
 	scanner                  *jas.JasScanner
 	thirdPartyScan           bool
 	commandType              string
@@ -41,6 +44,7 @@ type ApplicabilityScanManager struct {
 type ContextualAnalysisScanParams struct {
 	DirectDependenciesCves       []string
 	IndirectDependenciesCves     []string
+	IndirectCvePaths             map[string]catalogServices.IndirectContextualResponse
 	ScanType                     ApplicabilityScanType
 	ThirdPartyContextualAnalysis bool
 	ThreadId                     int
@@ -58,7 +62,7 @@ func RunApplicabilityScan(params ContextualAnalysisScanParams, scanner *jas.JasS
 	if scannerTempDir, err = jas.CreateScannerTempDirectory(scanner, jasutils.Applicability.String(), params.ThreadId); err != nil {
 		return
 	}
-	applicabilityScanManager := newApplicabilityScanManager(params.DirectDependenciesCves, params.IndirectDependenciesCves, scanner, params.ThirdPartyContextualAnalysis, params.ScanType, scannerTempDir)
+	applicabilityScanManager := newApplicabilityScanManager(params.DirectDependenciesCves, params.IndirectDependenciesCves, params.IndirectCvePaths, scanner, params.ThirdPartyContextualAnalysis, params.ScanType, scannerTempDir)
 	if !applicabilityScanManager.cvesExists() {
 		log.Debug(clientutils.GetLogMsgPrefix(params.ThreadId, false) + "We couldn't find any vulnerable dependencies. Skipping Contextual Analysis scan....")
 		return
@@ -86,10 +90,11 @@ func (applicabilityScanManager *ApplicabilityScanManager) runApplicabilityScan(p
 	return
 }
 
-func newApplicabilityScanManager(directDependenciesCves, indirectDependenciesCves []string, scanner *jas.JasScanner, thirdPartyScan bool, scanType ApplicabilityScanType, scannerTempDir string) (manager *ApplicabilityScanManager) {
+func newApplicabilityScanManager(directDependenciesCves, indirectDependenciesCves []string, indirectCvePaths map[string]catalogServices.IndirectContextualResponse, scanner *jas.JasScanner, thirdPartyScan bool, scanType ApplicabilityScanType, scannerTempDir string) (manager *ApplicabilityScanManager) {
 	return &ApplicabilityScanManager{
 		directDependenciesCves:   directDependenciesCves,
 		indirectDependenciesCves: indirectDependenciesCves,
+		indirectCvePaths:         indirectCvePaths,
 		scanner:                  scanner,
 		thirdPartyScan:           thirdPartyScan,
 		commandType:              string(scanType),
@@ -127,14 +132,43 @@ type applicabilityScanConfig struct {
 }
 
 type scanConfiguration struct {
-	Roots                []string `yaml:"roots"`
-	Output               string   `yaml:"output"`
-	Type                 string   `yaml:"type"`
-	GrepDisable          bool     `yaml:"grep-disable"`
-	CveWhitelist         []string `yaml:"cve-whitelist"`
-	IndirectCveWhitelist []string `yaml:"indirect-cve-whitelist"`
-	SkippedDirs          []string `yaml:"skipped-folders"`
-	ScanType             string   `yaml:"scantype"`
+	Roots                []string          `yaml:"roots"`
+	Output               string            `yaml:"output"`
+	Type                 string            `yaml:"type"`
+	GrepDisable          bool              `yaml:"grep-disable"`
+	CveWhitelist         []string          `yaml:"cve-whitelist"`
+	IndirectCveWhitelist []string          `yaml:"indirect-cve-whitelist"`
+	TransitivePaths      map[string]string `yaml:"transitive-paths,omitempty"`
+	SkippedDirs          []string          `yaml:"skipped-folders"`
+	ScanType             string            `yaml:"scantype"`
+}
+
+// toTransitivePathsConfig marshals each Catalog indirect-CVE contextual response into an opaque JSON string.
+// Downstream (AM / jas-shift-left / gadgets) parses this JSON directly as Catalog's own PathsResponse shape
+// (PathsResponse(**json.loads(...))), so it must be the full Catalog struct, not a YAML-mirrored one.
+func toTransitivePathsConfig(paths map[string]catalogServices.IndirectContextualResponse) map[string]string {
+	if len(paths) == 0 {
+		return nil
+	}
+	config := make(map[string]string, len(paths))
+	for cve, response := range paths {
+		if response.Name == "" && len(response.Functions) == 0 {
+			// No package identity and no functions: nothing useful for Analyzer Manager to act on.
+			// A response with functions/package identity but no paths is still valuable and kept.
+			log.Warn(fmt.Sprintf("skipping indirect CVE contextual response for %s: no package identity or functions", cve))
+			continue
+		}
+		marshaled, err := json.Marshal(response)
+		if err != nil {
+			log.Warn(fmt.Sprintf("failed to marshal indirect CVE contextual paths for %s, skipping: %s", cve, err.Error()))
+			continue
+		}
+		config[cve] = string(marshaled)
+	}
+	if len(config) == 0 {
+		return nil
+	}
+	return config
 }
 
 func (asm *ApplicabilityScanManager) createConfigFileForTarget(target results.ScanTarget) error {
@@ -152,6 +186,7 @@ func (asm *ApplicabilityScanManager) createConfigFileForTarget(target results.Sc
 				GrepDisable:          false,
 				CveWhitelist:         asm.directDependenciesCves,
 				IndirectCveWhitelist: asm.indirectDependenciesCves,
+				TransitivePaths:      toTransitivePathsConfig(asm.indirectCvePaths),
 				SkippedDirs:          excludePatterns,
 			},
 		},

@@ -40,7 +40,7 @@ func GetTechDependencyLocation(directDependencyName, directDependencyVersion str
 	for _, descriptorPath := range descriptorPaths {
 		descriptorPath = filepath.Clean(descriptorPath)
 		if !strings.HasSuffix(descriptorPath, descriptorFileName) {
-			log.Logger.Warn("Cannot support other files besides Podfile: %s", descriptorPath)
+			log.Logger.Warn(fmt.Sprintf("Cannot support other files besides Podfile: %s", descriptorPath))
 			continue
 		}
 		data, err := os.ReadFile(descriptorPath)
@@ -98,7 +98,7 @@ func FixTechDependency(dependencyName, dependencyVersion, fixVersion string, des
 	for _, descriptorPath := range descriptorPaths {
 		descriptorPath = filepath.Clean(descriptorPath)
 		if !strings.HasSuffix(descriptorPath, descriptorFileName) {
-			log.Logger.Warn("Cannot support other files besides Podfile: %s", descriptorPath)
+			log.Logger.Warn(fmt.Sprintf("Cannot support other files besides Podfile: %s", descriptorPath))
 			continue
 		}
 		data, err := os.ReadFile(descriptorPath)
@@ -243,7 +243,7 @@ func BuildDependencyTree(params technologies.BuildInfoBomGeneratorParams) (depen
 
 // Parse the dependencies into a Xray dependency tree format
 func parsePodDependenciesList(currNode *xrayUtils.GraphNode, dependenciesGraph map[string][]string, versionMap map[string]string, uniqueDepsSet *datastructures.Set[string]) {
-	if currNode.NodeHasLoop() {
+	if currNode.NodeHasLoop() || uniqueDepsSet.Exists(currNode.Id) {
 		return
 	}
 	uniqueDepsSet.Add(currNode.Id)

@@ -27,6 +27,15 @@ const (
 
 	// #nosec G101 -- Not credentials.
 	CurationSupportFlag = "JFROG_CLI_CURATION"
+
+	// #nosec G101 -- Not credentials.
+	// CurationAuditIdHeader carries one ID per `jf ca` run so Xray can batch its notifications into one email; lives here, not commands/curation, to avoid an import cycle from sca/bom.
+	CurationAuditIdHeader = "X-Artifactory-Curation-Run-Id"
+
+	// CurationSourceHeader identifies traffic originating from `jf curation-audit`.
+	CurationSourceHeader = "X-Artifactory-Curation-Source"
+	// CurationSourceJfCurationAudit is the CurationSourceHeader value sent by this CLI command.
+	CurationSourceJfCurationAudit = "jf-curation-audit"
 )
 
 func getJfrogCurationFolder() (string, error) {
@@ -105,6 +114,36 @@ func GetFullPathsWorkingDirs(workingDirs []string) ([]string, error) {
 		fullPathsWorkingDirs = append(fullPathsWorkingDirs, fullPathWd)
 	}
 	return fullPathsWorkingDirs, nil
+}
+
+// IsPathExcludedFromRoot reports whether path matches exclusions relative to root.
+// Only a path inside root is compared, by its path from root.
+// The scan root itself, and any path outside it, is not excluded, so the project's own name and a parent folder cannot exclude it.
+// A path that cannot be made relative is not excluded.
+func IsPathExcludedFromRoot(root, path string, exclusions []string) bool {
+	matchPath, err := exclusionMatchPath(root, path)
+	if err != nil {
+		log.Warn("Failed to compare path for exclusions:", err.Error())
+		return false
+	}
+	if matchPath == "" {
+		return false
+	}
+	return IsPathExcluded(matchPath, exclusions)
+}
+
+func exclusionMatchPath(root, path string) (string, error) {
+	if root == "" {
+		return "", nil
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return "", err
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", nil
+	}
+	return rel, nil
 }
 
 func IsPathExcluded(path string, exclusions []string) bool {
@@ -266,43 +305,80 @@ func ToURI(path string) string {
 	return u.String()
 }
 
-func GetReleasesRemoteDetails(artifact, downloadPath, remoteRepo string, remoteServerDetails *config.ServerDetails) (server *config.ServerDetails, fullRemotePath string, err error) {
+// For a configured remote repository, the resource is expected under '<repo>/artifactory/' (a remote that proxies https://releases.jfrog.io).
+// fallbackRemotePath is '<repo>/' directly (a remote that proxies https://releases.jfrog.io/artifactory, or a repository holding the resources in its root). It is empty when there is no fallback.
+func GetReleasesRemoteDetails(artifact, downloadPath, remoteRepo string, remoteServerDetails *config.ServerDetails) (server *config.ServerDetails, remotePath, fallbackRemotePath string, err error) {
 	if remoteServerDetails != nil && remoteRepo != "" {
 		// Config profile server and repo details are provided
 		server = remoteServerDetails
-		fullRemotePath = path.Join(remoteRepo, downloadPath)
-		return
+	} else {
+		// Try to get releases remote details from environment variable
+		if server, remoteRepo, err = dependencies.GetRemoteDetails(coreutils.ReleasesRemoteEnv); err != nil {
+			return
+		}
 	}
-	// Try to get releases remote details from environment variable
-	server, remoteRepo, err = dependencies.GetRemoteDetails(coreutils.ReleasesRemoteEnv)
-	if err != nil {
-		return
+	if remoteRepo == "" {
+		log.Debug(fmt.Sprintf("'"+coreutils.ReleasesRemoteEnv+"' environment variable is not configured. The '%s' will be downloaded directly from releases.jfrog.io if needed.", artifact))
+		// If not configured to download through a remote repository in Artifactory, download from releases.jfrog.io.
+		return &config.ServerDetails{ArtifactoryUrl: coreutils.JfrogReleasesUrl}, downloadPath, "", nil
 	}
-	if remoteRepo != "" {
-		fullRemotePath = path.Join(remoteRepo, "artifactory", downloadPath)
-		return
-	}
-	log.Debug(fmt.Sprintf("'"+coreutils.ReleasesRemoteEnv+"' environment variable is not configured. The '%s' will be downloaded directly from releases.jfrog.io if needed.", artifact))
-	// If not configured to download through a remote repository in Artifactory, download from releases.jfrog.io.
-	return &config.ServerDetails{ArtifactoryUrl: coreutils.JfrogReleasesUrl}, downloadPath, nil
+	return server, path.Join(remoteRepo, "artifactory", downloadPath), path.Join(remoteRepo, downloadPath), nil
+}
+
+// RepositoryScansListLink is a deep link into Xray's Scans List for one artifact.
+// Issue is the JSON payload the UI reads to open a specific violation. PageType defaults to "overview".
+type RepositoryScansListLink struct {
+	BaseUrl      string
+	Repo         string
+	ArtifactPath string
+	PackageID    string
+	Version      string
+	PageType     string
+	Issue        string
 }
 
 func GetRepositoriesScansListUrlForArtifact(baseUrl, repoPath, artifactName, packageID string) string {
-	repoName := repoPath
-	if strings.Contains(repoPath, "/") {
-		// If repoPath contains a slash, it may be a repository path with sub-paths.
-		// We need to extract the repository name from the path.
-		repoName = strings.Split(repoPath, "/")[0]
+	repo := repoPath
+	artifactPath := artifactName
+	if slash := strings.Index(repoPath, "/"); slash != -1 {
+		repo = repoPath[:slash]
+		artifactPath = repoPath[slash+1:] + "/" + artifactName
 	}
-	// Path
-	path := fmt.Sprintf("ui/scans-list/repositories/%s/scan-descendants/%s", url.PathEscape(repoName), url.PathEscape(artifactName))
+	return BuildRepositoryScansListLink(RepositoryScansListLink{
+		BaseUrl:      baseUrl,
+		Repo:         repo,
+		ArtifactPath: artifactPath,
+		PackageID:    packageID,
+		PageType:     "overview",
+	})
+}
 
-	// Query params
+func BuildRepositoryScansListLink(link RepositoryScansListLink) string {
+	if link.BaseUrl == "" {
+		return ""
+	}
+	pageType := link.PageType
+	if pageType == "" {
+		pageType = "overview"
+	}
+	artifactName := link.ArtifactPath
+	queryPath := link.Repo
+	if link.ArtifactPath != "" {
+		queryPath = link.Repo + "/" + link.ArtifactPath
+		if idx := strings.LastIndex(link.ArtifactPath, "/"); idx != -1 {
+			artifactName = link.ArtifactPath[idx+1:]
+		}
+	}
 	query := url.Values{}
-	query.Set("package_id", packageID)
-	query.Set("path", fmt.Sprintf("%s/%s", repoPath, artifactName))
-	query.Set("page_type", "overview")
-
-	// Final URL
-	return fmt.Sprintf("%s%s?%s", baseUrl, path, query.Encode())
+	if link.Version != "" {
+		query.Set("version", link.Version)
+	}
+	query.Set("package_id", link.PackageID)
+	query.Set("path", queryPath)
+	query.Set("page_type", pageType)
+	if link.Issue != "" {
+		query.Set("issue", link.Issue)
+	}
+	scansPath := fmt.Sprintf("ui/scans-list/repositories/%s/scan-descendants/%s", url.PathEscape(link.Repo), url.PathEscape(artifactName))
+	return fmt.Sprintf("%s/%s?%s", strings.TrimSuffix(link.BaseUrl, "/"), scansPath, query.Encode())
 }

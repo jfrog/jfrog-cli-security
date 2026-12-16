@@ -1,6 +1,7 @@
 package tableparser
 
 import (
+	"fmt"
 	"sort"
 
 	"github.com/CycloneDX/cyclonedx-go"
@@ -45,10 +46,12 @@ func (tc *CmdResultsTableConverter) Get() (formats.ResultsTables, error) {
 		OperationalRiskViolationsTable: formats.ConvertToOperationalRiskViolationTableRow(simpleJsonFormat.OperationalRiskViolations),
 		SecretsVulnerabilitiesTable:    formats.ConvertToSecretsTableRow(simpleJsonFormat.SecretsVulnerabilities),
 		SecretsViolationsTable:         formats.ConvertToSecretsTableRow(simpleJsonFormat.SecretsViolations),
-		IacVulnerabilitiesTable:        formats.ConvertToIacOrSastTableRow(simpleJsonFormat.IacsVulnerabilities),
-		IacViolationsTable:             formats.ConvertToIacOrSastTableRow(simpleJsonFormat.IacsViolations),
-		SastVulnerabilitiesTable:       formats.ConvertToIacOrSastTableRow(simpleJsonFormat.SastVulnerabilities),
-		SastViolationsTable:            formats.ConvertToIacOrSastTableRow(simpleJsonFormat.SastViolations),
+		IacVulnerabilitiesTable:        formats.ConvertToBasicJasTableRow(simpleJsonFormat.IacsVulnerabilities),
+		IacViolationsTable:             formats.ConvertToBasicJasTableRow(simpleJsonFormat.IacsViolations),
+		ServicesVulnerabilitiesTable:   formats.ConvertToBasicJasTableRow(simpleJsonFormat.ServicesVulnerabilities),
+		ServicesViolationsTable:        formats.ConvertToBasicJasTableRow(simpleJsonFormat.ServicesViolations),
+		SastVulnerabilitiesTable:       formats.ConvertToBasicJasTableRow(simpleJsonFormat.SastVulnerabilities),
+		SastViolationsTable:            formats.ConvertToBasicJasTableRow(simpleJsonFormat.SastViolations),
 		MaliciousVulnerabilitiesTable:  formats.ConvertToMaliciousTableRow(simpleJsonFormat.MaliciousVulnerabilities),
 	}, nil
 }
@@ -86,6 +89,10 @@ func (tc *CmdResultsTableConverter) ParseSecrets(secrets ...[]*sarif.Run) (err e
 	return tc.simpleJsonConvertor.ParseSecrets(secrets...)
 }
 
+func (tc *CmdResultsTableConverter) ParseServices(services ...[]*sarif.Run) (err error) {
+	return tc.simpleJsonConvertor.ParseServices(services...)
+}
+
 func (tc *CmdResultsTableConverter) ParseIacs(iacs ...[]*sarif.Run) (err error) {
 	return tc.simpleJsonConvertor.ParseIacs(iacs...)
 }
@@ -105,7 +112,7 @@ func (tc *CmdResultsTableConverter) ParseSbom(sbom *cyclonedx.BOM) (err error) {
 	err = results.ForEachSbomComponent(sbom, func(component cyclonedx.Component, relatedDependencies *cyclonedx.Dependency, relation cdxutils.ComponentRelation) error {
 		if relation == cdxutils.UnknownRelation {
 			if relation == cdxutils.UnknownRelation {
-				log.Debug("Component %s (%s) has an unknown relation in the SBOM. It will not be included in the results table.", component.Name, component.PackageURL)
+				log.Debug(fmt.Sprintf("Component %s (%s) has an unknown relation in the SBOM. It will not be included in the results table.", component.Name, component.PackageURL))
 			}
 			// No need to show the component as an entry
 			return nil

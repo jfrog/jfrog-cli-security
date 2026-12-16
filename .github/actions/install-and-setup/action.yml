@@ -23,7 +23,8 @@ runs:
     - name: install ruby
       uses: ruby/setup-ruby@v1
       with:
-        ruby-version: 3.3.0
+        # Newer runner images only publish the latest patch of each Ruby series.
+        ruby-version: '3.3'
     - name: Install cocoapods
       shell: ${{ runner.os == 'Windows' && 'powershell' || 'bash' }}
       run: gem install cocoapods
@@ -64,11 +65,10 @@ runs:
     - name: Install Mono on Linux
       run: |
         sudo apt-get update
-        sudo apt-get install -y apt-transport-https dirmngr gnupg ca-certificates
-        sudo apt-key adv --recv-keys --keyserver hkp://keyserver.ubuntu.com:80 3FA7E0328081BFF6A14DA29AA6A19B38D3D831EF
-        echo "deb https://download.mono-project.com/repo/ubuntu stable-focal main" | sudo tee /etc/apt/sources.list.d/mono-official-stable.list
-        sudo apt-get update
-        sudo apt-get install -y mono-complete
+        sudo apt-get install -y mono-devel
+        # Ubuntu's Mono ships without cert-sync, so its TLS trust store starts empty; point it at the system CAs.
+        sudo mkdir -p /usr/share/.mono/new-certs
+        sudo ln -sfn /etc/ssl/certs /usr/share/.mono/new-certs/Trust
 
       if: runner.os == 'Linux'
       shell: 'bash'
@@ -80,13 +80,38 @@ runs:
     - name: Setup Pipenv
       run: python -m pip install pipenv
       shell: ${{ runner.os == 'Windows' && 'powershell' || 'bash' }}
+    - name: Ensure Python Scripts dir is on PATH (Windows)
+      if: runner.os == 'Windows'
+      shell: powershell
+      run: |
+        $scriptsDir = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+        Add-Content -Path $env:GITHUB_PATH -Value $scriptsDir
+    - name: Diagnose pipenv resolvability (Windows)
+      if: runner.os == 'Windows'
+      shell: powershell
+      continue-on-error: true
+      run: |
+        Write-Host "PATH: $env:PATH"
+        Write-Host "--- Get-Command pipenv ---"
+        Get-Command pipenv -ErrorAction SilentlyContinue
+        Write-Host "--- pipenv --version ---"
+        cmd /c "pipenv --version"
+        Write-Host "--- python -m pipenv --version ---"
+        cmd /c "python -m pipenv --version"
     - name: Setup Poetry
       run: python -m pip install poetry
       shell: ${{ runner.os == 'Windows' && 'powershell' || 'bash' }}
+    - name: Setup uv
+      uses: astral-sh/setup-uv@v9.0.0
+      with:
+        version: "0.11.32"
     - name: Setup Conan
       run: |
         python -m pip install conan
         conan profile detect
+      shell: ${{ runner.os == 'Windows' && 'powershell' || 'bash' }}
+    - name: Setup Cargo (Rust)
+      run: rustup default stable
       shell: ${{ runner.os == 'Windows' && 'powershell' || 'bash' }}
 
     - name: Install Swift on Linux and macOS

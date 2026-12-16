@@ -15,7 +15,31 @@ const (
 	CocoapodsScanMinXrayVersion = "3.103.3"
 )
 
+// XSC sca/scan/graph is used when analytics ids are present.
+// Binary leaf graphs drop those ids first, so they stay on Xray api/v1/scan/graph.
+func useXscGraphScan(params *services.XrayGraphScanParams) bool {
+	if params == nil {
+		return false
+	}
+	return params.XscVersion != "" && params.MultiScanId != ""
+}
+
+// XSC sca/scan/graph requires "nodes". Binary graphs that have child nodes keep the analytics ids
+// so Xray can link the scan to its meta scan. Leaf graphs omit "nodes", so drop the ids and stay on Xray.
+func disableXscForBinaryScan(params *services.XrayGraphScanParams) {
+	if params == nil || params.ScanType != services.Binary {
+		return
+	}
+	if params.BinaryGraph != nil && len(params.BinaryGraph.Nodes) > 0 {
+		return
+	}
+	params.XscVersion = ""
+	params.MultiScanId = ""
+}
+
 func RunScanGraphAndGetResults(params *ScanGraphParams, xrayManager *xray.XrayServicesManager) (*services.ScanResponse, error) {
+	disableXscForBinaryScan(params.xrayGraphScanParams)
+
 	err := clientutils.ValidateMinimumVersion(clientutils.Xray, params.xrayGraphScanParams.XrayVersion, ScanTypeMinXrayVersion)
 	if err != nil {
 		// Remove scan type param if Xray version is under the minimum supported version
@@ -27,7 +51,7 @@ func RunScanGraphAndGetResults(params *ScanGraphParams, xrayManager *xray.XraySe
 		return nil, err
 	}
 
-	xscEnabled := params.xrayGraphScanParams.XscVersion != "" && params.xrayGraphScanParams.MultiScanId != ""
+	xscEnabled := useXscGraphScan(params.xrayGraphScanParams)
 	scanResult, err := xrayManager.GetScanGraphResults(scanId, params.xrayGraphScanParams.XrayVersion, params.XrayGraphScanParams().IncludeVulnerabilities, params.XrayGraphScanParams().IncludeLicenses, xscEnabled)
 	if err != nil {
 		return nil, err

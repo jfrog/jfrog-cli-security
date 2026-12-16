@@ -16,12 +16,12 @@ import (
 	"github.com/jfrog/jfrog-cli-core/v2/common/spec"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/coreutils"
+	"github.com/jfrog/jfrog-cli-core/v2/utils/xray"
 	"github.com/jfrog/jfrog-cli-security/commands/enrich/enrichgraph"
 	"github.com/jfrog/jfrog-cli-security/sca/scan"
 	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-cli-security/utils/results"
 	"github.com/jfrog/jfrog-cli-security/utils/techutils"
-	"github.com/jfrog/jfrog-cli-security/utils/xray"
 	"github.com/jfrog/jfrog-client-go/artifactory/services/fspatterns"
 	clientutils "github.com/jfrog/jfrog-client-go/utils"
 	ioUtils "github.com/jfrog/jfrog-client-go/utils/io"
@@ -71,6 +71,13 @@ func getScaScanFileName(cmdResults *results.SecurityCommandResults) string {
 	return ""
 }
 
+func vulnerabilityId(vuln services.Vulnerability) string {
+	if len(vuln.Cves) > 0 && vuln.Cves[0].Id != "" {
+		return vuln.Cves[0].Id
+	}
+	return vuln.IssueId
+}
+
 func AppendVulnsToJson(cmdResults *results.SecurityCommandResults) error {
 	fileName := getScaScanFileName(cmdResults)
 	fileContent, err := os.ReadFile(fileName)
@@ -87,11 +94,11 @@ func AppendVulnsToJson(cmdResults *results.SecurityCommandResults) error {
 	if len(xrayResults) == 0 {
 		return fmt.Errorf("xray scan results are empty")
 	} else if len(xrayResults) > 1 {
-		log.Warn("Received %d results, parsing only first result", len(xrayResults))
+		log.Warn(fmt.Sprintf("Received %d results, parsing only first result", len(xrayResults)))
 	}
 	for _, vuln := range xrayResults[0].Vulnerabilities {
 		for component := range vuln.Components {
-			vulnerability := map[string]string{"bom-ref": component, "id": vuln.Cves[0].Id}
+			vulnerability := map[string]string{"bom-ref": component, "id": vulnerabilityId(vuln)}
 			vulnerabilities = append(vulnerabilities, vulnerability)
 		}
 	}
@@ -111,7 +118,7 @@ func AppendVulnsToXML(cmdResults *results.SecurityCommandResults) error {
 	if len(xrayResults) == 0 {
 		return fmt.Errorf("xray scan results are empty")
 	} else if len(xrayResults) > 1 {
-		log.Warn("Received %d results, parsing only first result", len(xrayResults))
+		log.Warn(fmt.Sprintf("Received %d results, parsing only first result", len(xrayResults)))
 	}
 	vulns := destination.CreateElement("vulnerabilities")
 	for _, vuln := range xrayResults[0].Vulnerabilities {
@@ -119,7 +126,7 @@ func AppendVulnsToXML(cmdResults *results.SecurityCommandResults) error {
 			addVuln := vulns.CreateElement("vulnerability")
 			addVuln.CreateAttr("bom-ref", component)
 			id := addVuln.CreateElement("id")
-			id.CreateText(vuln.Cves[0].Id)
+			id.CreateText(vulnerabilityId(vuln))
 		}
 	}
 	result.IndentTabs()
