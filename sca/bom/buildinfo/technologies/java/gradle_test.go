@@ -394,3 +394,37 @@ func TestCreateDepTreeScriptWithCurationEmptyRepo(t *testing.T) {
 	assert.Equal(t, fmt.Sprintf(gradleDepTreeInitScript, "", gradleDepTreeJarPath, ""), string(content))
 	assert.NotContains(t, string(content), "api/curation/audit")
 }
+
+func TestReadAndRemoveDepTreeOutput(t *testing.T) {
+	t.Run("file exists", func(t *testing.T) {
+		outputFile := filepath.Join(t.TempDir(), gradleDepTreeOutputFile)
+		assert.NoError(t, os.WriteFile(outputFile, []byte("content"), 0600))
+		content, err := readAndRemoveDepTreeOutput(outputFile)
+		assert.NoError(t, err)
+		assert.Equal(t, "content", string(content))
+		assert.NoFileExists(t, outputFile)
+	})
+
+	t.Run("file missing", func(t *testing.T) {
+		content, err := readAndRemoveDepTreeOutput(filepath.Join(t.TempDir(), gradleDepTreeOutputFile))
+		assert.Nil(t, content)
+		assert.ErrorContains(t, err, "did not create the expected output file")
+		assert.ErrorContains(t, err, "JFROG_CLI_LOG_LEVEL=DEBUG")
+	})
+}
+
+// The Gradle build cache (org.gradle.caching=true) may restore the generateDepTrees task FROM-CACHE after 'clean', skipping
+// the task action that writes the output file. Running twice makes sure the second run, which can hit the cache, still works.
+func TestGradleTreesWithBuildCacheEnabled(t *testing.T) {
+	_, cleanUp := technologies.CreateTestWorkspace(t, filepath.Join("projects", "package-managers", "gradle", "gradle-build-cache"))
+	defer cleanUp()
+
+	for run := 1; run <= 2; run++ {
+		modulesDependencyTrees, uniqueDeps, err := buildGradleDependencyTree(&DepTreeParams{})
+		if !assert.NoError(t, err, "run %d", run) || !assert.NotNil(t, modulesDependencyTrees, "run %d", run) {
+			return
+		}
+		assert.Len(t, modulesDependencyTrees, 2, "run %d", run)
+		assert.Contains(t, uniqueDeps, "gav://joda-time:joda-time:2.2", "run %d", run)
+	}
+}
