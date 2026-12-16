@@ -2760,12 +2760,8 @@ func TestScanResponseToSbom(t *testing.T) {
 								},
 							},
 						},
-						References: &[]cyclonedx.VulnerabilityReference{
-							{
-								Source: &cyclonedx.Source{
-									URL: "https://example.com/vuln/XRAY-1234",
-								},
-							},
+						Advisories: &[]cyclonedx.Advisory{
+							{URL: "https://example.com/vuln/XRAY-1234"},
 						},
 						CWEs: &[]int{79},
 						Ratings: &[]cyclonedx.VulnerabilityRating{

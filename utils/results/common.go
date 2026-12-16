@@ -1050,7 +1050,7 @@ func CreateScaComponentFromBinaryNode(node *xrayUtils.BinaryGraphNode) (componen
 			continue
 		}
 		seen.Add(license)
-		licenses = append(licenses, cyclonedx.LicenseChoice{License: &cyclonedx.License{ID: license}})
+		licenses = append(licenses, cyclonedx.LicenseChoice{License: cdxutils.ScanLicenseToCycloneDx(license, "")})
 	}
 	if len(licenses) > 0 {
 		component.Licenses = &licenses
@@ -1259,8 +1259,8 @@ func toBinaryNode(sbom *cyclonedx.BOM, ref string) *xrayUtils.BinaryGraphNode {
 	if component.Licenses != nil {
 		// Add the licenses to the node
 		for _, license := range *component.Licenses {
-			if license.License != nil && license.License.ID != "" {
-				node.Licenses = append(node.Licenses, license.License.ID)
+			if key := cdxutils.LicenseKey(license.License); key != "" {
+				node.Licenses = append(node.Licenses, key)
 			}
 		}
 	}
