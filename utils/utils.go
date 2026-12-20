@@ -61,6 +61,9 @@ const (
 	CurrentGithubShaEnvVar               = "GITHUB_SHA"
 
 	IsAllowEmojis = "JF_ALLOW_EMOJIS"
+
+	SkipDependenciesChecksumVerificationEnv = "JFROG_CLI_SKIP_DEPENDENCIES_CHECKSUM_VERIFICATION"
+	cachedResourceFileName                  = "resource.path"
 )
 
 var (
@@ -437,13 +440,8 @@ func GetGitRepoUrlKey(gitRepoHttpsCloneUrl string) string {
 	return xscutils.GetGitRepoUrlKey(gitRepoHttpsCloneUrl)
 }
 
-const (
-	skipChecksumVerificationEnvVariable = "JFROG_CLI_SKIP_DEPENDENCIES_CHECKSUM_VERIFICATION"
-	cachedResourceFileName              = "resource.path"
-)
-
 func IsCachedWithoutVerification(resourceName, downloadPath, targetDir string) bool {
-	if os.Getenv(skipChecksumVerificationEnvVariable) != "1" {
+	if skip, err := clientutils.GetBoolEnvValue(SkipDependenciesChecksumVerificationEnv, false); err != nil || !skip {
 		return false
 	}
 	if exists, err := fileutils.IsFileExists(filepath.Join(targetDir, dependencies.ChecksumFileName), false); err != nil || !exists {
@@ -454,7 +452,7 @@ func IsCachedWithoutVerification(resourceName, downloadPath, targetDir string) b
 		log.Debug(fmt.Sprintf("The cached '%s' is missing or is of a different version than '%s', verifying it remotely.", resourceName, downloadPath))
 		return false
 	}
-	log.Warn(fmt.Sprintf("Skipping the remote checksum verification of the cached '%s' (%s=1).", resourceName, skipChecksumVerificationEnvVariable))
+	log.Warn(fmt.Sprintf("Skipping the remote checksum verification of the cached '%s' (%s).", resourceName, SkipDependenciesChecksumVerificationEnv))
 	return true
 }
 

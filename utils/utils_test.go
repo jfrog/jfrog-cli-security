@@ -431,15 +431,18 @@ func TestIsCachedWithoutVerification(t *testing.T) {
 		downloadPath string
 		expected     bool
 	}{
+		{name: "env set to false, cached", envValue: "false", dir: cacheDir, downloadPath: downloadPath, expected: false},
+		{name: "env invalid value, cached", envValue: "yes please", dir: cacheDir, downloadPath: downloadPath, expected: false},
 		{name: "env unset", envValue: "", dir: cacheDir, downloadPath: downloadPath, expected: false},
-		{name: "env set, cached", envValue: "1", dir: cacheDir, downloadPath: downloadPath, expected: true},
+		{name: "env set to true, cached", envValue: "true", dir: cacheDir, downloadPath: downloadPath, expected: true},
+		{name: "env set to 1, cached", envValue: "1", dir: cacheDir, downloadPath: downloadPath, expected: true},
 		{name: "env set, different version", envValue: "1", dir: cacheDir, downloadPath: "analyzerManager/1.2.4/analyzerManager.zip", expected: false},
 		{name: "env set, no version marker", envValue: "1", dir: noMarkerDir, downloadPath: downloadPath, expected: false},
 		{name: "env set, not cached", envValue: "1", dir: emptyDir, downloadPath: downloadPath, expected: false},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(skipChecksumVerificationEnvVariable, tc.envValue)
+			t.Setenv(SkipDependenciesChecksumVerificationEnv, tc.envValue)
 			assert.Equal(t, tc.expected, IsCachedWithoutVerification("test", tc.downloadPath, tc.dir))
 		})
 	}
