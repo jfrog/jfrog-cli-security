@@ -438,7 +438,7 @@ func GetGitRepoUrlKey(gitRepoHttpsCloneUrl string) string {
 }
 
 const (
-	skipChecksumVerificationEnvVariable = "FROGBOT_INSECURE_SKIP_CHECKSUM_VERIFICATION"
+	skipChecksumVerificationEnvVariable = "JFROG_CLI_SKIP_DEPENDENCIES_CHECKSUM_VERIFICATION"
 	cachedResourceFileName              = "resource.path"
 )
 
