@@ -18,7 +18,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jfrog/jfrog-cli-core/v2/utils/dependencies"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -417,33 +416,28 @@ func encryptAesCtr(t *testing.T, key, plaintext []byte) []byte {
 }
 
 func TestIsCachedWithoutVerification(t *testing.T) {
-	const downloadPath = "analyzerManager/1.2.3/analyzerManager.zip"
 	cacheDir := t.TempDir()
 	emptyDir := t.TempDir()
-	noMarkerDir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(cacheDir, dependencies.ChecksumFileName), []byte("sha"), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(cacheDir, cachedResourceFileName), []byte(downloadPath), 0600))
-	require.NoError(t, os.WriteFile(filepath.Join(noMarkerDir, dependencies.ChecksumFileName), []byte("sha"), 0600))
+	missingDir := filepath.Join(t.TempDir(), "missing")
+	require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "analyzerManager"), []byte("binary"), 0600))
 	testCases := []struct {
-		name         string
-		envValue     string
-		dir          string
-		downloadPath string
-		expected     bool
+		name     string
+		envValue string
+		dir      string
+		expected bool
 	}{
-		{name: "env set to false, cached", envValue: "false", dir: cacheDir, downloadPath: downloadPath, expected: false},
-		{name: "env invalid value, cached", envValue: "yes please", dir: cacheDir, downloadPath: downloadPath, expected: false},
-		{name: "env unset", envValue: "", dir: cacheDir, downloadPath: downloadPath, expected: false},
-		{name: "env set to true, cached", envValue: "true", dir: cacheDir, downloadPath: downloadPath, expected: true},
-		{name: "env set to 1, cached", envValue: "1", dir: cacheDir, downloadPath: downloadPath, expected: true},
-		{name: "env set, different version", envValue: "1", dir: cacheDir, downloadPath: "analyzerManager/1.2.4/analyzerManager.zip", expected: false},
-		{name: "env set, no version marker", envValue: "1", dir: noMarkerDir, downloadPath: downloadPath, expected: false},
-		{name: "env set, not cached", envValue: "1", dir: emptyDir, downloadPath: downloadPath, expected: false},
+		{name: "env unset", envValue: "", dir: cacheDir, expected: false},
+		{name: "env set to false", envValue: "false", dir: cacheDir, expected: false},
+		{name: "env invalid value", envValue: "yes please", dir: cacheDir, expected: false},
+		{name: "env set to true, cached", envValue: "true", dir: cacheDir, expected: true},
+		{name: "env set to 1, cached", envValue: "1", dir: cacheDir, expected: true},
+		{name: "env set, empty dir", envValue: "true", dir: emptyDir, expected: false},
+		{name: "env set, missing dir", envValue: "true", dir: missingDir, expected: false},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(jfrogCliSkipDependenciesChecksumVerificationEnvVariable, tc.envValue)
-			assert.Equal(t, tc.expected, IsCachedWithoutVerification("test", tc.downloadPath, tc.dir))
+			assert.Equal(t, tc.expected, IsCachedWithoutVerification("test", tc.dir))
 		})
 	}
 }

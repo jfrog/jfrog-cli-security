@@ -245,7 +245,7 @@ func downloadEncryptedAnalyzerManagerIfNeeded(analyzerManagerVersion, analyzerMa
 	if err != nil {
 		return err
 	}
-	if utils.IsCachedWithoutVerification("Analyzer Manager", downloadPath, analyzerManagerDir) {
+	if utils.IsCachedWithoutVerification("Analyzer Manager", analyzerManagerDir) {
 		return nil
 	}
 	analyzerManager, err := utils.GetRemoteResource("Analyzer Manager", downloadPath, remoteRepo, serverDetails)
