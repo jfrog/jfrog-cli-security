@@ -442,7 +442,7 @@ func TestIsCachedWithoutVerification(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(SkipDependenciesChecksumVerificationEnv, tc.envValue)
+			t.Setenv(jfrogCliSkipDependenciesChecksumVerificationEnvVariable, tc.envValue)
 			assert.Equal(t, tc.expected, IsCachedWithoutVerification("test", tc.downloadPath, tc.dir))
 		})
 	}
