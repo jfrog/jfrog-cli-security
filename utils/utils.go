@@ -437,7 +437,31 @@ func GetGitRepoUrlKey(gitRepoHttpsCloneUrl string) string {
 	return xscutils.GetGitRepoUrlKey(gitRepoHttpsCloneUrl)
 }
 
+const (
+	skipChecksumVerificationEnvVariable = "FROGBOT_INSECURE_SKIP_CHECKSUM_VERIFICATION"
+	cachedResourceFileName              = "resource.path"
+)
+
+func IsCachedWithoutVerification(resourceName, downloadPath, targetDir string) bool {
+	if os.Getenv(skipChecksumVerificationEnvVariable) != "1" {
+		return false
+	}
+	if exists, err := fileutils.IsFileExists(filepath.Join(targetDir, dependencies.ChecksumFileName), false); err != nil || !exists {
+		return false
+	}
+	cachedPath, err := fileutils.ReadFile(filepath.Join(targetDir, cachedResourceFileName))
+	if err != nil || string(cachedPath) != downloadPath {
+		log.Debug(fmt.Sprintf("The cached '%s' is missing or is of a different version than '%s', verifying it remotely.", resourceName, downloadPath))
+		return false
+	}
+	log.Warn(fmt.Sprintf("Skipping the remote checksum verification of the cached '%s' (%s=1).", resourceName, skipChecksumVerificationEnvVariable))
+	return true
+}
+
 func DownloadResourceFromPlatformIfNeeded(resourceName, downloadPath, targetDir, targetArtifactName string, explodeArtifact bool, remoteRepo string, remoteServerDetails *config.ServerDetails, threadId int) error {
+	if IsCachedWithoutVerification(resourceName, downloadPath, targetDir) {
+		return nil
+	}
 	resource, err := GetRemoteResource(resourceName, downloadPath, remoteRepo, remoteServerDetails)
 	if err != nil {
 		return err
@@ -450,6 +474,7 @@ func DownloadResourceFromPlatformIfNeeded(resourceName, downloadPath, targetDir,
 
 type RemoteResource struct {
 	name          string
+	downloadPath  string
 	serverDetails *config.ServerDetails
 	path          string
 	details       *fileutils.FileDetails
@@ -477,7 +502,7 @@ func GetRemoteResource(resourceName, downloadPath, remoteRepo string, remoteServ
 	} else if err != nil {
 		return nil, fmt.Errorf("couldn't get remote file details for %s: %s", downloadUrl, err.Error())
 	}
-	return &RemoteResource{name: resourceName, serverDetails: rtDetails, path: remotePath, details: remoteFileDetails}, nil
+	return &RemoteResource{name: resourceName, downloadPath: downloadPath, serverDetails: rtDetails, path: remotePath, details: remoteFileDetails}, nil
 }
 
 // A wrong repository layout returns 404, or 403 when the user's permissions cover only specific folders of the repository.
@@ -502,7 +527,10 @@ func (rr *RemoteResource) Download(targetDir, targetArtifactName string, explode
 	if err != nil {
 		return err
 	}
-	return dependencies.CreateChecksumFile(filepath.Join(targetDir, dependencies.ChecksumFileName), rr.details.Checksum.Sha256)
+	if err = dependencies.CreateChecksumFile(filepath.Join(targetDir, dependencies.ChecksumFileName), rr.details.Checksum.Sha256); err != nil {
+		return err
+	}
+	return errorutils.CheckError(os.WriteFile(filepath.Join(targetDir, cachedResourceFileName), []byte(rr.downloadPath), 0600))
 }
 
 func downloadEncryptedArchive(rtDetails *config.ServerDetails, remotePath, targetDir, archiveName string, explodeArchive bool, decryptionKey []byte) (err error) {
