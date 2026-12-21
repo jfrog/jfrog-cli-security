@@ -29,8 +29,6 @@ const (
 	gradleDepTreeInitFile   = "gradledeptree.init"
 	gradleDepTreeOutputFile = "gradledeptree.out"
 	gradleNoCacheFlag       = "-Dorg.gradle.configuration-cache=false"
-	// Disable the Gradle build cache, a cache hit may skip the task action that writes the output file.
-	gradleNoBuildCacheFlag  = "--no-build-cache"
 	gradleDepTreeInitScript = `initscript {
 	repositories { %s
 		mavenCentral()
@@ -179,7 +177,6 @@ func (gdt *gradleDepTreeManager) execGradleDepTree(depTreeDir string) (outputFil
 		"generateDepTrees", "-I", filepath.Join(depTreeDir, gradleDepTreeInitFile),
 		"-q",
 		gradleNoCacheFlag,
-		gradleNoBuildCacheFlag,
 		fmt.Sprintf("-Dcom.jfrog.depsTreeOutputFile=%s", outputFilePath),
 		"-Dcom.jfrog.includeAllBuildFiles=true",
 		fmt.Sprintf("-Dcom.jfrog.includeIncludedBuilds=%t", gdt.useIncludedBuilds),
