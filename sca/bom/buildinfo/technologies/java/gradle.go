@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -196,13 +197,12 @@ func (gdt *gradleDepTreeManager) execGradleDepTree(depTreeDir string) (outputFil
 	return readAndRemoveDepTreeOutput(outputFilePath)
 }
 
-// readAndRemoveDepTreeOutput reads the summary file written by the gradle-dep-tree plugin and removes it.
 func readAndRemoveDepTreeOutput(outputFilePath string) (outputFileContent []byte, err error) {
 	outputFileContent, err = os.ReadFile(outputFilePath)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, errorutils.CheckErrorf("gradle-dep-tree did not create the expected output file '%s' although Gradle completed successfully. "+
-				"The 'generateDepTrees' task may have been skipped. Re-run with JFROG_CLI_LOG_LEVEL=DEBUG to see the Gradle command and its output (original error: %s)", outputFilePath, err.Error())
+				"The 'generateDepTrees' task may have been skipped (original error: %s)", outputFilePath, err.Error())
 		}
 		return nil, errorutils.CheckError(err)
 	}

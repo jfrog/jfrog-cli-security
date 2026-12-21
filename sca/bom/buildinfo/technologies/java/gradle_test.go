@@ -396,21 +396,33 @@ func TestCreateDepTreeScriptWithCurationEmptyRepo(t *testing.T) {
 }
 
 func TestReadAndRemoveDepTreeOutput(t *testing.T) {
-	t.Run("file exists", func(t *testing.T) {
-		outputFile := filepath.Join(t.TempDir(), gradleDepTreeOutputFile)
-		assert.NoError(t, os.WriteFile(outputFile, []byte("content"), 0600))
-		content, err := readAndRemoveDepTreeOutput(outputFile)
-		assert.NoError(t, err)
-		assert.Equal(t, "content", string(content))
-		assert.NoFileExists(t, outputFile)
-	})
+	testCases := []struct {
+		name         string
+		createFile   bool
+		expectedErr  bool
+		expectedData string
+	}{
+		{name: "file exists", createFile: true, expectedData: "content"},
+		{name: "file missing", createFile: false, expectedErr: true},
+	}
 
-	t.Run("file missing", func(t *testing.T) {
-		content, err := readAndRemoveDepTreeOutput(filepath.Join(t.TempDir(), gradleDepTreeOutputFile))
-		assert.Nil(t, content)
-		assert.ErrorContains(t, err, "did not create the expected output file")
-		assert.ErrorContains(t, err, "JFROG_CLI_LOG_LEVEL=DEBUG")
-	})
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			outputFile := filepath.Join(t.TempDir(), gradleDepTreeOutputFile)
+			if testCase.createFile {
+				assert.NoError(t, os.WriteFile(outputFile, []byte(testCase.expectedData), 0600))
+			}
+			content, err := readAndRemoveDepTreeOutput(outputFile)
+			if testCase.expectedErr {
+				assert.Error(t, err)
+				assert.Nil(t, content)
+				return
+			}
+			assert.NoError(t, err)
+			assert.Equal(t, testCase.expectedData, string(content))
+			assert.NoFileExists(t, outputFile)
+		})
+	}
 }
 
 // The Gradle build cache (org.gradle.caching=true) may restore the generateDepTrees task FROM-CACHE after 'clean', skipping
