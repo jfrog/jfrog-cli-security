@@ -1,0 +1,6 @@
+plugins {
+    id 'java'
+}
+
+group = 'org.jfrog.example.gradle'
+version = '1.0'
