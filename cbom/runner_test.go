@@ -141,6 +141,7 @@ func TestRunnerExitCodes(t *testing.T) {
 		{code: 55, errContains: "operating system"},
 		{code: 51, errContains: "failed"},
 		{code: 52, errContains: "platform"},
+		{code: 54, errContains: "handshake"},
 		{code: 7, errContains: "unexpected exit code 7"},
 	}
 	for _, tc := range testCases {
