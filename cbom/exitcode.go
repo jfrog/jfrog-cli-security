@@ -9,6 +9,8 @@ import (
 const (
 	otherFailureExitCode = 51
 	noScannerExitCode    = 52
+	// handshakeUnavailableExitCode: the Analyzer Manager could not generate the handshake key the scanner requires; no scan started.
+	handshakeUnavailableExitCode = 54
 	// 110-114: the scanner ran; the outcome is in the scanner's summary file.
 	scannerRanMinExitCode = 110
 	scannerRanMaxExitCode = 114
@@ -28,6 +30,8 @@ func ClassifyExitCode(exitCode int) (scannerRan bool, err error) {
 		return false, errorutils.CheckErrorf("the cluster scan is not supported on this operating system (Analyzer Manager exit code %d)", exitCode)
 	case exitCode == otherFailureExitCode:
 		return false, errorutils.CheckErrorf("the Analyzer Manager failed to run the cluster scan (exit code %d). Run with JFROG_CLI_LOG_LEVEL=DEBUG for details", exitCode)
+	case exitCode == handshakeUnavailableExitCode:
+		return false, errorutils.CheckErrorf("the Analyzer Manager could not start the cluster scanner: its handshake key is unavailable in this build (exit code %d). Use an official Analyzer Manager release", exitCode)
 	case exitCode == noScannerExitCode:
 		return false, errorutils.CheckErrorf("there is no cluster scanner for this platform (Analyzer Manager exit code %d)", exitCode)
 	}
