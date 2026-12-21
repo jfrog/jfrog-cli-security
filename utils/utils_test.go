@@ -416,28 +416,32 @@ func encryptAesCtr(t *testing.T, key, plaintext []byte) []byte {
 }
 
 func TestIsCachedWithoutVerification(t *testing.T) {
-	cacheDir := t.TempDir()
-	emptyDir := t.TempDir()
-	missingDir := filepath.Join(t.TempDir(), "missing")
-	require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "analyzerManager"), []byte("binary"), 0600))
+	executablePath := filepath.Join(t.TempDir(), "analyzerManager")
+	require.NoError(t, os.WriteFile(executablePath, []byte("binary"), 0600))
+	missingExecutablePath := filepath.Join(t.TempDir(), "analyzerManager")
 	testCases := []struct {
-		name     string
-		envValue string
-		dir      string
-		expected bool
+		name           string
+		envValue       string
+		envSet         bool
+		executablePath string
+		expected       bool
 	}{
-		{name: "env unset", envValue: "", dir: cacheDir, expected: false},
-		{name: "env set to false", envValue: "false", dir: cacheDir, expected: false},
-		{name: "env invalid value", envValue: "yes please", dir: cacheDir, expected: false},
-		{name: "env set to true, cached", envValue: "true", dir: cacheDir, expected: true},
-		{name: "env set to 1, cached", envValue: "1", dir: cacheDir, expected: true},
-		{name: "env set, empty dir", envValue: "true", dir: emptyDir, expected: false},
-		{name: "env set, missing dir", envValue: "true", dir: missingDir, expected: false},
+		{name: "env unset", executablePath: executablePath, expected: false},
+		{name: "env empty", envSet: true, envValue: "", executablePath: executablePath, expected: false},
+		{name: "env set to false", envSet: true, envValue: "false", executablePath: executablePath, expected: false},
+		{name: "env invalid value", envSet: true, envValue: "yes", executablePath: executablePath, expected: false},
+		{name: "env set to true, cached", envSet: true, envValue: "true", executablePath: executablePath, expected: true},
+		{name: "env set to 1, cached", envSet: true, envValue: "1", executablePath: executablePath, expected: true},
+		{name: "env set, executable missing", envSet: true, envValue: "true", executablePath: missingExecutablePath, expected: false},
+		{name: "env set, no executable path", envSet: true, envValue: "true", executablePath: "", expected: false},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(jfrogCliSkipDependenciesChecksumVerificationEnvVariable, tc.envValue)
-			assert.Equal(t, tc.expected, IsCachedWithoutVerification("test", tc.dir))
+			if !tc.envSet {
+				require.NoError(t, os.Unsetenv(jfrogCliSkipDependenciesChecksumVerificationEnvVariable))
+			}
+			assert.Equal(t, tc.expected, IsCachedWithoutVerification("test", "1.0.0", tc.executablePath))
 		})
 	}
 }

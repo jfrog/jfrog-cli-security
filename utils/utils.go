@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -439,24 +440,28 @@ func GetGitRepoUrlKey(gitRepoHttpsCloneUrl string) string {
 	return xscutils.GetGitRepoUrlKey(gitRepoHttpsCloneUrl)
 }
 
-func IsCachedWithoutVerification(resourceName, targetDir string) bool {
-	if skip, err := clientutils.GetBoolEnvValue(jfrogCliSkipDependenciesChecksumVerificationEnvVariable, false); err != nil || !skip {
+func IsCachedWithoutVerification(resourceName, expectedVersion, executablePath string) bool {
+	value := os.Getenv(jfrogCliSkipDependenciesChecksumVerificationEnvVariable)
+	if value == "" {
 		return false
 	}
-	if exists, err := fileutils.IsDirExists(targetDir, false); err != nil || !exists {
+	skip, err := strconv.ParseBool(value)
+	if err != nil {
+		log.Warn(fmt.Sprintf("Invalid value '%s' for %s, expected true or false. Verifying the '%s' remotely.", value, jfrogCliSkipDependenciesChecksumVerificationEnvVariable, resourceName))
 		return false
 	}
-	if empty, err := fileutils.IsDirEmpty(targetDir); err != nil || empty {
+	if !skip {
 		return false
 	}
-	log.Warn(fmt.Sprintf("Using the cached '%s' without remote checksum verification (%s).", resourceName, jfrogCliSkipDependenciesChecksumVerificationEnvVariable))
+	if exists, err := fileutils.IsFileExists(executablePath, false); err != nil || !exists {
+		log.Warn(fmt.Sprintf("%s is enabled, but the '%s' executable was not found in the cache. Downloading it.", jfrogCliSkipDependenciesChecksumVerificationEnvVariable, resourceName))
+		return false
+	}
+	log.Warn(fmt.Sprintf("Using the cached '%s' without remote verification (%s). It is not verified to be version %s. After a CLI upgrade, replace the cached dependency, otherwise an outdated version is used.", resourceName, jfrogCliSkipDependenciesChecksumVerificationEnvVariable, expectedVersion))
 	return true
 }
 
 func DownloadResourceFromPlatformIfNeeded(resourceName, downloadPath, targetDir, targetArtifactName string, explodeArtifact bool, remoteRepo string, remoteServerDetails *config.ServerDetails, threadId int) error {
-	if IsCachedWithoutVerification(resourceName, targetDir) {
-		return nil
-	}
 	resource, err := GetRemoteResource(resourceName, downloadPath, remoteRepo, remoteServerDetails)
 	if err != nil {
 		return err
