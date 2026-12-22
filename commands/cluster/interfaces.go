@@ -6,7 +6,11 @@ package cluster
 //   - T4 implements Uploader and the orchestration that uses all three.
 // Keep these signatures stable; change them only together with the tasks that implement them.
 
-import "context"
+import (
+	"context"
+
+	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
+)
 
 // Status values of a cluster in the scanner summary. Unknown values must be treated as an error by the reader.
 const (
@@ -21,29 +25,14 @@ const (
 // hasCbom reports whether a cluster with this status wrote a CBOM file (ok or empty).
 func hasCbom(status string) bool { return status == StatusOK || status == StatusEmpty }
 
-// PostureCounts is the number of CBOM components per quantum posture, as in the scanner's clusters[].postureCounts.
-type PostureCounts struct {
-	QuantumSafe       int `json:"quantum-safe"`
-	Hybrid            int `json:"hybrid"`
-	QuantumVulnerable int `json:"quantum-vulnerable"`
-	Unknown           int `json:"unknown"`
-}
-
-// ClassicalRiskCounts is the number of CBOM components per classical risk, as in the scanner's clusters[].classicalRiskCounts.
-type ClassicalRiskCounts struct {
-	Weak       int `json:"weak"`
-	Deprecated int `json:"deprecated"`
-	Acceptable int `json:"acceptable"`
-	Unknown    int `json:"unknown"`
-}
-
-// AssetCounts is the number of crypto assets in a CBOM, in total and by type, as in the scanner's clusters[].assetCounts.
-type AssetCounts struct {
-	Total       int `json:"total"`
-	Algorithm   int `json:"algorithm"`
-	Certificate int `json:"certificate"`
-	Protocol    int `json:"protocol"`
-}
+// The CBOM counts and the not-measured entry are shared with other commands (package cbomutils). The aliases keep the names
+// and the JSON shape of this command's summary and report unchanged.
+type (
+	PostureCounts       = cbomutils.PostureCounts
+	ClassicalRiskCounts = cbomutils.ClassicalRiskCounts
+	AssetCounts         = cbomutils.AssetCounts
+	NotMeasuredEntry    = cbomutils.NotMeasuredEntry
+)
 
 // ClusterResult is one entry of the scanner summary.json. Every string is already sanitised for printing,
 // except File and SHA256 which are only meaningful through Path.
@@ -69,13 +58,6 @@ type ClusterResult struct {
 	// ClassicalRiskCounts and AssetCounts follow the same rule as PostureCounts (nil when absent or malformed).
 	ClassicalRiskCounts *ClassicalRiskCounts
 	AssetCounts         *AssetCounts
-}
-
-// NotMeasuredEntry is one area the scanner could not measure and why. Both strings are already sanitised.
-// Reason is empty when the scanner gave none.
-type NotMeasuredEntry struct {
-	Area   string `json:"area"`
-	Reason string `json:"reason"`
 }
 
 // Summary is the part of the scanner summary.json the CLI uses.

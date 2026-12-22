@@ -14,6 +14,7 @@ import (
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/coreutils"
 	"github.com/jfrog/jfrog-cli-security/utils"
+	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 	"golang.org/x/term"
 )
@@ -170,7 +171,7 @@ const emptyHint = `empty: reached but no crypto assets were found; check "Not me
 
 func clusterRow(cl ClusterReport) clusterTableRow {
 	row := clusterTableRow{Cluster: utils.Sanitize(cl.Cluster), Scan: scanCell(cl.Scan), Upload: utils.Sanitize(cl.Upload.Status), Reason: reasonCell(cl),
-		Assets: noReason, Posture: postureCell(cl.Scan.PostureCounts), Risk: riskCell(cl.Scan.ClassicalRiskCounts), Vulnerable: noReason, Hybrid: noReason, Safe: noReason, Unknown: noReason,
+		Assets: noReason, Posture: cbomutils.PostureVerdict(cl.Scan.PostureCounts), Risk: cbomutils.RiskVerdict(cl.Scan.ClassicalRiskCounts), Vulnerable: noReason, Hybrid: noReason, Safe: noReason, Unknown: noReason,
 		NotMeasured: noReason, Weak: noReason, Deprecated: noReason, Acceptable: noReason, RiskUnknown: noReason,
 		Algorithms: noReason, Certificates: noReason, Protocols: noReason}
 	if pc := cl.Scan.PostureCounts; pc != nil {
@@ -188,42 +189,6 @@ func clusterRow(cl ClusterReport) clusterTableRow {
 		row.NotMeasured = strconv.Itoa(len(cl.Scan.NotMeasured))
 	}
 	return row
-}
-
-// riskCell is the worst-case verdict of the classical risk counts: weak if any, else deprecated, else unknown, else
-// acceptable; "none" when all are zero and "-" when the scanner gave no counts.
-func riskCell(rc *ClassicalRiskCounts) string {
-	switch {
-	case rc == nil:
-		return noReason
-	case rc.Weak > 0:
-		return "weak"
-	case rc.Deprecated > 0:
-		return "deprecated"
-	case rc.Unknown > 0:
-		return "unknown"
-	case rc.Acceptable > 0:
-		return "acceptable"
-	}
-	return "none"
-}
-
-// postureCell is the worst-case verdict of the counts: quantum-vulnerable if any, else unknown, else hybrid, else
-// quantum-safe; "none" when all are zero and "-" when the scanner gave no counts.
-func postureCell(pc *PostureCounts) string {
-	switch {
-	case pc == nil:
-		return noReason
-	case pc.QuantumVulnerable > 0:
-		return "quantum-vulnerable"
-	case pc.Unknown > 0:
-		return "unknown"
-	case pc.Hybrid > 0:
-		return "hybrid"
-	case pc.QuantumSafe > 0:
-		return "quantum-safe"
-	}
-	return "none"
 }
 
 // printTable renders like coreutils.PrintTable (light style, separated rows) but into w, so one stream carries the whole output.

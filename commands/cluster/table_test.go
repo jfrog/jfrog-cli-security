@@ -241,24 +241,6 @@ Total: 5 cluster(s): 3 scanned (1 partial), 1 scan failed, 1 unreachable; 2 uplo
 empty: reached but no crypto assets were found; check "Not measured" (--extended-table) before reading it as nothing there
 `
 
-func TestPostureCell(t *testing.T) {
-	tests := []struct {
-		name   string
-		counts *PostureCounts
-		want   string
-	}{
-		{"absent", nil, "-"},
-		{"all zero", &PostureCounts{}, "none"},
-		{"vulnerable wins", &PostureCounts{QuantumSafe: 5, Hybrid: 2, QuantumVulnerable: 1, Unknown: 9}, "quantum-vulnerable"},
-		{"unknown beats hybrid and safe", &PostureCounts{QuantumSafe: 5, Hybrid: 2, Unknown: 1}, "unknown"},
-		{"hybrid beats safe", &PostureCounts{QuantumSafe: 5, Hybrid: 1}, "hybrid"},
-		{"safe", &PostureCounts{QuantumSafe: 1}, "quantum-safe"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) { assert.Equal(t, tt.want, postureCell(tt.counts)) })
-	}
-}
-
 func TestTableFooterHintsAreConditional(t *testing.T) {
 	ok := ClusterReport{Cluster: "a", Scan: ScanReport{Status: StatusOK, ReasonCode: "-", NotMeasured: []NotMeasuredEntry{}}, Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-"}}
 	var buf bytes.Buffer
@@ -296,20 +278,6 @@ func TestScanReportJsonNotMeasuredIsAnArrayOfObjects(t *testing.T) {
 	data, err := json.Marshal(ScanReport{Status: StatusOK, ReasonCode: "-", Partial: true, NotMeasured: []NotMeasuredEntry{{Area: "crds", Reason: "permission-denied"}}})
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"status":"ok","reasonCode":"-","partial":true,"notMeasured":[{"area":"crds","reason":"permission-denied"}]}`, string(data))
-}
-
-func TestRiskCell(t *testing.T) {
-	tests := []struct {
-		counts *ClassicalRiskCounts
-		want   string
-	}{
-		{nil, "-"}, {&ClassicalRiskCounts{}, "none"}, {&ClassicalRiskCounts{Acceptable: 5}, "acceptable"},
-		{&ClassicalRiskCounts{Acceptable: 5, Unknown: 1}, "unknown"}, {&ClassicalRiskCounts{Unknown: 1, Deprecated: 1}, "deprecated"},
-		{&ClassicalRiskCounts{Deprecated: 1, Weak: 1, Acceptable: 9}, "weak"},
-	}
-	for _, tt := range tests {
-		assert.Equal(t, tt.want, riskCell(tt.counts))
-	}
 }
 
 func TestColumnWidthsFollowContentAndShrinkWidestFirst(t *testing.T) {
