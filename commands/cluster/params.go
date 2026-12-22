@@ -82,8 +82,8 @@ func (p *Params) Validate() error {
 		}
 	}
 	if p.MaxProbeTargets != "" {
-		if n, err := strconv.Atoi(p.MaxProbeTargets); err != nil || n < 1 || n > MaxProbeTargetsLimit {
-			return errorutils.CheckErrorf("invalid value for --%s: %q, must be an integer between 1 and %d", MaxProbeTargetsFlag, utils.Sanitize(p.MaxProbeTargets), MaxProbeTargetsLimit)
+		if n, err := strconv.Atoi(p.MaxProbeTargets); err != nil || n < 0 || n > MaxProbeTargetsLimit {
+			return errorutils.CheckErrorf("invalid value for --%s: %q, must be an integer between 0 (no cap) and %d", MaxProbeTargetsFlag, utils.Sanitize(p.MaxProbeTargets), MaxProbeTargetsLimit)
 		}
 	}
 	if (p.EKSCluster != "" || p.AWSRegion != "") && p.AllContexts {

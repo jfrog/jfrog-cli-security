@@ -435,7 +435,7 @@ var flagsMap = map[string]components.Flag{
 	ClusterTimeout:               components.NewStringFlag(ClusterTimeout, "Seconds before the scan of one cluster is abandoned. Default: 1800."),
 	ClusterNoProbe:               components.NewBoolFlag(ClusterNoProbe, "Make no TLS connections (and no DNS lookups) to the cluster's endpoints: the TLS probes are skipped."),
 	ClusterProbeTimeout:          components.NewStringFlag(ClusterProbeTimeout, "Seconds per TLS handshake of a probe. Default: 10."),
-	ClusterMaxProbeTargets:       components.NewStringFlag(ClusterMaxProbeTargets, "Maximum number of TLS endpoints probed per cluster; the rest are reported as not measured (probe-cap). Default: 200. Maximum: 100000."),
+	ClusterMaxProbeTargets:       components.NewStringFlag(ClusterMaxProbeTargets, "Maximum number of TLS endpoints probed per cluster; the rest are reported as not measured (probe-cap). Default: 200. 0 means no cap (probe every endpoint). Maximum: 100000."),
 	ClusterDetectTLSInterception: components.NewBoolFlag(ClusterDetectTLSInterception, "Leave out endpoints answered by a TLS-inspecting proxy (Zscaler, Netskope, Palo Alto, Fortinet, Blue Coat, Forcepoint) and report them as not measured."),
 	ClusterAPIServer:             components.NewStringFlag(ClusterAPIServer, "Single cluster only: the real https API server URL to probe, when the kubeconfig points at a proxy. Cannot be used with --all-contexts. Default: the server of the kubeconfig."),
 	ClusterEKSCluster:            components.NewStringFlag(ClusterEKSCluster, "Single cluster only: the EKS cluster name for the encryption key lookup. Cannot be used with --all-contexts. Default: auto-detected."),
