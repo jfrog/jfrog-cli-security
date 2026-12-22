@@ -518,13 +518,45 @@ func excludeFromDependencies(dependencies *[]cyclonedx.Dependency, excludeRefs *
 	return &filteredDependencies
 }
 
+// UnknownLicenseKey is the key Xray gives a component whose license it does not know.
+const UnknownLicenseKey = "Unknown"
+
 // ScanLicenseToCycloneDx maps an Xray license key/name to a CycloneDX license.
-// CycloneDX allows only one of ID or Name, not both.
+// CycloneDX allows only one of ID or Name, not both, and only an SPDX license
+// identifier as ID. A custom SPDX reference (LicenseRef-..., DocumentRef-...)
+// and Xray's "Unknown" are not identifiers, so they are written as the Name,
+// keeping the key itself so that LicenseKey reads it back.
 func ScanLicenseToCycloneDx(key, name string) *cyclonedx.License {
+	if key != "" && isNonSpdxLicenseKey(key) {
+		return &cyclonedx.License{Name: key}
+	}
 	if key != "" {
 		return &cyclonedx.License{ID: key}
 	}
 	return &cyclonedx.License{Name: name}
+}
+
+// LicenseKey returns the Xray license key a CycloneDX license was written from
+// by ScanLicenseToCycloneDx: its ID, or a custom SPDX reference or "Unknown"
+// kept as its Name. It returns "" for a license known only by a free-text name.
+func LicenseKey(license *cyclonedx.License) string {
+	if license == nil {
+		return ""
+	}
+	if license.ID != "" {
+		return license.ID
+	}
+	if isNonSpdxLicenseKey(license.Name) {
+		return license.Name
+	}
+	return ""
+}
+
+// isNonSpdxLicenseKey reports whether key is an Xray license key that the
+// CycloneDX schema does not accept as a license ID: an SPDX reference to a
+// license outside the SPDX License List, or Xray's "Unknown".
+func isNonSpdxLicenseKey(key string) bool {
+	return key == UnknownLicenseKey || strings.HasPrefix(key, "LicenseRef-") || strings.HasPrefix(key, "DocumentRef-")
 }
 
 func AttachLicenseToComponent(component *cyclonedx.Component, license cyclonedx.LicenseChoice) {
@@ -719,32 +751,32 @@ func CreateBaseVulnerability(params CdxVulnerabilityParams, properties ...cyclon
 		Description: params.Description,
 		Detail:      params.Details,
 		Ratings:     ratings,
-		References:  getReferences(params.References),
+		Advisories:  getAdvisories(params.References),
 	}
 	vuln.Properties = AppendProperties(vuln.Properties, properties...)
 	return vuln
 }
 
-func getReferences(references []string) *[]cyclonedx.VulnerabilityReference {
+// getAdvisories maps the vulnerability's reference URLs to CycloneDX advisories.
+// They are not CycloneDX vulnerability references: a reference names the same
+// vulnerability under another identifier, and the schema requires its id, which
+// a URL alone does not give. An advisory needs only the URL.
+func getAdvisories(references []string) *[]cyclonedx.Advisory {
 	if len(references) == 0 {
 		return nil
 	}
-	refs := []cyclonedx.VulnerabilityReference{}
+	advisories := []cyclonedx.Advisory{}
 	for _, ref := range references {
 		if ref == "" {
 			continue
 		}
-		refs = append(refs, cyclonedx.VulnerabilityReference{
-			Source: &cyclonedx.Source{
-				URL: ref,
-			},
-		})
+		advisories = append(advisories, cyclonedx.Advisory{URL: ref})
 	}
-	if len(refs) == 0 {
+	if len(advisories) == 0 {
 		// no valid references were found
 		return nil
 	}
-	return &refs
+	return &advisories
 }
 
 func convertCweToCycloneDx(cwe []string) (cweList *[]int) {
