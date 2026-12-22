@@ -100,7 +100,7 @@ func TestResolveOutputDir(t *testing.T) {
 }
 
 func TestRunValidatesBeforeAnything(t *testing.T) {
-	err := NewScanCommand(&Params{}).Run(t.Context())
+	err := NewScanCommand(&Params{}).RunWithContext(t.Context())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--cbom")
 }

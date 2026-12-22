@@ -8,8 +8,8 @@ import (
 )
 
 // MinAnalyzerManagerVersion is the first Analyzer Manager version that contains the CBOM scan commands (cluster-cbom).
-// PLACEHOLDER until the AM release is known (AM PR 206 is a draft). The default Analyzer Manager version in package jas
-// is bumped only at release, so until then the commands run only with JFROG_CLI_ANALYZER_MANAGER_VERSION pinned to a test build.
+// The value is provisional until the release that ships them. The default Analyzer Manager version in package jas
+// changes only at release, so before that the commands run only with JFROG_CLI_ANALYZER_MANAGER_VERSION pinned to a build that has them.
 const MinAnalyzerManagerVersion = "1.68.0"
 
 // CheckAnalyzerManagerVersion refuses an Analyzer Manager version that has no CBOM scan command.

@@ -93,7 +93,7 @@ func TestEndToEndWithAnalyzerManagerStub(t *testing.T) {
 		SetUploader(uploader).
 		SetPrepare(func(context.Context) error { return nil }).
 		SetStdout(&stdout)
-	require.NoError(t, cmd.Run(context.Background()))
+	require.NoError(t, cmd.RunWithContext(context.Background()))
 
 	assert.Equal(t, int32(1), posts.Load())
 	want, err := os.ReadFile(filepath.Join("testdata", "ok", "prod-a1b2c3d4.cdx.json"))
@@ -119,7 +119,7 @@ func TestEndToEndAnalyzerManagerNotEntitledIsHardError(t *testing.T) {
 		SetUploader(failingUploader{t}).
 		SetPrepare(func(context.Context) error { return nil }).
 		SetStdout(&stdout)
-	err := cmd.Run(context.Background())
+	err := cmd.RunWithContext(context.Background())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not entitled")
 	assert.Empty(t, stdout.String())

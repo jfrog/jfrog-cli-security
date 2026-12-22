@@ -53,7 +53,7 @@ func TestRunDefaultOutputIsATableNotJson(t *testing.T) {
 	// Format is not set: the default is the table.
 	params := &Params{Cbom: true, OutputDir: h.outputDir}
 	err := NewScanCommand(params).SetRunner(h.runner).SetUploader(linkUploader{link: "https://platform.example.com/ui/x?page_type=cbom"}).
-		SetPrepare(h.prereqs.Prepare).SetStdout(h.stdout).Run(context.Background())
+		SetPrepare(h.prereqs.Prepare).SetStdout(h.stdout).RunWithContext(context.Background())
 	require.Error(t, err, "failed and unreachable clusters make the exit non-zero")
 
 	out := h.stdout.String()
@@ -84,7 +84,7 @@ func TestRunExtendedTableAddsNotMeasuredAndColumns(t *testing.T) {
 	h := newHarness(t, mixedClusters()...)
 	params := &Params{Cbom: true, ExtendedTable: true, OutputDir: t.TempDir()}
 	require.Error(t, NewScanCommand(params).SetRunner(h.runner).SetUploader(linkUploader{link: "https://platform.example.com/ui/x?page_type=cbom"}).
-		SetPrepare(h.prereqs.Prepare).SetStdout(h.stdout).Run(context.Background()))
+		SetPrepare(h.prereqs.Prepare).SetStdout(h.stdout).RunWithContext(context.Background()))
 	out := h.stdout.String()
 	for _, want := range []string{"WEAK", "DEPRECATED", "ACCEPTABLE", "ALGORITHMS", "CERTIFICATES", "PROTOCOLS",
 		"Not measured:", "ctx-staging: 15 areas not measured", "    permission-denied: apiservices, kubelet-config", "    probe-failed: 5 TLS probes"} {

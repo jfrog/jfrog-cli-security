@@ -15,7 +15,7 @@ const (
 	// MinXrayVersionForClusterScan is the first Xray version that accepts the CBOM upload.
 	MinXrayVersionForClusterScan = "3.155.0"
 	// EntitlementFeatureId is the entitlement checked before downloading the Analyzer Manager.
-	// PLACEHOLDER: the final feature name is an open question (HLD Q4); the JAS feature is used until then.
+	// The JAS feature is used until a dedicated CBOM feature exists.
 	EntitlementFeatureId = jas.ApplicabilityFeatureId
 )
 

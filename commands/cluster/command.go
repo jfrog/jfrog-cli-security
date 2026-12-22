@@ -15,6 +15,7 @@ import (
 	"github.com/jfrog/jfrog-cli-security/cbom"
 	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
+	ioUtils "github.com/jfrog/jfrog-client-go/utils/io"
 	"github.com/jfrog/jfrog-client-go/utils/io/fileutils"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 )
@@ -85,9 +86,19 @@ func ResolveOutputDir(p *Params) (dir string, err error) {
 	return p.OutputDir, nil
 }
 
-// Run validates the flags, checks the prerequisites, runs the scanner, uploads every ok cluster and prints a summary
+// ServerDetails, CommandName and SetProgress, with Run, make the command a progressbar.CommandWithProgress.
+func (c *ScanCommand) ServerDetails() (*config.ServerDetails, error) { return c.serverDetails, nil }
+
+func (c *ScanCommand) CommandName() string { return "cluster_scan" }
+
+// SetProgress does nothing: the bar is only a spinner, the per-cluster progress is in the log.
+func (c *ScanCommand) SetProgress(ioUtils.ProgressMgr) {}
+
+func (c *ScanCommand) Run() error { return c.RunWithContext(context.Background()) }
+
+// RunWithContext validates the flags, checks the prerequisites, runs the scanner, uploads every ok cluster and prints a summary
 // on stdout: a table (default) or, with --format json, one JSON document. The returned error carries the exit code decision: nil iff every selected cluster was scanned and uploaded.
-func (c *ScanCommand) Run(ctx context.Context) error {
+func (c *ScanCommand) RunWithContext(ctx context.Context) error {
 	// Validation happens first, so a bad command line never reaches the network or the Analyzer Manager.
 	if err := c.params.Validate(); err != nil {
 		return err

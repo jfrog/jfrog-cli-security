@@ -426,7 +426,7 @@ var flagsMap = map[string]components.Flag{
 	DetailedSummary: components.NewBoolFlag(DetailedSummary, "Set to true to get a contributors detailed summary."),
 	CacheValidity:   components.NewStringFlag(CacheValidity, "Number of days a cached repository result remains valid. Set to 0 to ignore cache and force a full re-scan.", components.WithIntDefaultValue(contributors.DefaultCacheValidity)),
 	// Cluster scan flags
-	ClusterCbom:                  components.NewBoolFlag(ClusterCbom, "Generate a CycloneDX CBOM (cryptographic bill of materials) of the cluster. Required."),
+	ClusterCbom:                  components.NewBoolFlag(ClusterCbom, "Generate a CycloneDX CBOM (Cryptographic Bill of Materials)."),
 	ClusterContext:               components.NewStringFlag(ClusterContext, "The kubeconfig context to scan. Default: the current context."),
 	ClusterAllContexts:           components.NewBoolFlag(ClusterAllContexts, "Scan every context in the kubeconfig that passes --include and --exclude."),
 	ClusterInclude:               components.NewStringFlag(ClusterInclude, "Semicolon-separated(;) regular expressions (Go syntax) for context names: only matching contexts are scanned. Can be used only with --all-contexts. Default: all contexts."),
