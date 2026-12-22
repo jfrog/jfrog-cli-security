@@ -200,6 +200,9 @@ func (p *Plugin) Client(broker *goplugin.MuxBroker, client *rpc.Client) (any, er
 }
 
 func DownloadXrayLibPluginIfNeeded(remoteRepo string, remoteServerDetails *config.ServerDetails) error {
+	if localXrayLibPath, _ := GetLocalXrayLibExecutablePath(); utils.IsCachedWithoutVerification("Xray-Lib Plugin", getXrayLibPluginVersion(), localXrayLibPath) {
+		return nil
+	}
 	downloadPath, err := GetXrayLibPluginDownloadPath()
 	if err != nil {
 		return err
