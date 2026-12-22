@@ -29,6 +29,22 @@ type PostureCounts struct {
 	Unknown           int `json:"unknown"`
 }
 
+// ClassicalRiskCounts is the number of CBOM components per classical risk, as in the scanner's clusters[].classicalRiskCounts.
+type ClassicalRiskCounts struct {
+	Weak       int `json:"weak"`
+	Deprecated int `json:"deprecated"`
+	Acceptable int `json:"acceptable"`
+	Unknown    int `json:"unknown"`
+}
+
+// AssetCounts is the number of crypto assets in a CBOM, in total and by type, as in the scanner's clusters[].assetCounts.
+type AssetCounts struct {
+	Total       int `json:"total"`
+	Algorithm   int `json:"algorithm"`
+	Certificate int `json:"certificate"`
+	Protocol    int `json:"protocol"`
+}
+
 // ClusterResult is one entry of the scanner summary.json. Every string is already sanitised for printing,
 // except File and SHA256 which are only meaningful through Path.
 type ClusterResult struct {
@@ -50,6 +66,9 @@ type ClusterResult struct {
 	NotMeasured   []NotMeasuredEntry
 	// PostureCounts is nil when the scanner gave none, or gave a malformed value, or the status is not ok/empty.
 	PostureCounts *PostureCounts
+	// ClassicalRiskCounts and AssetCounts follow the same rule as PostureCounts (nil when absent or malformed).
+	ClassicalRiskCounts *ClassicalRiskCounts
+	AssetCounts         *AssetCounts
 }
 
 // NotMeasuredEntry is one area the scanner could not measure and why. Both strings are already sanitised.

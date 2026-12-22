@@ -27,6 +27,8 @@ type Params struct {
 	IgnoreUnreachable bool
 	// Format is the stdout format: FormatTable (default when empty) or FormatJSON. It is not forwarded to the Analyzer Manager.
 	Format string
+	// ExtendedTable adds the classical risk, the asset types and the not-measured detail to the table output.
+	ExtendedTable bool
 	// Args are positional arguments; none are accepted.
 	Args []string
 }

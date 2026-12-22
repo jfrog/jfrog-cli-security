@@ -60,15 +60,33 @@ func TestRunDefaultOutputIsATableNotJson(t *testing.T) {
 	assert.False(t, json.Valid(h.stdout.Bytes()), "the default output is not JSON")
 	for _, want := range []string{"ctx-prod", "ctx-staging", "ctx-dev", "ctx-dr", "CLUSTER", "SCAN", "UPLOAD", "REASON", "Links:",
 		"ok", "failed", "unreachable", "scan-error", "dial-timeout", "uploaded", "skipped",
-		"ok (partial)", "Not measured:", "ctx-staging: 15 areas not measured", "    permission-denied: apiservices, kubelet-config",
-		"    probe-failed: 5 TLS probes", "https://platform.example.com/ui/x?page_type=cbom",
-		"Total", "FAILED", h.outputDir, "hostnames"} {
+		"ok (partial)", "NOT MEASURED", "https://platform.example.com/ui/x?page_type=cbom", "Total"} {
 		assert.Contains(t, out, want)
 	}
+	for _, gone := range []string{"Not measured:", "Posture totals", "Result:", "FAILED", "Output directory", "hostnames", "Per-cluster scanner logs"} {
+		assert.NotContains(t, out, gone)
+	}
+	// Sorted by status (failed, unreachable, ok), then by cluster name.
+	assert.Less(t, strings.Index(out, "ctx-dev"), strings.Index(out, "ctx-dr"))
+	assert.Less(t, strings.Index(out, "ctx-dr"), strings.Index(out, "ctx-prod"))
+	assert.Less(t, strings.Index(out, "ctx-prod"), strings.Index(out, "ctx-staging"))
 	assert.NotContains(t, out, "scan-not-ok", "a skipped-because-scan-not-ok upload shows no extra reason")
 	assert.NotContains(t, out, "failed (", "cells hold bare statuses; the reason is its own column")
 	assert.NotContains(t, out, "Uploading", "progress stays on stderr")
-	assert.NotContains(t, h.stderr.String(), "hostnames", "in table mode the note is part of the stdout footer")
+	assert.NotContains(t, h.stderr.String(), "hostnames")
+}
+
+func TestRunExtendedTableAddsNotMeasuredAndColumns(t *testing.T) {
+	h := newHarness(t, mixedClusters()...)
+	params := &Params{Cbom: true, ExtendedTable: true, OutputDir: t.TempDir()}
+	require.Error(t, NewScanCommand(params).SetRunner(h.runner).SetUploader(linkUploader{link: "https://platform.example.com/ui/x?page_type=cbom"}).
+		SetPrepare(h.prereqs.Prepare).SetStdout(h.stdout).Run(context.Background()))
+	out := h.stdout.String()
+	for _, want := range []string{"WEAK", "DEPRECATED", "ACCEPTABLE", "ALGORITHMS", "CERTIFICATES", "PROTOCOLS",
+		"Not measured:", "ctx-staging: 15 areas not measured", "    permission-denied: apiservices, kubelet-config", "    probe-failed: 5 TLS probes"} {
+		assert.Contains(t, out, want)
+	}
+	assert.NotContains(t, out, "Result:")
 }
 
 func TestRunFormatJsonIsExactlyOneDocument(t *testing.T) {
@@ -114,7 +132,7 @@ func TestRunTableSanitisesNotMeasuredSection(t *testing.T) {
 	c := okCluster("evil")
 	c.notMeasured = []NotMeasuredEntry{{Area: "ar\x1b[31mea\x07", Reason: "re\x1b]0;t\x07ason"}}
 	h := newHarness(t, c)
-	require.NoError(t, h.run(context.Background(), &Params{Format: FormatTable}, &countingUploader{}))
+	require.NoError(t, h.run(context.Background(), &Params{Format: FormatTable, ExtendedTable: true}, &countingUploader{}))
 	out := h.stdout.String()
 	for _, bad := range []string{"\x1b", "\x07"} {
 		assert.NotContains(t, out, bad)
@@ -155,7 +173,7 @@ func TestRunTableOmitsLinksWhenNothingToShow(t *testing.T) {
 
 func TestRunTableCellsNeverContainJson(t *testing.T) {
 	h := newHarness(t, mixedClusters()...)
-	require.Error(t, h.run(context.Background(), &Params{Format: FormatTable}, &countingUploader{}))
+	require.Error(t, h.run(context.Background(), &Params{Format: FormatTable, ExtendedTable: true}, &countingUploader{}))
 	out := h.stdout.String()
 	assert.NotContains(t, out, "{")
 	assert.NotContains(t, out, "\"area\"")
@@ -164,15 +182,17 @@ func TestRunTableCellsNeverContainJson(t *testing.T) {
 	assert.Less(t, strings.Index(out, "Not measured:"), strings.Index(out, "Links:"))
 }
 
-func TestRunTableSuccessFooter(t *testing.T) {
+func TestRunTableHasNoResultOrNoteLines(t *testing.T) {
 	h := newHarness(t, okCluster("prod"))
 	require.NoError(t, h.run(context.Background(), &Params{Format: FormatTable}, &countingUploader{}))
-	assert.Contains(t, h.stdout.String(), "Result: success")
+	assert.NotContains(t, h.stdout.String(), "Result:")
+	assert.NotContains(t, h.stdout.String(), "hostnames")
 }
 
 func goldenReport() (*Report, []string) {
 	return &Report{SchemaVersion: 1, Complete: true, OutputDir: "/tmp/jfrog.cli.temp.123", Clusters: []ClusterReport{
-			{Cluster: "prod-1", Context: "prod-1", Scan: ScanReport{Status: StatusOK, ReasonCode: "-", NotMeasured: []NotMeasuredEntry{}, PostureCounts: &PostureCounts{QuantumVulnerable: 13, Hybrid: 1}},
+			{Cluster: "prod-1", Context: "prod-1", Scan: ScanReport{Status: StatusOK, ReasonCode: "-", NotMeasured: []NotMeasuredEntry{}, PostureCounts: &PostureCounts{QuantumVulnerable: 13, Hybrid: 1},
+				ClassicalRiskCounts: &ClassicalRiskCounts{Weak: 2, Deprecated: 3, Acceptable: 9, Unknown: 0}, AssetCounts: &AssetCounts{Total: 14, Algorithm: 8, Certificate: 4, Protocol: 2}},
 				Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-", Repository: "cli-scan-results", Path: "jf-cluster-scan/prod-1-3fa9c1/prod-1-3fa9c1-20260101T101500Z.cdx.json",
 					Link: "https://platform.example.com/ui/scans-list/repositories/cli-scan-results/scan-descendants/prod-1-3fa9c1-20260101T101500Z.cdx.json?page_type=cbom"}},
 			{Cluster: "quiet", Context: "quiet", Scan: ScanReport{Status: StatusEmpty, ReasonCode: "-", Partial: true, NotMeasured: []NotMeasuredEntry{{Area: "secrets", Reason: "permission-denied"}}, PostureCounts: &PostureCounts{}},
@@ -188,47 +208,32 @@ func goldenReport() (*Report, []string) {
 }
 
 func TestTableGoldenSample(t *testing.T) {
-	report, failures := goldenReport()
+	report, _ := goldenReport()
 	var buf bytes.Buffer
-	require.NoError(t, writeTableReport(&buf, report, failures))
+	require.NoError(t, writeTableReport(&buf, report, false))
 	assert.Equal(t, goldenTable, buf.String())
 }
 
 // goldenTable is what a user sees for a mix of an uploaded (with posture), an empty, a partial (upload failed), a failed and an unreachable cluster.
-const goldenTable = `┌─────────┬──────────────┬──────────┬───────────────────┬────────────────────┬────────────┬────────┬──────┬─────────┐
-│ CLUSTER │ SCAN         │ UPLOAD   │ REASON            │ POSTURE            │ VULNERABLE │ HYBRID │ SAFE │ UNKNOWN │
-├─────────┼──────────────┼──────────┼───────────────────┼────────────────────┼────────────┼────────┼──────┼─────────┤
-│ prod-1  │ ok           │ uploaded │ -                 │ quantum-vulnerable │ 13         │ 1      │ 0    │ 0       │
-├─────────┼──────────────┼──────────┼───────────────────┼────────────────────┼────────────┼────────┼──────┼─────────┤
-│ quiet   │ empty        │ uploaded │ -                 │ none               │ 0          │ 0      │ 0    │ 0       │
-├─────────┼──────────────┼──────────┼───────────────────┼────────────────────┼────────────┼────────┼──────┼─────────┤
-│ staging │ ok (partial) │ failed   │ permission-denied │ unknown            │ 0          │ 0      │ 4    │ 2       │
-├─────────┼──────────────┼──────────┼───────────────────┼────────────────────┼────────────┼────────┼──────┼─────────┤
-│ dev     │ failed       │ skipped  │ scan-error        │ -                  │ -          │ -      │ -    │ -       │
-├─────────┼──────────────┼──────────┼───────────────────┼────────────────────┼────────────┼────────┼──────┼─────────┤
-│ dr      │ unreachable  │ skipped  │ dial-timeout      │ -                  │ -          │ -      │ -    │ -       │
-└─────────┴──────────────┴──────────┴───────────────────┴────────────────────┴────────────┴────────┴──────┴─────────┘
-
-Not measured:
-  quiet: 1 area not measured
-    permission-denied: secrets
-  staging: 15 areas not measured
-    permission-denied: apiservices, kubelet-config, cert-manager, crds, secrets, ingresses
-    not-found: control-plane
-    probe-failed: 5 TLS probes
-    timeout: webhooks, 1 TLS probe
-    unspecified: nodes
+const goldenTable = `┌─────────┬──────────────┬──────────┬───────────────────┬────────┬────────────────────┬────────────┬────────┬──────┬─────────┬──────────────┐
+│ CLUSTER │ SCAN         │ UPLOAD   │ REASON            │ ASSETS │ POSTURE            │ VULNERABLE │ HYBRID │ SAFE │ UNKNOWN │ NOT MEASURED │
+├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼────────────┼────────┼──────┼─────────┼──────────────┤
+│ prod-1  │ ok           │ uploaded │ -                 │ 14     │ quantum-vulnerable │ 13         │ 1      │ 0    │ 0       │ 0            │
+├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼────────────┼────────┼──────┼─────────┼──────────────┤
+│ quiet   │ empty        │ uploaded │ -                 │ -      │ none               │ 0          │ 0      │ 0    │ 0       │ 1            │
+├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼────────────┼────────┼──────┼─────────┼──────────────┤
+│ staging │ ok (partial) │ failed   │ permission-denied │ -      │ unknown            │ 0          │ 0      │ 4    │ 2       │ 15           │
+├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼────────────┼────────┼──────┼─────────┼──────────────┤
+│ dev     │ failed       │ skipped  │ scan-error        │ -      │ -                  │ -          │ -      │ -    │ -       │ -            │
+├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼────────────┼────────┼──────┼─────────┼──────────────┤
+│ dr      │ unreachable  │ skipped  │ dial-timeout      │ -      │ -                  │ -          │ -      │ -    │ -       │ -            │
+└─────────┴──────────────┴──────────┴───────────────────┴────────┴────────────────────┴────────────┴────────┴──────┴─────────┴──────────────┘
 
 Links:
   prod-1: https://platform.example.com/ui/scans-list/repositories/cli-scan-results/scan-descendants/prod-1-3fa9c1-20260101T101500Z.cdx.json?page_type=cbom
 
 Total: 5 cluster(s): 3 scanned (1 partial), 1 scan failed, 1 unreachable; 2 uploaded, 1 upload failed.
-Posture totals: 13 quantum-vulnerable, 1 hybrid, 4 quantum-safe, 2 unknown
-empty: reached but no crypto assets were found; check "Not measured" before reading it as nothing there
-Result: FAILED (non-zero exit code): staging: upload failed (permission-denied); dev: scan failed; dr: cluster unreachable
-Output directory: /tmp/jfrog.cli.temp.123
-Per-cluster scanner logs (*.log) are in the output directory.
-The files in the output directory contain cluster hostnames and addresses; handle them accordingly.
+empty: reached but no crypto assets were found; check "Not measured" (--extended-table) before reading it as nothing there
 `
 
 func TestPostureCell(t *testing.T) {
@@ -249,24 +254,37 @@ func TestPostureCell(t *testing.T) {
 	}
 }
 
-func TestTableFooterHintsAndTotalsAreConditional(t *testing.T) {
+func TestTableFooterHintsAreConditional(t *testing.T) {
 	ok := ClusterReport{Cluster: "a", Scan: ScanReport{Status: StatusOK, ReasonCode: "-", NotMeasured: []NotMeasuredEntry{}}, Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-"}}
 	var buf bytes.Buffer
-	require.NoError(t, writeTableReport(&buf, &Report{Complete: true, Clusters: []ClusterReport{ok}}, nil))
+	require.NoError(t, writeTableReport(&buf, &Report{Complete: true, Clusters: []ClusterReport{ok}}, false))
 	out := buf.String()
-	assert.NotContains(t, out, "Posture totals:", "no counts, no totals line")
+	assert.NotContains(t, out, "Posture totals:")
 	assert.NotContains(t, out, "empty: reached")
-	assert.Contains(t, out, "Per-cluster scanner logs (*.log) are in the output directory.")
-	assert.Contains(t, out, "│ a       │ ok   │ uploaded │ -      │ -       │ -          │ -      │ -    │ -       │", "absent counts render as dashes")
+	assert.Contains(t, out, "│ a       │ ok   │ uploaded │ -      │ -      │ -       │ -          │ -      │ -    │ -       │ 0            │", "absent counts render as dashes")
 	buf.Reset()
-	require.NoError(t, writeTableReport(&buf, &Report{Complete: true}, nil))
-	assert.NotContains(t, buf.String(), "Posture totals:")
+	require.NoError(t, writeTableReport(&buf, &Report{Complete: true}, false))
+	assert.Contains(t, buf.String(), "No cluster was scanned.")
 
-	withCounts := ok
-	withCounts.Scan.PostureCounts = &PostureCounts{QuantumSafe: 1, Hybrid: 2, QuantumVulnerable: 3, Unknown: 4}
+	empty := ok
+	empty.Scan.Status = StatusEmpty
 	buf.Reset()
-	require.NoError(t, writeTableReport(&buf, &Report{Complete: true, Clusters: []ClusterReport{ok, withCounts, withCounts}}, nil))
-	assert.Contains(t, buf.String(), "Posture totals: 6 quantum-vulnerable, 4 hybrid, 2 quantum-safe, 8 unknown\n")
+	require.NoError(t, writeTableReport(&buf, &Report{Complete: true, Clusters: []ClusterReport{empty}}, false))
+	assert.Contains(t, buf.String(), "empty: reached")
+}
+
+func TestSortedSummaryOrdersByStatusThenName(t *testing.T) {
+	in := &Summary{Clusters: []ClusterResult{
+		{ClusterName: "z-ok", Context: "c1", Status: StatusOK}, {ClusterName: "a-empty", Context: "c2", Status: StatusEmpty},
+		{ClusterName: "b-unreach", Context: "c3", Status: StatusUnreachable}, {ClusterName: "a-ok", Context: "c4", Status: StatusOK},
+		{ClusterName: "m-failed", Context: "c5", Status: StatusFailed}, {ClusterName: "a-unreach", Context: "c6", Status: StatusUnreachable},
+	}}
+	var got []string
+	for _, c := range sortedSummary(in).Clusters {
+		got = append(got, c.ClusterName)
+	}
+	assert.Equal(t, []string{"m-failed", "a-unreach", "b-unreach", "a-ok", "z-ok", "a-empty"}, got)
+	assert.Equal(t, "z-ok", in.Clusters[0].ClusterName, "the input is not modified")
 }
 
 func TestScanReportJsonNotMeasuredIsAnArrayOfObjects(t *testing.T) {

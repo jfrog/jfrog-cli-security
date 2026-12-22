@@ -410,7 +410,7 @@ func captureLogger(t *testing.T, level log.LevelType) *syncWriter {
 }
 
 func TestRunnerWithoutOutputLogsSanitisedLinesThroughTheLogger(t *testing.T) {
-	logs := captureLogger(t, log.INFO)
+	logs := captureLogger(t, log.DEBUG)
 	runner, _ := newStubRunner(t)
 	runner.Output = nil
 	code, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "hostile"}})
@@ -426,29 +426,29 @@ func TestRunnerWithoutOutputLogsSanitisedLinesThroughTheLogger(t *testing.T) {
 			scannerLines = append(scannerLines, l)
 		}
 	}
-	require.Len(t, scannerLines, 2, "only stderr lines (a hostile line and a partial tail) are Info: %q", got)
+	require.NotEmpty(t, scannerLines, "scanner lines are logged: %q", got)
 	for _, l := range scannerLines {
-		assert.Contains(t, l, "[Info]", "lines carry the CLI logger prefix")
+		assert.Contains(t, l, "[Debug]", "scanner output is Debug and carries the CLI logger prefix")
 	}
 	assert.Contains(t, got, "err-tail:partial")
-	assert.NotContains(t, got, "out-tail:partial", "scanner stdout is Debug")
+	assert.Contains(t, got, "out-tail:partial")
 }
 
-func TestRunnerRoutesStderrToInfoAndStdoutToDebug(t *testing.T) {
+func TestRunnerRoutesScannerOutputToDebugOnly(t *testing.T) {
 	runner, _ := newStubRunner(t)
 	runner.Output = nil
 	logs := captureLogger(t, log.INFO)
 	_, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "routing"}})
 	require.NoError(t, err)
-	assert.Contains(t, logs.String(), "[Info] [3/12] prod-eu: scanning")
+	assert.NotContains(t, logs.String(), "[3/12]", "scanner progress is hidden at Info")
 	assert.NotContains(t, logs.String(), "report-line")
 
 	logs = captureLogger(t, log.DEBUG)
 	_, err = runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "routing"}})
 	require.NoError(t, err)
 	assert.Contains(t, logs.String(), "[Debug] report-line")
-	assert.NotContains(t, logs.String(), "[Info] report-line")
-	assert.NotContains(t, logs.String(), "[Debug] [3/12]")
+	assert.Contains(t, logs.String(), "[Debug] [3/12] prod-eu: scanning")
+	assert.NotContains(t, logs.String(), "[Info]")
 }
 
 func TestRunnerLoggerDropsEmptyLinesAndRespectsLogLevel(t *testing.T) {
@@ -457,12 +457,17 @@ func TestRunnerLoggerDropsEmptyLinesAndRespectsLogLevel(t *testing.T) {
 	runner.Output = nil
 	_, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "blank"}})
 	require.NoError(t, err)
-	assert.NotContains(t, logs.String(), "scanner-line", "Info lines are hidden at the ERROR level")
+	assert.NotContains(t, logs.String(), "scanner-line", "scanner lines are hidden at the ERROR level")
 
-	logs = captureLogger(t, log.INFO)
+	logs = captureLogger(t, log.DEBUG)
 	_, err = runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "blank"}})
 	require.NoError(t, err)
-	lines := strings.Split(strings.TrimRight(logs.String(), "\n"), "\n")
+	var lines []string
+	for _, l := range strings.Split(strings.TrimRight(logs.String(), "\n"), "\n") {
+		if !strings.Contains(l, "Launching:") {
+			lines = append(lines, l)
+		}
+	}
 	require.Len(t, lines, 2, "the blank lines are dropped: %q", logs.String())
 	assert.Contains(t, lines[0], "scanner-line-1")
 	assert.Contains(t, lines[1], "scanner-line-2")

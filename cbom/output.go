@@ -14,8 +14,8 @@ const maxOutputLineLength = 8 * 1024
 
 // sanitizedSink serialises the writes of the stdout and stderr line writers to the shared output. With a nil out each
 // sanitised line goes through the CLI logger (timestamp and level prefix, JFROG_CLI_LOG_LEVEL respected, stderr only),
-// and empty lines are dropped. Scanner stderr carries the progress lines and is logged at Info; scanner stdout is its own
-// report, which duplicates the CLI summary, and is logged at Debug; with a writer, lines are written to it with a trailing newline.
+// and empty lines are dropped. Scanner stderr carries the progress lines and scanner stdout is its own
+// report, which duplicates the CLI summary; both are logged at Debug; with a writer, lines are written to it with a trailing newline.
 type sanitizedSink struct {
 	mu  sync.Mutex
 	out io.Writer
@@ -27,11 +27,8 @@ func (s *sanitizedSink) writeLine(line string, progress bool) {
 	defer s.mu.Unlock()
 	if s.out == nil {
 		if strings.TrimSpace(line) != "" {
-			if progress {
-				log.Info(line)
-			} else {
-				log.Debug(line)
-			}
+			// Scanner progress (stderr) and its own report (stdout) are both Debug: the CLI prints one Info line and the summary.
+			log.Debug(line)
 		}
 		return
 	}

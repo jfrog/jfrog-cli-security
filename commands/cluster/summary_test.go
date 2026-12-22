@@ -3,6 +3,7 @@ package cluster
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -352,4 +353,14 @@ func TestReadUnknownFutureStatusStillFails(t *testing.T) {
 	_, err := NewSummaryReader().Read(dir)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknown cluster status")
+}
+
+func TestClassicalRiskAndAssetCountsAreDecodedTolerantly(t *testing.T) {
+	good := json.RawMessage(`{"weak":1,"deprecated":2,"acceptable":3,"unknown":4,"extra":9}`)
+	assert.Equal(t, &ClassicalRiskCounts{Weak: 1, Deprecated: 2, Acceptable: 3, Unknown: 4}, classicalRiskCounts(good))
+	assert.Equal(t, &AssetCounts{Total: 5, Algorithm: 2, Certificate: 2, Protocol: 1}, assetCounts(json.RawMessage(`{"total":5,"algorithm":2,"certificate":2,"protocol":1}`)))
+	for _, bad := range []string{``, `null`, `[]`, `{"weak":1}`, `{"weak":-1,"deprecated":0,"acceptable":0,"unknown":0}`, `{"weak":"x","deprecated":0,"acceptable":0,"unknown":0}`} {
+		assert.Nil(t, classicalRiskCounts(json.RawMessage(bad)), bad)
+		assert.Nil(t, assetCounts(json.RawMessage(bad)), bad)
+	}
 }
