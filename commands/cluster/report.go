@@ -74,18 +74,20 @@ type clusterTableRow struct {
 	Upload  string `col-name:"Upload"`
 	Reason  string `col-name:"Reason"`
 	Assets  string `col-name:"Assets"`
-	// Posture is the worst-case verdict of the counts; the four count columns follow. "-" when the scanner gave none.
-	Posture     string `col-name:"Posture"`
-	Vulnerable  string `col-name:"Vulnerable"`
-	Hybrid      string `col-name:"Hybrid"`
-	Safe        string `col-name:"Safe"`
-	Unknown     string `col-name:"Unknown"`
+	// Posture and Risk are the worst-case verdicts of the posture and classical risk counts. "-" when the scanner gave none.
+	Posture string `col-name:"Posture"`
+	Risk    string `col-name:"Risk"`
+	// The count columns are printed with --extended-table only.
+	Vulnerable  string `col-name:"Vulnerable" extended:"true"`
+	Hybrid      string `col-name:"Hybrid" extended:"true"`
+	Safe        string `col-name:"Safe" extended:"true"`
+	Unknown     string `col-name:"Unknown" extended:"true"`
+	Weak        string `col-name:"Weak" extended:"true"`
+	Deprecated  string `col-name:"Deprecated" extended:"true"`
+	Acceptable  string `col-name:"Acceptable" extended:"true"`
+	RiskUnknown string `col-name:"Risk unknown" extended:"true"`
 	NotMeasured string `col-name:"Not measured"`
-	// The columns below are printed with --extended-table only.
-	Weak         string `col-name:"Weak" extended:"true"`
-	Deprecated   string `col-name:"Deprecated" extended:"true"`
-	Acceptable   string `col-name:"Acceptable" extended:"true"`
-	RiskUnknown  string `col-name:"Risk unknown" extended:"true"`
+	// Asset types, extended only.
 	Algorithms   string `col-name:"Algorithms" extended:"true"`
 	Certificates string `col-name:"Certificates" extended:"true"`
 	Protocols    string `col-name:"Protocols" extended:"true"`
@@ -162,7 +164,7 @@ const emptyHint = `empty: reached but no crypto assets were found; check "Not me
 
 func clusterRow(cl ClusterReport) clusterTableRow {
 	row := clusterTableRow{Cluster: utils.Sanitize(cl.Cluster), Scan: scanCell(cl.Scan), Upload: utils.Sanitize(cl.Upload.Status), Reason: reasonCell(cl),
-		Assets: noReason, Posture: postureCell(cl.Scan.PostureCounts), Vulnerable: noReason, Hybrid: noReason, Safe: noReason, Unknown: noReason,
+		Assets: noReason, Posture: postureCell(cl.Scan.PostureCounts), Risk: riskCell(cl.Scan.ClassicalRiskCounts), Vulnerable: noReason, Hybrid: noReason, Safe: noReason, Unknown: noReason,
 		NotMeasured: noReason, Weak: noReason, Deprecated: noReason, Acceptable: noReason, RiskUnknown: noReason,
 		Algorithms: noReason, Certificates: noReason, Protocols: noReason}
 	if pc := cl.Scan.PostureCounts; pc != nil {
@@ -180,6 +182,24 @@ func clusterRow(cl ClusterReport) clusterTableRow {
 		row.NotMeasured = strconv.Itoa(len(cl.Scan.NotMeasured))
 	}
 	return row
+}
+
+// riskCell is the worst-case verdict of the classical risk counts: weak if any, else deprecated, else unknown, else
+// acceptable; "none" when all are zero and "-" when the scanner gave no counts.
+func riskCell(rc *ClassicalRiskCounts) string {
+	switch {
+	case rc == nil:
+		return noReason
+	case rc.Weak > 0:
+		return "weak"
+	case rc.Deprecated > 0:
+		return "deprecated"
+	case rc.Unknown > 0:
+		return "unknown"
+	case rc.Acceptable > 0:
+		return "acceptable"
+	}
+	return "none"
 }
 
 // postureCell is the worst-case verdict of the counts: quantum-vulnerable if any, else unknown, else hybrid, else
