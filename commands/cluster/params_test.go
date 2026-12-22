@@ -32,6 +32,14 @@ func TestParamsValidate(t *testing.T) {
 		{name: "good cluster-timeout", params: Params{Cbom: true, ClusterTimeout: "30"}},
 		{name: "negative probe-timeout", params: Params{Cbom: true, ProbeTimeout: "-1"}, wantErr: "--probe-timeout"},
 		{name: "good probe-timeout", params: Params{Cbom: true, ProbeTimeout: "5"}},
+		{name: "good max-probe-targets", params: Params{Cbom: true, MaxProbeTargets: "500"}},
+		{name: "max-probe-targets limit", params: Params{Cbom: true, MaxProbeTargets: "100000"}},
+		{name: "max-probe-targets too big", params: Params{Cbom: true, MaxProbeTargets: "100001"}, wantErr: "--max-probe-targets"},
+		{name: "zero max-probe-targets", params: Params{Cbom: true, MaxProbeTargets: "0"}, wantErr: "--max-probe-targets"},
+		{name: "bad max-probe-targets", params: Params{Cbom: true, MaxProbeTargets: "many"}, wantErr: "--max-probe-targets"},
+		{name: "eks flags on one cluster", params: Params{Cbom: true, EKSCluster: "c", AWSRegion: "eu-west-1"}},
+		{name: "eks-cluster with all-contexts", params: Params{Cbom: true, AllContexts: true, EKSCluster: "c"}, wantErr: "--eks-cluster"},
+		{name: "aws-region with all-contexts", params: Params{Cbom: true, AllContexts: true, AWSRegion: "r"}, wantErr: "--aws-region"},
 		{name: "bad include regex", params: Params{Cbom: true, AllContexts: true, Include: []string{"ok", "(unclosed"}}, wantErr: `"(unclosed"`},
 		{name: "bad exclude regex", params: Params{Cbom: true, AllContexts: true, Exclude: []string{"[a-"}}, wantErr: `"[a-"`},
 		{name: "format table", params: Params{Cbom: true, Format: "table"}},
@@ -64,6 +72,9 @@ func TestBuildAnalyzerManagerArgs(t *testing.T) {
 	// --include and --exclude are repeatable scanner flags: one flag per item.
 	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, AllContexts: true, Include: []string{"prod", "stage"}, Exclude: []string{"dev"}}, "/out")
 	assert.Equal(t, []string{"cluster-cbom", "--all-contexts", "--include=prod", "--include=stage", "--exclude=dev", "--output-dir=/out"}, args)
+
+	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, MaxProbeTargets: "50", DetectTLSInterception: true, EKSCluster: "c1", AWSRegion: "eu-west-1"}, "/out")
+	assert.Equal(t, []string{"cluster-cbom", "--max-probe-targets=50", "--detect-tls-interception", "--eks-cluster=c1", "--aws-region=eu-west-1", "--output-dir=/out"}, args)
 
 	// --format is a CLI-side output option: it is never forwarded to the Analyzer Manager.
 	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, Format: FormatJSON}, "/out")

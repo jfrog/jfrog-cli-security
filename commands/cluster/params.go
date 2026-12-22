@@ -12,19 +12,23 @@ import (
 
 // Params are the parsed and validated flags of "jf cluster scan".
 type Params struct {
-	Cbom              bool
-	Context           string
-	AllContexts       bool
-	Include           []string
-	Exclude           []string
-	Jobs              string
-	ClusterTimeout    string
-	NoProbe           bool
-	ProbeTimeout      string
-	APIServer         string
-	OutputDir         string
-	ServerId          string
-	IgnoreUnreachable bool
+	Cbom                  bool
+	Context               string
+	AllContexts           bool
+	Include               []string
+	Exclude               []string
+	Jobs                  string
+	ClusterTimeout        string
+	NoProbe               bool
+	ProbeTimeout          string
+	APIServer             string
+	MaxProbeTargets       string
+	DetectTLSInterception bool
+	EKSCluster            string
+	AWSRegion             string
+	OutputDir             string
+	ServerId              string
+	IgnoreUnreachable     bool
 	// Format is the stdout format: FormatTable (default when empty) or FormatJSON. It is not forwarded to the Analyzer Manager.
 	Format string
 	// ExtendedTable adds the classical risk, the asset types and the not-measured detail to the table output.
@@ -77,6 +81,14 @@ func (p *Params) Validate() error {
 			return errorutils.CheckErrorf("invalid value for --%s: %q, must be a positive integer", flag, utils.Sanitize(value))
 		}
 	}
+	if p.MaxProbeTargets != "" {
+		if n, err := strconv.Atoi(p.MaxProbeTargets); err != nil || n < 1 || n > MaxProbeTargetsLimit {
+			return errorutils.CheckErrorf("invalid value for --%s: %q, must be an integer between 1 and %d", MaxProbeTargetsFlag, utils.Sanitize(p.MaxProbeTargets), MaxProbeTargetsLimit)
+		}
+	}
+	if (p.EKSCluster != "" || p.AWSRegion != "") && p.AllContexts {
+		return errorutils.CheckErrorf("--%s and --%s cannot be used together with --%s", EKSClusterFlag, AWSRegionFlag, AllContextsFlag)
+	}
 	switch p.Format {
 	case "", FormatTable, FormatJSON:
 	default:
@@ -127,6 +139,12 @@ func BuildAnalyzerManagerArgs(p *Params, outputDir string) []string {
 	}
 	add(ProbeTimeoutFlag, p.ProbeTimeout)
 	add(APIServerFlag, p.APIServer)
+	add(MaxProbeTargetsFlag, p.MaxProbeTargets)
+	if p.DetectTLSInterception {
+		args = append(args, "--"+DetectTLSInterceptionFlag)
+	}
+	add(EKSClusterFlag, p.EKSCluster)
+	add(AWSRegionFlag, p.AWSRegion)
 	add(OutputDirFlag, outputDir)
 	return args
 }

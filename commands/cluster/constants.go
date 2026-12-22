@@ -16,21 +16,28 @@ const (
 
 // Flag names of "jf cluster scan". The same names are forwarded to the Analyzer Manager where they apply.
 const (
-	CbomFlag              = "cbom"
-	ContextFlag           = "context"
-	AllContextsFlag       = "all-contexts"
-	IncludeFlag           = "include"
-	ExcludeFlag           = "exclude"
-	JobsFlag              = "jobs"
-	ClusterTimeoutFlag    = "cluster-timeout"
-	NoProbeFlag           = "no-probe"
-	ProbeTimeoutFlag      = "probe-timeout"
-	APIServerFlag         = "api-server"
-	OutputDirFlag         = "output-dir"
-	ServerIdFlag          = "server-id"
-	IgnoreUnreachableFlag = "ignore-unreachable"
-	FormatFlag            = "format"
+	CbomFlag                  = "cbom"
+	ContextFlag               = "context"
+	AllContextsFlag           = "all-contexts"
+	IncludeFlag               = "include"
+	ExcludeFlag               = "exclude"
+	JobsFlag                  = "jobs"
+	ClusterTimeoutFlag        = "cluster-timeout"
+	NoProbeFlag               = "no-probe"
+	ProbeTimeoutFlag          = "probe-timeout"
+	APIServerFlag             = "api-server"
+	MaxProbeTargetsFlag       = "max-probe-targets"
+	DetectTLSInterceptionFlag = "detect-tls-interception"
+	EKSClusterFlag            = "eks-cluster"
+	AWSRegionFlag             = "aws-region"
+	OutputDirFlag             = "output-dir"
+	ServerIdFlag              = "server-id"
+	IgnoreUnreachableFlag     = "ignore-unreachable"
+	FormatFlag                = "format"
 )
+
+// MaxProbeTargetsLimit is the scanner's upper bound of --max-probe-targets (the default, 200, is stated in the flag help only).
+const MaxProbeTargetsLimit = 100000
 
 // Values of --format. The default is the table; json prints the single JSON document (schemaVersion 1).
 const (
