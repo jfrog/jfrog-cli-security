@@ -66,6 +66,10 @@ func TestRunDefaultOutputIsATableNotJson(t *testing.T) {
 	for _, gone := range []string{"Not measured:", "Posture totals", "Result:", "FAILED", "Output directory", "hostnames", "Per-cluster scanner logs"} {
 		assert.NotContains(t, out, gone)
 	}
+	for _, extendedOnly := range []string{"VULNERABLE", "HYBRID", "SAFE", "WEAK"} {
+		assert.NotContains(t, out, extendedOnly, "count columns are extended-only")
+	}
+	assert.Contains(t, out, "RISK")
 	// Sorted by status (failed, unreachable, ok), then by cluster name.
 	assert.Less(t, strings.Index(out, "ctx-dev"), strings.Index(out, "ctx-dr"))
 	assert.Less(t, strings.Index(out, "ctx-dr"), strings.Index(out, "ctx-prod"))
@@ -87,6 +91,7 @@ func TestRunExtendedTableAddsNotMeasuredAndColumns(t *testing.T) {
 		assert.Contains(t, out, want)
 	}
 	assert.NotContains(t, out, "Result:")
+	assert.Contains(t, out, "VULNERABLE")
 }
 
 func TestRunFormatJsonIsExactlyOneDocument(t *testing.T) {
@@ -215,19 +220,19 @@ func TestTableGoldenSample(t *testing.T) {
 }
 
 // goldenTable is what a user sees for a mix of an uploaded (with posture), an empty, a partial (upload failed), a failed and an unreachable cluster.
-const goldenTable = `┌─────────┬──────────────┬──────────┬───────────────────┬────────┬────────────────────┬────────────┬────────┬──────┬─────────┬──────────────┐
-│ CLUSTER │ SCAN         │ UPLOAD   │ REASON            │ ASSETS │ POSTURE            │ VULNERABLE │ HYBRID │ SAFE │ UNKNOWN │ NOT MEASURED │
-├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼────────────┼────────┼──────┼─────────┼──────────────┤
-│ prod-1  │ ok           │ uploaded │ -                 │ 14     │ quantum-vulnerable │ 13         │ 1      │ 0    │ 0       │ 0            │
-├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼────────────┼────────┼──────┼─────────┼──────────────┤
-│ quiet   │ empty        │ uploaded │ -                 │ -      │ none               │ 0          │ 0      │ 0    │ 0       │ 1            │
-├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼────────────┼────────┼──────┼─────────┼──────────────┤
-│ staging │ ok (partial) │ failed   │ permission-denied │ -      │ unknown            │ 0          │ 0      │ 4    │ 2       │ 15           │
-├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼────────────┼────────┼──────┼─────────┼──────────────┤
-│ dev     │ failed       │ skipped  │ scan-error        │ -      │ -                  │ -          │ -      │ -    │ -       │ -            │
-├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼────────────┼────────┼──────┼─────────┼──────────────┤
-│ dr      │ unreachable  │ skipped  │ dial-timeout      │ -      │ -                  │ -          │ -      │ -    │ -       │ -            │
-└─────────┴──────────────┴──────────┴───────────────────┴────────┴────────────────────┴────────────┴────────┴──────┴─────────┴──────────────┘
+const goldenTable = `┌─────────┬──────────────┬──────────┬───────────────────┬────────┬────────────────────┬──────┬──────────────┐
+│ CLUSTER │ SCAN         │ UPLOAD   │ REASON            │ ASSETS │ POSTURE            │ RISK │ NOT MEASURED │
+├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼──────┼──────────────┤
+│ prod-1  │ ok           │ uploaded │ -                 │ 14     │ quantum-vulnerable │ weak │ 0            │
+├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼──────┼──────────────┤
+│ quiet   │ empty        │ uploaded │ -                 │ -      │ none               │ -    │ 1            │
+├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼──────┼──────────────┤
+│ staging │ ok (partial) │ failed   │ permission-denied │ -      │ unknown            │ -    │ 15           │
+├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼──────┼──────────────┤
+│ dev     │ failed       │ skipped  │ scan-error        │ -      │ -                  │ -    │ -            │
+├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼──────┼──────────────┤
+│ dr      │ unreachable  │ skipped  │ dial-timeout      │ -      │ -                  │ -    │ -            │
+└─────────┴──────────────┴──────────┴───────────────────┴────────┴────────────────────┴──────┴──────────────┘
 
 Links:
   prod-1: https://platform.example.com/ui/scans-list/repositories/cli-scan-results/scan-descendants/prod-1-3fa9c1-20260101T101500Z.cdx.json?page_type=cbom
@@ -261,7 +266,7 @@ func TestTableFooterHintsAreConditional(t *testing.T) {
 	out := buf.String()
 	assert.NotContains(t, out, "Posture totals:")
 	assert.NotContains(t, out, "empty: reached")
-	assert.Contains(t, out, "│ a       │ ok   │ uploaded │ -      │ -      │ -       │ -          │ -      │ -    │ -       │ 0            │", "absent counts render as dashes")
+	assert.Contains(t, out, "│ a       │ ok   │ uploaded │ -      │ -      │ -       │ -    │ 0            │", "absent counts render as dashes")
 	buf.Reset()
 	require.NoError(t, writeTableReport(&buf, &Report{Complete: true}, false))
 	assert.Contains(t, buf.String(), "No cluster was scanned.")
@@ -291,4 +296,18 @@ func TestScanReportJsonNotMeasuredIsAnArrayOfObjects(t *testing.T) {
 	data, err := json.Marshal(ScanReport{Status: StatusOK, ReasonCode: "-", Partial: true, NotMeasured: []NotMeasuredEntry{{Area: "crds", Reason: "permission-denied"}}})
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"status":"ok","reasonCode":"-","partial":true,"notMeasured":[{"area":"crds","reason":"permission-denied"}]}`, string(data))
+}
+
+func TestRiskCell(t *testing.T) {
+	tests := []struct {
+		counts *ClassicalRiskCounts
+		want   string
+	}{
+		{nil, "-"}, {&ClassicalRiskCounts{}, "none"}, {&ClassicalRiskCounts{Acceptable: 5}, "acceptable"},
+		{&ClassicalRiskCounts{Acceptable: 5, Unknown: 1}, "unknown"}, {&ClassicalRiskCounts{Unknown: 1, Deprecated: 1}, "deprecated"},
+		{&ClassicalRiskCounts{Deprecated: 1, Weak: 1, Acceptable: 9}, "weak"},
+	}
+	for _, tt := range tests {
+		assert.Equal(t, tt.want, riskCell(tt.counts))
+	}
 }
