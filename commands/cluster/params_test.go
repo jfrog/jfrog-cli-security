@@ -35,7 +35,8 @@ func TestParamsValidate(t *testing.T) {
 		{name: "good max-probe-targets", params: Params{Cbom: true, MaxProbeTargets: "500"}},
 		{name: "max-probe-targets limit", params: Params{Cbom: true, MaxProbeTargets: "100000"}},
 		{name: "max-probe-targets too big", params: Params{Cbom: true, MaxProbeTargets: "100001"}, wantErr: "--max-probe-targets"},
-		{name: "zero max-probe-targets", params: Params{Cbom: true, MaxProbeTargets: "0"}, wantErr: "--max-probe-targets"},
+		{name: "zero max-probe-targets means no cap", params: Params{Cbom: true, MaxProbeTargets: "0"}},
+		{name: "negative max-probe-targets", params: Params{Cbom: true, MaxProbeTargets: "-1"}, wantErr: "--max-probe-targets"},
 		{name: "bad max-probe-targets", params: Params{Cbom: true, MaxProbeTargets: "many"}, wantErr: "--max-probe-targets"},
 		{name: "eks flags on one cluster", params: Params{Cbom: true, EKSCluster: "c", AWSRegion: "eu-west-1"}},
 		{name: "eks-cluster with all-contexts", params: Params{Cbom: true, AllContexts: true, EKSCluster: "c"}, wantErr: "--eks-cluster"},
@@ -73,8 +74,8 @@ func TestBuildAnalyzerManagerArgs(t *testing.T) {
 	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, AllContexts: true, Include: []string{"prod", "stage"}, Exclude: []string{"dev"}}, "/out")
 	assert.Equal(t, []string{"cluster-cbom", "--all-contexts", "--include=prod", "--include=stage", "--exclude=dev", "--output-dir=/out"}, args)
 
-	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, MaxProbeTargets: "50", DetectTLSInterception: true, EKSCluster: "c1", AWSRegion: "eu-west-1"}, "/out")
-	assert.Equal(t, []string{"cluster-cbom", "--max-probe-targets=50", "--detect-tls-interception", "--eks-cluster=c1", "--aws-region=eu-west-1", "--output-dir=/out"}, args)
+	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, MaxProbeTargets: "0", DetectTLSInterception: true, EKSCluster: "c1", AWSRegion: "eu-west-1"}, "/out")
+	assert.Equal(t, []string{"cluster-cbom", "--max-probe-targets=0", "--detect-tls-interception", "--eks-cluster=c1", "--aws-region=eu-west-1", "--output-dir=/out"}, args)
 
 	// --format is a CLI-side output option: it is never forwarded to the Analyzer Manager.
 	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, Format: FormatJSON}, "/out")
