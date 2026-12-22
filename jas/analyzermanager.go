@@ -227,6 +227,9 @@ func DownloadAnalyzerManagerIfNeeded(remoteRepo string, serverDetails *config.Se
 		return "", err
 	}
 	analyzerManagerVersion := GetAnalyzerManagerVersion()
+	if utils.IsCachedWithoutVerification("Analyzer Manager", analyzerManagerVersion, filepath.Join(analyzerManagerDir, GetAnalyzerManagerExecutableName())) {
+		return analyzerManagerVersion, nil
+	}
 	if !version.NewVersion(analyzerManagerVersion).AtLeast(firstEncryptedAnalyzerManagerVersion) {
 		err = downloadAnalyzerManagerIfNeeded(analyzerManagerVersion, analyzerManagerDir, remoteRepo, serverDetails, threadId)
 	} else if err = downloadEncryptedAnalyzerManagerIfNeeded(analyzerManagerVersion, analyzerManagerDir, remoteRepo, serverDetails, projectKey, threadId); err != nil && !isAnalyzerManagerVersionPinned() {

@@ -1,6 +1,8 @@
 package python
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +31,7 @@ import (
 	"github.com/jfrog/jfrog-client-go/xray/services/utils"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/tests"
+	securityutils "github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-cli-security/utils/techutils"
 	"github.com/stretchr/testify/assert"
 )
@@ -70,6 +73,8 @@ func TestPipDependencyListCustomInstallArgs(t *testing.T) {
 }
 
 func TestBuildPipDependencyListSetuppyForCuration(t *testing.T) {
+	// Curation removes the old pip cache in the JFrog home; keep the developer's own home untouched.
+	t.Setenv("JFROG_CLI_HOME_DIR", t.TempDir())
 	// Create and change directory to test workspace
 	_, cleanUp := technologies.CreateTestWorkspace(t, filepath.Join("projects", "package-managers", "python", "pip", "pip", "setuppyproject"))
 	defer cleanUp()
@@ -3912,7 +3917,8 @@ func TestGetCurationPipEnv(t *testing.T) {
 	env, err := getCurationPipEnv()
 	require.NoError(t, err)
 	pipTempDir := filepath.Join(workingDir, curationPipTempDirName)
-	assert.Equal(t, []string{"PIP_NO_CACHE_DIR=1", "TMPDIR=" + pipTempDir, "TEMP=" + pipTempDir, "TMP=" + pipTempDir}, env)
+	assert.Equal(t, []string{"PIP_NO_CACHE_DIR=1", "TMPDIR=" + pipTempDir, "TEMP=" + pipTempDir, "TMP=" + pipTempDir,
+		"VIRTUALENV_OVERRIDE_APP_DATA=" + filepath.Join(pipTempDir, "virtualenv-app-data")}, env)
 	assert.DirExists(t, pipTempDir)
 
 	output, err := executeCommandWithEnv(env, "python3", "-c", "import tempfile; print(tempfile.gettempdir())")
@@ -3922,6 +3928,132 @@ func TestGetCurationPipEnv(t *testing.T) {
 	expected, err := filepath.EvalSymlinks(pipTempDir)
 	require.NoError(t, err)
 	assert.Equal(t, expected, actual)
+}
+
+func TestParsePipVersion(t *testing.T) {
+	assert.Equal(t, "23.0.1", parsePipVersion("pip 23.0.1 from /venv/lib/python3.11/site-packages/pip (python 3.11)\n"))
+	assert.Equal(t, "24.0", parsePipVersion("Could not find platform independent libraries <prefix>\npip 24.0 from /venv/pip (python 3.12)"))
+	assert.Equal(t, "", parsePipVersion("Could not find platform independent libraries <prefix>"))
+	assert.Equal(t, "", parsePipVersion(""))
+}
+
+func TestRemoveOldCurationPipCache(t *testing.T) {
+	jfrogHome := t.TempDir()
+	t.Setenv("JFROG_CLI_HOME_DIR", jfrogHome)
+	curationCacheDir, err := securityutils.GetCurationCacheFolder()
+	require.NoError(t, err)
+	oldPipCache := filepath.Join(curationCacheDir, "pip")
+	otherCache := filepath.Join(curationCacheDir, "maven")
+	require.NoError(t, os.MkdirAll(filepath.Join(oldPipCache, "selfcheck"), 0o700))
+	require.NoError(t, os.MkdirAll(otherCache, 0o700))
+
+	removeOldCurationPipCache()
+	assert.NoDirExists(t, oldPipCache)
+	assert.DirExists(t, otherCache, "other package managers' caches are still used")
+	removeOldCurationPipCache() // nothing to remove
+}
+
+func TestSetPipVirtualEnvPathVirtualenvFallbackEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh scripts as fake python and virtualenv")
+	}
+	t.Chdir(t.TempDir())
+	dir := t.TempDir()
+	record := filepath.Join(dir, "record.txt")
+	writeFakeExecutable(t, dir, "python3", "#!/bin/sh\nexit 1\n", "")
+	writeFakeExecutable(t, dir, "virtualenv", "#!/bin/sh\necho \"$VIRTUALENV_OVERRIDE_APP_DATA\" > \""+record+"\"\n", "")
+	restoreEnv, err := setPipVirtualEnvPath([]string{"VIRTUALENV_OVERRIDE_APP_DATA=/jf/temp/.jfrog-pip-tmp/virtualenv-app-data"})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, restoreEnv()) }()
+	recorded, err := os.ReadFile(record)
+	require.NoError(t, err)
+	assert.Equal(t, "/jf/temp/.jfrog-pip-tmp/virtualenv-app-data", strings.TrimSpace(string(recorded)))
+}
+
+// writeSourceOnlyPackage writes sdistpkg-1.0.tar.gz, a source-only package whose in-tree build backend records,
+// into recordFile, the temp dir, working dir and PIP_NO_CACHE_DIR it sees while pip builds its metadata.
+func writeSourceOnlyPackage(t *testing.T, dir, recordFile string) string {
+	t.Helper()
+	files := map[string]string{
+		"PKG-INFO":       "Metadata-Version: 2.1\nName: sdistpkg\nVersion: 1.0\n",
+		"pyproject.toml": "[build-system]\nrequires = []\nbuild-backend = \"backend\"\nbackend-path = [\".\"]\n",
+		"backend.py": `import json, os, tempfile
+
+def get_requires_for_build_wheel(config_settings=None):
+    return []
+
+def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):
+    with open(` + "r'" + recordFile + "'" + `, "w") as f:
+        json.dump({"tempdir": tempfile.gettempdir(), "cwd": os.getcwd(), "noCache": os.environ.get("PIP_NO_CACHE_DIR", "")}, f)
+    dist_info = os.path.join(metadata_directory, "sdistpkg-1.0.dist-info")
+    os.makedirs(dist_info)
+    with open(os.path.join(dist_info, "METADATA"), "w") as f:
+        f.write("Metadata-Version: 2.1\nName: sdistpkg\nVersion: 1.0\n")
+    return "sdistpkg-1.0.dist-info"
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    raise RuntimeError("curation runs pip with --dry-run, so no wheel is built")
+`,
+	}
+	sdistPath := filepath.Join(dir, "sdistpkg-1.0.tar.gz")
+	sdistFile, err := os.Create(sdistPath)
+	require.NoError(t, err)
+	gzipWriter := gzip.NewWriter(sdistFile)
+	tarWriter := tar.NewWriter(gzipWriter)
+	for name, content := range files {
+		require.NoError(t, tarWriter.WriteHeader(&tar.Header{Name: "sdistpkg-1.0/" + name, Mode: 0o644, Size: int64(len(content))}))
+		_, err = tarWriter.Write([]byte(content))
+		require.NoError(t, err)
+	}
+	require.NoError(t, tarWriter.Close())
+	require.NoError(t, gzipWriter.Close())
+	require.NoError(t, sdistFile.Close())
+	return sdistPath
+}
+
+// Runs on every OS in CI (Windows included): a source-only package is built in jf's temp dir, without the pip cache.
+func TestBuildPipDependencyTreeSourceOnlyPackageForCuration(t *testing.T) {
+	t.Setenv("JFROG_CLI_HOME_DIR", t.TempDir())
+	pipCacheDir := filepath.Join(t.TempDir(), "pip-cache")
+	t.Setenv("PIP_CACHE_DIR", pipCacheDir)
+	packagesDir := t.TempDir()
+	recordFile := filepath.Join(packagesDir, "build-record.json")
+	sdistPath := writeSourceOnlyPackage(t, packagesDir, recordFile)
+	projectDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, "requirements.txt"), []byte(filepath.ToSlash(sdistPath)+"\n"), 0o600))
+	t.Chdir(projectDir)
+
+	params := technologies.BuildInfoBomGeneratorParams{IsCurationCmd: true, PipRequirementsFile: "requirements.txt", InstallCommandArgs: []string{"--no-index"}}
+	_, uniqueDeps, _, err := BuildDependencyTree(params, techutils.Pip)
+	require.NoError(t, err)
+	assert.Contains(t, uniqueDeps, PythonPackageTypeIdentifier+"sdistpkg:1.0")
+
+	recordContent, err := os.ReadFile(recordFile)
+	require.NoError(t, err, "pip should build the source-only package's metadata")
+	var record struct{ Tempdir, Cwd, NoCache string }
+	require.NoError(t, json.Unmarshal(recordContent, &record))
+	assert.Equal(t, "1", record.NoCache, "the build sub-process gets PIP_NO_CACHE_DIR")
+	assert.Contains(t, record.Tempdir, curationPipTempDirName, "the build's temp dir is inside jf's temp dir")
+	assert.Contains(t, record.Cwd, curationPipTempDirName, "the package is unpacked and built inside jf's temp dir")
+	assert.NoDirExists(t, pipCacheDir, "nothing is written to the pip cache")
+	assert.NoDirExists(t, filepath.Join(os.Getenv("JFROG_CLI_HOME_DIR"), "curation", "cache", "pip"))
+}
+
+func TestUpgradePipVersionWithOutputBeforeVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses an sh script as a fake python")
+	}
+	dir := t.TempDir()
+	record := filepath.Join(dir, "record.txt")
+	writeFakeExecutable(t, dir, "python", `#!/bin/sh
+if [ "$3" = "--version" ]; then echo "Could not find platform independent libraries <prefix>"; echo "pip 24.0 from /fake/pip (python 3.12)"; exit 0; fi
+echo "args: $*" > "`+record+`"
+`, "")
+	pipVersion, err := upgradePipVersion("", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "24.0", pipVersion)
+	assert.NoFileExists(t, record, "pip 24.0 is new enough, so no upgrade runs")
+	assert.NoError(t, validateMinimumPipVersion(pipVersion))
 }
 
 // fakePipForUpgrade installs a fake `python` whose pip starts at startVersion; `pip install --upgrade pip`

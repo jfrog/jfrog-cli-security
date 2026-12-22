@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -61,6 +62,8 @@ const (
 	CurrentGithubShaEnvVar               = "GITHUB_SHA"
 
 	IsAllowEmojis = "JF_ALLOW_EMOJIS"
+
+	jfrogCliSkipDependenciesChecksumVerificationEnvVariable = "JFROG_CLI_SKIP_DEPENDENCIES_CHECKSUM_VERIFICATION"
 )
 
 var (
@@ -435,6 +438,27 @@ func GetGitRepoUrlKey(gitRepoHttpsCloneUrl string) string {
 		return ""
 	}
 	return xscutils.GetGitRepoUrlKey(gitRepoHttpsCloneUrl)
+}
+
+func IsCachedWithoutVerification(resourceName, expectedVersion, executablePath string) bool {
+	value := os.Getenv(jfrogCliSkipDependenciesChecksumVerificationEnvVariable)
+	if value == "" {
+		return false
+	}
+	skip, err := strconv.ParseBool(value)
+	if err != nil {
+		log.Warn(fmt.Sprintf("Invalid value '%s' for %s, expected true or false. Verifying the '%s' remotely.", value, jfrogCliSkipDependenciesChecksumVerificationEnvVariable, resourceName))
+		return false
+	}
+	if !skip {
+		return false
+	}
+	if exists, err := fileutils.IsFileExists(executablePath, false); err != nil || !exists {
+		log.Warn(fmt.Sprintf("%s is enabled, but the '%s' executable was not found in the cache. Downloading it.", jfrogCliSkipDependenciesChecksumVerificationEnvVariable, resourceName))
+		return false
+	}
+	log.Warn(fmt.Sprintf("Using the cached '%s' without remote verification (%s). It is not verified to be version %s. After a CLI upgrade, replace the cached dependency, otherwise an outdated version is used.", resourceName, jfrogCliSkipDependenciesChecksumVerificationEnvVariable, expectedVersion))
+	return true
 }
 
 func DownloadResourceFromPlatformIfNeeded(resourceName, downloadPath, targetDir, targetArtifactName string, explodeArtifact bool, remoteRepo string, remoteServerDetails *config.ServerDetails, threadId int) error {

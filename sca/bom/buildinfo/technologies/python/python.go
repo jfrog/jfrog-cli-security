@@ -83,6 +83,9 @@ var (
 	// pipenvVersionRegex matches the date-based version emitted by `pipenv --version`,
 	// e.g. "pipenv, version 2023.7.4" or "pipenv, version 2026.6.1".
 	pipenvVersionRegex = regexp.MustCompile(`pipenv,\s+version\s+(\S+)`)
+
+	// pipVersionRegex matches the "pip 23.0.1 from /path (python 3.11)" line of `pip --version`.
+	pipVersionRegex = regexp.MustCompile(`(?m)^pip\s+(\S+)\s+from\s`)
 )
 
 // parsePoetryVersion extracts the semantic version (e.g. "1.2.2") from the
@@ -2915,7 +2918,15 @@ func protectPipenvCurationEnvironment(pipfilePath string) (restore func() error,
 }
 
 func installPipDeps(params technologies.BuildInfoBomGeneratorParams) (setupFileUsed bool, restoreEnv func() error, err error) {
-	restoreEnv, err = SetPipVirtualEnvPath()
+	restoreEnv = func() error { return nil }
+	var pipEnv []string
+	if params.IsCurationCmd {
+		removeOldCurationPipCache()
+		if pipEnv, err = getCurationPipEnv(); err != nil {
+			return
+		}
+	}
+	restoreEnv, err = setPipVirtualEnvPath(pipEnv)
 	if err != nil {
 		return
 	}
@@ -2929,11 +2940,7 @@ func installPipDeps(params technologies.BuildInfoBomGeneratorParams) (setupFileU
 	}
 
 	var reportFileName string
-	var pipEnv []string
 	if params.IsCurationCmd {
-		if pipEnv, err = getCurationPipEnv(); err != nil {
-			return
-		}
 		// upgrade pip version to 23.0.0, as it is required for the curation command.
 		pipVersion, upgradeErr := upgradePipVersion(remoteUrl, pipEnv)
 		if upgradeErr != nil {
@@ -2985,10 +2992,15 @@ func getPipVersion() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if splitVersion := strings.Split(output, " "); len(splitVersion) > 1 {
-		return splitVersion[1], nil
+	return parsePipVersion(output), nil
+}
+
+// parsePipVersion reads the version from the "pip X.Y.Z from ..." line, skipping anything Python prints before it.
+func parsePipVersion(output string) string {
+	if match := pipVersionRegex.FindStringSubmatch(output); match != nil {
+		return match[1]
 	}
-	return "", nil
+	return ""
 }
 
 // validateMinimumPipVersion returns an error when the pip version is known and below curationPipRequiredVersion.
@@ -3057,6 +3069,22 @@ var curationPipMetadataOnlyArgs = []string{"--dry-run", "--no-cache-dir"}
 // pip's temp dir, inside jf's temp working dir, so it's removed with it even when the scan is stopped.
 const curationPipTempDirName = ".jfrog-pip-tmp"
 
+// removeOldCurationPipCache removes the pip cache older JFrog CLI versions kept in the curation folder; it's no longer used.
+func removeOldCurationPipCache() {
+	curationCacheDir, err := utils.GetCurationCacheFolder()
+	if err != nil {
+		return
+	}
+	oldPipCacheDir := filepath.Join(curationCacheDir, "pip")
+	if _, err = os.Stat(oldPipCacheDir); err != nil {
+		return
+	}
+	log.Debug("Removing the old curation pip cache, no longer used:", oldPipCacheDir)
+	if err = os.RemoveAll(oldPipCacheDir); err != nil {
+		log.Debug("Failed to remove the old curation pip cache:", err.Error())
+	}
+}
+
 // getCurationPipEnv returns the env for curation pip runs: no pip cache, also in sub-processes pip starts
 // (e.g. .tar.gz builds), and pip's temp files inside the current (temp working) dir.
 func getCurationPipEnv() ([]string, error) {
@@ -3069,7 +3097,9 @@ func getCurationPipEnv() ([]string, error) {
 		return nil, errorutils.CheckError(err)
 	}
 	// TMPDIR is read on Linux/macOS, TEMP and TMP on Windows.
-	return []string{"PIP_NO_CACHE_DIR=1", "TMPDIR=" + pipTempDir, "TEMP=" + pipTempDir, "TMP=" + pipTempDir}, nil
+	// VIRTUALENV_OVERRIDE_APP_DATA keeps virtualenv's app-data (used when 'python -m venv' fails) out of the user's home.
+	return []string{"PIP_NO_CACHE_DIR=1", "TMPDIR=" + pipTempDir, "TEMP=" + pipTempDir, "TMP=" + pipTempDir,
+		virtualenvAppDataEnv + "=" + filepath.Join(pipTempDir, virtualenvAppDataDirName)}, nil
 }
 
 // getPipInstallArgs returns the 'pip install' arguments.
@@ -3258,6 +3288,11 @@ func pipenvCurationEnvironment(pipfilePath string) ([]string, error) {
 
 // Execute virtualenv command: "virtualenv venvdir" / "python3 -m venv venvdir" and set path
 func SetPipVirtualEnvPath() (restoreEnv func() error, err error) {
+	return setPipVirtualEnvPath(nil)
+}
+
+// setPipVirtualEnvPath creates the venv with venvEnv added to the environment (e.g. curation's temp and cache dirs).
+func setPipVirtualEnvPath(venvEnv []string) (restoreEnv func() error, err error) {
 	restoreEnv = func() error {
 		return nil
 	}
@@ -3269,11 +3304,11 @@ func SetPipVirtualEnvPath() (restoreEnv func() error, err error) {
 		cmdArgs = append(cmdArgs, windowsPyArg)
 	}
 	cmdArgs = append(cmdArgs, "-m", "venv", venvdirName)
-	_, err = executeCommand(pythonPath, cmdArgs...)
+	_, err = executeCommandWithEnv(venvEnv, pythonPath, cmdArgs...)
 	if err != nil {
 		// Failed running 'python -m venv', trying to run 'virtualenv'
 		log.Debug("Failed running python venv:", err.Error())
-		_, err = executeCommand("virtualenv", "-p", pythonPath, venvdirName)
+		_, err = executeCommandWithEnv(venvEnv, "virtualenv", "-p", pythonPath, venvdirName)
 		if err != nil {
 			return
 		}
