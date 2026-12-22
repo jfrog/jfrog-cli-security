@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"sort"
 	"strings"
 	"syscall"
 
@@ -125,7 +126,7 @@ func (c *ScanCommand) Run(ctx context.Context) error {
 		// stdout holds only the JSON document: the directory is in it, the hostnames note goes to stderr.
 		log.Info(fmt.Sprintf("Output directory: %s", utils.Sanitize(outputDir)))
 		log.Info("The files in the output directory contain cluster hostnames and addresses; handle them accordingly.")
-	} else if err = writeTableReport(c.stdout, report, failures); err != nil {
+	} else if err = writeTableReport(c.stdout, report, c.params.ExtendedTable); err != nil {
 		return errorutils.CheckError(err)
 	}
 	if len(failures) > 0 {
@@ -146,6 +147,7 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *Summ
 		<-scanCtx.Done()
 		stop()
 	}()
+	log.Info("Scanning clusters...")
 	exitCode, runErr := c.runner.Run(scanCtx, cbom.RunRequest{Args: BuildAnalyzerManagerArgs(c.params, outputDir), ServerDetails: c.serverDetails})
 	interrupted = scanCtx.Err() != nil
 	// A second interrupt during the uploads stops the CLI (stop is idempotent).
@@ -178,6 +180,7 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *Summ
 }
 
 func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *Summary, outputDir string, interrupted bool) (*Report, []string) {
+	summary = sortedSummary(summary)
 	report := &Report{SchemaVersion: ReportSchemaVersion, Complete: summary.Complete && !interrupted, OutputDir: utils.SanitizeText(outputDir, utils.MaxPrintedTextRunes), Clusters: []ClusterReport{}}
 	var failures []string
 	fail := func(name, what string) { failures = append(failures, fmt.Sprintf("%s: %s", name, what)) }
@@ -233,6 +236,35 @@ func scanReport(cl ClusterResult) ScanReport {
 			r.Partial, r.NotMeasured = true, cl.NotMeasured
 		}
 		r.PostureCounts = cl.PostureCounts
+		r.ClassicalRiskCounts = cl.ClassicalRiskCounts
+		r.AssetCounts = cl.AssetCounts
 	}
 	return r
+}
+
+// statusOrder ranks the scan statuses for the output: what needs attention first.
+var statusOrder = map[string]int{StatusFailed: 0, StatusUnreachable: 1, StatusOK: 2, StatusEmpty: 3}
+
+// sortedSummary returns a copy of the summary with the clusters ordered by status (failed, unreachable, ok, empty; an unknown
+// status last), then by cluster name, then by context, so the output is stable.
+func sortedSummary(summary *Summary) *Summary {
+	sorted := *summary
+	sorted.Clusters = append([]ClusterResult(nil), summary.Clusters...)
+	rank := func(status string) int {
+		if r, ok := statusOrder[status]; ok {
+			return r
+		}
+		return len(statusOrder)
+	}
+	sort.SliceStable(sorted.Clusters, func(i, j int) bool {
+		a, b := sorted.Clusters[i], sorted.Clusters[j]
+		if ra, rb := rank(a.Status), rank(b.Status); ra != rb {
+			return ra < rb
+		}
+		if a.ClusterName != b.ClusterName {
+			return a.ClusterName < b.ClusterName
+		}
+		return a.Context < b.Context
+	})
+	return &sorted
 }

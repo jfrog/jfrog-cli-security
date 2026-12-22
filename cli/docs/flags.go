@@ -264,7 +264,7 @@ var commandFlags = map[string][]string{
 	},
 	ClusterScan: {
 		ClusterCbom, ClusterContext, ClusterAllContexts, ClusterInclude, ClusterExclude, ClusterJobs, ClusterTimeout, ClusterNoProbe,
-		ClusterProbeTimeout, ClusterAPIServer, ClusterOutputDir, ClusterFormat, ServerId, ClusterIgnoreUnreachable,
+		ClusterProbeTimeout, ClusterAPIServer, ClusterOutputDir, ClusterFormat, ExtendedTable, ServerId, ClusterIgnoreUnreachable,
 	},
 	Status: {
 		Url, XrayUrl, user, password, accessToken, ServerId, scanProjectKey, StatusOutput, InsecureTls,

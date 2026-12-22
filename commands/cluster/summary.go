@@ -47,7 +47,40 @@ type rawCluster struct {
 	SHA256      json.RawMessage `json:"sha256"`
 	NotMeasured json.RawMessage `json:"notMeasured"`
 	// PostureCounts is decoded by postureCounts: any wrong shape means absent.
-	PostureCounts json.RawMessage `json:"postureCounts"`
+	PostureCounts       json.RawMessage `json:"postureCounts"`
+	ClassicalRiskCounts json.RawMessage `json:"classicalRiskCounts"`
+	AssetCounts         json.RawMessage `json:"assetCounts"`
+}
+
+// intCounts decodes an object whose given keys are all present non-negative integers (extra keys are ignored);
+// anything else yields nil.
+func intCounts(raw json.RawMessage, keys ...string) []int {
+	var fields map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &fields) != nil {
+		return nil
+	}
+	values := make([]int, len(keys))
+	for i, key := range keys {
+		field, ok := fields[key]
+		if !ok || json.Unmarshal(field, &values[i]) != nil || values[i] < 0 {
+			return nil
+		}
+	}
+	return values
+}
+
+func classicalRiskCounts(raw json.RawMessage) *ClassicalRiskCounts {
+	if v := intCounts(raw, "weak", "deprecated", "acceptable", "unknown"); v != nil {
+		return &ClassicalRiskCounts{Weak: v[0], Deprecated: v[1], Acceptable: v[2], Unknown: v[3]}
+	}
+	return nil
+}
+
+func assetCounts(raw json.RawMessage) *AssetCounts {
+	if v := intCounts(raw, "total", "algorithm", "certificate", "protocol"); v != nil {
+		return &AssetCounts{Total: v[0], Algorithm: v[1], Certificate: v[2], Protocol: v[3]}
+	}
+	return nil
 }
 
 // postureCounts decodes a postureCounts value: an object whose four keys are all present non-negative integers.
@@ -171,6 +204,8 @@ func readSummary(outputDir string, allowIncomplete bool) (*Summary, error) {
 		}
 		if hasCbom(status) {
 			result.PostureCounts = postureCounts(rc.PostureCounts)
+			result.ClassicalRiskCounts = classicalRiskCounts(rc.ClassicalRiskCounts)
+			result.AssetCounts = assetCounts(rc.AssetCounts)
 			if path, reason := validateCbomFile(absDir, file, sha); reason != "" {
 				result.InvalidOutput = reason
 			} else {

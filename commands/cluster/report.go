@@ -44,6 +44,9 @@ type ScanReport struct {
 	NotMeasured []NotMeasuredEntry `json:"notMeasured"`
 	// PostureCounts is omitted when the scanner gave none (or the cluster has no CBOM).
 	PostureCounts *PostureCounts `json:"postureCounts,omitempty"`
+	// ClassicalRiskCounts and AssetCounts are omitted like PostureCounts.
+	ClassicalRiskCounts *ClassicalRiskCounts `json:"classicalRiskCounts,omitempty"`
+	AssetCounts         *AssetCounts         `json:"assetCounts,omitempty"`
 }
 
 type UploadInfo struct {
@@ -64,38 +67,40 @@ func writeReport(w io.Writer, report *Report) error {
 }
 
 // clusterTableRow is one row of the default (table) output. Tags follow the repo's coreutils.PrintTable convention.
+// The scanner's own report uses the same order: status, reason, assets, posture counts, not measured.
 type clusterTableRow struct {
 	Cluster string `col-name:"Cluster"`
 	Scan    string `col-name:"Scan"`
 	Upload  string `col-name:"Upload"`
 	Reason  string `col-name:"Reason"`
+	Assets  string `col-name:"Assets"`
 	// Posture is the worst-case verdict of the counts; the four count columns follow. "-" when the scanner gave none.
-	Posture    string `col-name:"Posture"`
-	Vulnerable string `col-name:"Vulnerable"`
-	Hybrid     string `col-name:"Hybrid"`
-	Safe       string `col-name:"Safe"`
-	Unknown    string `col-name:"Unknown"`
+	Posture     string `col-name:"Posture"`
+	Vulnerable  string `col-name:"Vulnerable"`
+	Hybrid      string `col-name:"Hybrid"`
+	Safe        string `col-name:"Safe"`
+	Unknown     string `col-name:"Unknown"`
+	NotMeasured string `col-name:"Not measured"`
+	// The columns below are printed with --extended-table only.
+	Weak         string `col-name:"Weak" extended:"true"`
+	Deprecated   string `col-name:"Deprecated" extended:"true"`
+	Acceptable   string `col-name:"Acceptable" extended:"true"`
+	RiskUnknown  string `col-name:"Risk unknown" extended:"true"`
+	Algorithms   string `col-name:"Algorithms" extended:"true"`
+	Certificates string `col-name:"Certificates" extended:"true"`
+	Protocols    string `col-name:"Protocols" extended:"true"`
 }
 
-// writeTableReport prints the default human readable output: one row per cluster, then a footer with the totals, the overall
-// result, the output directory and the hostnames note. failures are the reasons the exit code is non-zero (empty on success).
+// writeTableReport prints the default human readable output: one row per cluster (already sorted), the links, and the totals.
+// With extended it also adds the classical risk and asset type columns and the not-measured detail.
 // Every value that came from the scanner is sanitised again here; links and paths are printed in full (only the large text cap applies).
-func writeTableReport(w io.Writer, report *Report, failures []string) error {
+func writeTableReport(w io.Writer, report *Report, extended bool) error {
 	text := func(s string) string { return utils.SanitizeText(s, utils.MaxPrintedTextRunes) }
 	rows := make([]clusterTableRow, 0, len(report.Clusters))
 	var links, notMeasured []string
 	var scanned, partial, scanFailed, unreachable, uploaded, uploadFailed, empty int
-	var totals PostureCounts
-	var hasTotals bool
 	for _, cl := range report.Clusters {
 		rows = append(rows, clusterRow(cl))
-		if pc := cl.Scan.PostureCounts; pc != nil {
-			hasTotals = true
-			totals.QuantumSafe += pc.QuantumSafe
-			totals.Hybrid += pc.Hybrid
-			totals.QuantumVulnerable += pc.QuantumVulnerable
-			totals.Unknown += pc.Unknown
-		}
 		if cl.Scan.Partial && len(cl.Scan.NotMeasured) > 0 {
 			notMeasured = append(notMeasured, notMeasuredLines(cl)...)
 		}
@@ -123,15 +128,18 @@ func writeTableReport(w io.Writer, report *Report, failures []string) error {
 			uploadFailed++
 		}
 	}
-	if len(rows) == 0 {
-		if _, err := fmt.Fprintln(w, "No cluster was scanned."); err != nil {
-			return err
-		}
-	} else if err := printClusterTable(w, rows); err != nil {
+	var err error
+	switch {
+	case len(rows) == 0:
+		_, err = fmt.Fprintln(w, "No cluster was scanned.")
+	default:
+		err = printTable(w, rows, extended)
+	}
+	if err != nil {
 		return err
 	}
 	var b strings.Builder
-	if len(notMeasured) > 0 {
+	if extended && len(notMeasured) > 0 {
 		b.WriteString("\nNot measured:\n" + strings.Join(notMeasured, "\n") + "\n")
 	}
 	if len(links) > 0 {
@@ -139,35 +147,37 @@ func writeTableReport(w io.Writer, report *Report, failures []string) error {
 	}
 	fmt.Fprintf(&b, "\nTotal: %d cluster(s): %d scanned (%d partial), %d scan failed, %d unreachable; %d uploaded, %d upload failed.\n",
 		len(report.Clusters), scanned, partial, scanFailed, unreachable, uploaded, uploadFailed)
-	if hasTotals {
-		fmt.Fprintf(&b, "Posture totals: %d quantum-vulnerable, %d hybrid, %d quantum-safe, %d unknown\n", totals.QuantumVulnerable, totals.Hybrid, totals.QuantumSafe, totals.Unknown)
-	}
 	if empty > 0 {
 		b.WriteString(emptyHint + "\n")
 	}
 	if !report.Complete {
 		b.WriteString("The scan did not finish: the list above may be incomplete.\n")
 	}
-	if len(failures) == 0 {
-		b.WriteString("Result: success\n")
-	} else {
-		fmt.Fprintf(&b, "Result: FAILED (non-zero exit code): %s\n", text(strings.Join(failures, "; ")))
-	}
-	fmt.Fprintf(&b, "Output directory: %s\n", text(report.OutputDir))
-	b.WriteString("Per-cluster scanner logs (*.log) are in the output directory.\n")
-	b.WriteString("The files in the output directory contain cluster hostnames and addresses; handle them accordingly.\n")
-	_, err := io.WriteString(w, b.String())
+	_, err = io.WriteString(w, b.String())
 	return err
 }
 
 // emptyHint explains the "empty" scan status; printed once when any cluster has it.
-const emptyHint = `empty: reached but no crypto assets were found; check "Not measured" before reading it as nothing there`
+const emptyHint = `empty: reached but no crypto assets were found; check "Not measured" (--extended-table) before reading it as nothing there`
 
 func clusterRow(cl ClusterReport) clusterTableRow {
 	row := clusterTableRow{Cluster: utils.Sanitize(cl.Cluster), Scan: scanCell(cl.Scan), Upload: utils.Sanitize(cl.Upload.Status), Reason: reasonCell(cl),
-		Posture: postureCell(cl.Scan.PostureCounts), Vulnerable: noReason, Hybrid: noReason, Safe: noReason, Unknown: noReason}
+		Assets: noReason, Posture: postureCell(cl.Scan.PostureCounts), Vulnerable: noReason, Hybrid: noReason, Safe: noReason, Unknown: noReason,
+		NotMeasured: noReason, Weak: noReason, Deprecated: noReason, Acceptable: noReason, RiskUnknown: noReason,
+		Algorithms: noReason, Certificates: noReason, Protocols: noReason}
 	if pc := cl.Scan.PostureCounts; pc != nil {
 		row.Vulnerable, row.Hybrid, row.Safe, row.Unknown = strconv.Itoa(pc.QuantumVulnerable), strconv.Itoa(pc.Hybrid), strconv.Itoa(pc.QuantumSafe), strconv.Itoa(pc.Unknown)
+	}
+	if rc := cl.Scan.ClassicalRiskCounts; rc != nil {
+		row.Weak, row.Deprecated, row.Acceptable, row.RiskUnknown = strconv.Itoa(rc.Weak), strconv.Itoa(rc.Deprecated), strconv.Itoa(rc.Acceptable), strconv.Itoa(rc.Unknown)
+	}
+	if ac := cl.Scan.AssetCounts; ac != nil {
+		row.Assets = strconv.Itoa(ac.Total)
+		row.Algorithms, row.Certificates, row.Protocols = strconv.Itoa(ac.Algorithm), strconv.Itoa(ac.Certificate), strconv.Itoa(ac.Protocol)
+	}
+	// Only a cluster that reached the scanner's collectors has a not-measured count; an unreachable or failed one shows "-".
+	if hasCbom(cl.Scan.Status) {
+		row.NotMeasured = strconv.Itoa(len(cl.Scan.NotMeasured))
 	}
 	return row
 }
@@ -190,9 +200,9 @@ func postureCell(pc *PostureCounts) string {
 	return "none"
 }
 
-// printClusterTable renders like coreutils.PrintTable (light style, separated rows) but into w, so one stream carries the whole output.
-func printClusterTable(w io.Writer, rows []clusterTableRow) error {
-	tableWriter, err := coreutils.PrepareTable(rows, "", false)
+// printTable renders like coreutils.PrintTable (light style, separated rows) but into w, so one stream carries the whole output.
+func printTable(w io.Writer, rows []clusterTableRow, extended bool) error {
+	tableWriter, err := coreutils.PrepareTable(rows, "", extended)
 	if err != nil {
 		return err
 	}
