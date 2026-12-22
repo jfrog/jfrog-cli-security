@@ -16,7 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func fixtureDir(name string) string { return filepath.Join("..", "..", "tests", "testdata", "cluster-scan", name) }
+func fixtureDir(name string) string {
+	return filepath.Join("..", "..", "tests", "testdata", "cluster-scan", name)
+}
 
 func readFixture(t *testing.T, name string) *Summary {
 	t.Helper()

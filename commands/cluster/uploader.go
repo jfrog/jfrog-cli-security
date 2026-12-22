@@ -14,14 +14,10 @@ import (
 	"time"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
-	"github.com/jfrog/jfrog-cli-core/v2/utils/coreutils"
 	"github.com/jfrog/jfrog-cli-security/utils"
-	"github.com/jfrog/jfrog-client-go/auth"
-	clientconfig "github.com/jfrog/jfrog-client-go/config"
+	xrayutils "github.com/jfrog/jfrog-cli-security/utils/xray"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
-	"github.com/jfrog/jfrog-client-go/utils/io/httputils"
 	"github.com/jfrog/jfrog-client-go/utils/log"
-	"github.com/jfrog/jfrog-client-go/xray"
 	"github.com/jfrog/jfrog-client-go/xsc/services"
 )
 
@@ -102,7 +98,7 @@ func NewXrayUploader(serverDetails *config.ServerDetails) *XrayUploader {
 	var send uploadFunc
 	u.upload = func(params services.UploadScanCdxParams) (*services.UploadScanCdxResponse, error) {
 		once.Do(func() {
-			manager, err := newUploadManager(serverDetails)
+			manager, err := xrayutils.NewScanCdxManager(serverDetails, xrayutils.WithoutHttpRetries())
 			if err != nil {
 				uploadErr = err
 				return
@@ -115,37 +111,6 @@ func NewXrayUploader(serverDetails *config.ServerDetails) *XrayUploader {
 		return send(params)
 	}
 	return u
-}
-
-// noRetryDetails stops the HTTP client from retrying a 429 or 5xx response. Without it the client retries on its own and then
-// returns an error that carries no status, which would make the reason codes indistinguishable; the uploader owns the 429 backoff.
-// Connection errors are still retried by the client.
-type noRetryDetails struct{ auth.ServiceDetails }
-
-func (d noRetryDetails) CreateHttpClientDetails() httputils.HttpClientDetails {
-	details := d.ServiceDetails.CreateHttpClientDetails()
-	details.PreRetryInterceptors = append(details.PreRetryInterceptors, func() bool { return false })
-	return details
-}
-
-func newUploadManager(serverDetails *config.ServerDetails) (*xray.XrayServicesManager, error) {
-	certsPath, err := coreutils.GetJfrogCertsDir()
-	if err != nil {
-		return nil, err
-	}
-	xrayDetails, err := serverDetails.CreateXrayAuthConfig()
-	if err != nil {
-		return nil, err
-	}
-	serviceConfig, err := clientconfig.NewConfigBuilder().
-		SetServiceDetails(noRetryDetails{xrayDetails}).
-		SetCertificatesPath(certsPath).
-		SetInsecureTls(serverDetails.InsecureTls).
-		Build()
-	if err != nil {
-		return nil, err
-	}
-	return xray.New(serviceConfig)
 }
 
 // UploadSegment is the path segment (folder and file name prefix) of a cluster's artifacts: the safe identity plus the
