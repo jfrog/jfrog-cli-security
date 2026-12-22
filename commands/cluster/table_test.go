@@ -311,3 +311,19 @@ func TestRiskCell(t *testing.T) {
 		assert.Equal(t, tt.want, riskCell(tt.counts))
 	}
 }
+
+func TestColumnWidthsFollowContentAndShrinkWidestFirst(t *testing.T) {
+	rows := []clusterTableRow{{Cluster: "a-very-long-cluster-name-use1", Scan: "unreachable", Vulnerable: "1"}}
+	// Plenty of room: every column keeps its natural width (the header or the cell, whichever is longer).
+	wide := columnWidths(rows, true, 1000)
+	assert.Equal(t, len("a-very-long-cluster-name-use1"), wide[0])
+	assert.Equal(t, len("unreachable"), wide[1])
+	assert.Equal(t, len("VULNERABLE"), wide[7], "a short value must not make the header wrap")
+	// Not enough room: only the widest columns are shortened.
+	narrow := columnWidths(rows, true, 215)
+	assert.Less(t, narrow[0], wide[0])
+	assert.Equal(t, wide[1], narrow[1])
+	assert.Equal(t, wide[7], narrow[7])
+	// The default table has fewer columns.
+	assert.Less(t, len(columnWidths(rows, false, 1000)), len(wide))
+}
