@@ -21,7 +21,7 @@ const (
 	// SupportedSchemaMajor is the only summary.json schema major version this reader understands.
 	SupportedSchemaMajor = 1
 	cbomFileSuffix       = ".cdx.json"
-	// InvalidOutputReason is the reason code T4 reports for an ok or empty cluster whose file failed validation.
+	// InvalidOutputReason is the reason code reported for an ok or empty cluster whose file failed validation.
 	InvalidOutputReason = "invalid-output"
 )
 
@@ -29,7 +29,6 @@ const (
 var maxCbomFileSize int64 = 100 << 20
 
 // rawSummary decodes only the fields the CLI needs; everything else is ignored (non-strict).
-// The scanner's summary.schema.json was not available, so the shape follows the implementation plan.
 type rawSummary struct {
 	SchemaVersion json.RawMessage `json:"schemaVersion"`
 	Complete      bool            `json:"complete"`

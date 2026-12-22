@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 
 	"github.com/jfrog/jfrog-cli-core/v2/common/progressbar"
 	"github.com/jfrog/jfrog-cli-core/v2/plugins/components"
@@ -10,7 +9,6 @@ import (
 	flags "github.com/jfrog/jfrog-cli-security/cli/docs"
 	clusterScanDocs "github.com/jfrog/jfrog-cli-security/cli/docs/cluster/scan"
 	"github.com/jfrog/jfrog-cli-security/commands/cluster"
-	ioUtils "github.com/jfrog/jfrog-client-go/utils/io"
 )
 
 func getClusterNameSpaceCommands() []components.Command {
@@ -67,25 +65,8 @@ func ClusterScanCmd(c *components.Context) error {
 	if err != nil {
 		return err
 	}
-	return progressbar.ExecWithProgress(&clusterScanWithProgress{ScanCommand: newClusterScanCommand(params, serverDetails), serverDetails: serverDetails})
+	return progressbar.ExecWithProgress(newClusterScanCommand(params, serverDetails))
 }
-
-// clusterScanWithProgress adapts the scan command to progressbar.CommandWithProgress, so it gets the same terminal progress bar
-// (interactive terminals only, not CI) and usage report as the other commands. The bar shows a spinner, not per-cluster progress.
-type clusterScanWithProgress struct {
-	*cluster.ScanCommand
-	serverDetails *config.ServerDetails
-}
-
-func (c *clusterScanWithProgress) Run() error { return c.ScanCommand.Run(context.Background()) }
-
-func (c *clusterScanWithProgress) ServerDetails() (*config.ServerDetails, error) {
-	return c.serverDetails, nil
-}
-
-func (c *clusterScanWithProgress) CommandName() string { return "cluster_scan" }
-
-func (c *clusterScanWithProgress) SetProgress(ioUtils.ProgressMgr) {}
 
 // newClusterScanCommand wires the production implementations: the Analyzer Manager runner, the summary reader and the Xray uploader.
 func newClusterScanCommand(params *cluster.Params, serverDetails *config.ServerDetails) *cluster.ScanCommand {

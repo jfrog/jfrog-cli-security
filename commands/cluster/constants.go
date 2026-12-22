@@ -1,6 +1,5 @@
 package cluster
 
-// Names are kept in one place because they are still placeholders until the AM and PM teams confirm them.
 const (
 	// NamespaceName is the hidden top-level namespace: jf cluster ...
 	NamespaceName = "cluster"

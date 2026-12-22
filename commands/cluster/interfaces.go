@@ -1,11 +1,5 @@
 package cluster
 
-// This file is the contract between the cluster scan tasks:
-//   - T2 implements the Analyzer Manager passthrough runner (package cbom).
-//   - T3 implements SummaryReader (summary.json reader, file validation and sanitiser).
-//   - T4 implements Uploader and the orchestration that uses all three.
-// Keep these signatures stable; change them only together with the tasks that implement them.
-
 import (
 	"context"
 

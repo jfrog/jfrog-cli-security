@@ -196,7 +196,7 @@ func (h *harness) run(ctx context.Context, params *Params, up Uploader) error {
 	if params.OutputDir == "" {
 		params.OutputDir = h.outputDir
 	}
-	return NewScanCommand(params).SetRunner(h.runner).SetUploader(up).SetPrepare(h.prereqs.Prepare).SetStdout(h.stdout).Run(ctx)
+	return NewScanCommand(params).SetRunner(h.runner).SetUploader(up).SetPrepare(h.prereqs.Prepare).SetStdout(h.stdout).RunWithContext(ctx)
 }
 
 func (h *harness) report(t *testing.T) *Report {
@@ -453,7 +453,7 @@ func TestRunProgressOnStderrAndStdoutIsOneDocument(t *testing.T) {
 
 func TestRunValidatesFirstNoPrerequisiteCheck(t *testing.T) {
 	h := newHarness(t)
-	err := NewScanCommand(&Params{}).SetRunner(h.runner).SetUploader(&countingUploader{}).SetPrepare(h.prereqs.Prepare).Run(context.Background())
+	err := NewScanCommand(&Params{}).SetRunner(h.runner).SetUploader(&countingUploader{}).SetPrepare(h.prereqs.Prepare).RunWithContext(context.Background())
 	require.Error(t, err)
 	assert.Zero(t, h.prereqs.prepared)
 	assert.Zero(t, h.runner.calls)

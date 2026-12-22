@@ -135,7 +135,6 @@ func ClusterIdentity(c ClusterResult) string {
 // UploadSegment is the path segment (folder and file name prefix) of a cluster's artifacts: the safe identity plus the
 // first 6 hex chars of sha256(context + NUL + clusterName), so identities that sanitise to the same text, or a cluster
 // that reports another cluster's name, never share a folder. Example: "prod-1-3fa9c1".
-// Deviation from the spec example (jf-cluster-scan/<cluster>/...): the folder carries the hash suffix.
 func UploadSegment(c ClusterResult) string {
 	sum := sha256.Sum256([]byte(c.Context + "\x00" + c.ClusterName))
 	return SafePathSegment(ClusterIdentity(c)) + "-" + hex.EncodeToString(sum[:])[:6]
@@ -190,7 +189,7 @@ func (u *XrayUploader) Upload(ctx context.Context, c ClusterResult) UploadResult
 			}
 		}
 	}
-	// Still rate limited after the backoff: reported as a server error (HLD section 06).
+	// Still rate limited after the backoff: reported as a server error.
 	return UploadResult{ReasonCode: ReasonServerError}
 }
 
