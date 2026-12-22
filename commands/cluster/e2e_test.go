@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -27,7 +28,7 @@ const stubFixturePrefix = "--stub-fixture="
 // TestMain turns the test binary into an Analyzer Manager stub when started with the cluster command: it prints progress,
 // copies the fixture directory into --output-dir and exits 110. Go instead of a shell script, so it runs on Windows too.
 func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == cluster.AnalyzerManagerCommand {
+	if len(os.Args) > 1 && os.Args[1] == scanner.AnalyzerManagerCommand {
 		os.Exit(runStub(os.Args[2:]))
 	}
 	os.Exit(m.Run())
@@ -39,8 +40,8 @@ func runStub(args []string) int {
 		switch {
 		case strings.HasPrefix(a, stubFixturePrefix):
 			fixture = strings.TrimPrefix(a, stubFixturePrefix)
-		case strings.HasPrefix(a, "--"+cluster.OutputDirFlag+"="):
-			out = strings.TrimPrefix(a, "--"+cluster.OutputDirFlag+"=")
+		case strings.HasPrefix(a, "--"+scanner.OutputDirFlag+"="):
+			out = strings.TrimPrefix(a, "--"+scanner.OutputDirFlag+"=")
 		}
 	}
 	_, _ = os.Stdout.WriteString("stub-progress-stdout\n")
@@ -89,14 +90,14 @@ func TestEndToEndWithAnalyzerManagerStub(t *testing.T) {
 	outDir := t.TempDir()
 	uploader := cluster.NewXrayUploader(&config.ServerDetails{Url: "https://platform.example.com/", XrayUrl: srv.URL + "/"})
 	cmd := cluster.NewScanCommand(&cluster.Params{Cbom: true, Format: cluster.FormatJSON, OutputDir: outDir}).
-		SetRunner(stubRunner{runner: &cbom.AnalyzerManagerRunner{AnalyzerManagerPath: exe, Output: &progress, InterruptGracePeriod: 5 * time.Second}, fixture: filepath.Join("testdata", "ok")}).
+		SetRunner(stubRunner{runner: &cbom.AnalyzerManagerRunner{AnalyzerManagerPath: exe, Output: &progress, InterruptGracePeriod: 5 * time.Second}, fixture: filepath.Join("..", "..", "tests", "testdata", "cluster-scan", "real-shape")}).
 		SetUploader(uploader).
 		SetPrepare(func(context.Context) error { return nil }).
 		SetStdout(&stdout)
 	require.NoError(t, cmd.RunWithContext(context.Background()))
 
 	assert.Equal(t, int32(1), posts.Load())
-	want, err := os.ReadFile(filepath.Join("testdata", "ok", "prod-a1b2c3d4.cdx.json"))
+	want, err := os.ReadFile(filepath.Join("..", "..", "tests", "testdata", "cluster-scan", "real-shape", "prod-a1b2c3d4.cdx.json"))
 	require.NoError(t, err)
 	assert.Equal(t, string(want), got.Bom, "the uploaded bytes are the scanner's file")
 	assert.Contains(t, progress.String(), "stub-progress-stdout", "scanner stdout is streamed to the progress writer, not to stdout")
@@ -108,7 +109,7 @@ func TestEndToEndWithAnalyzerManagerStub(t *testing.T) {
 	assert.False(t, dec.More())
 	assert.True(t, report.Complete)
 	assert.Equal(t, cluster.UploadStatusUploaded, report.Clusters[0].Upload.Status)
-	_, err = os.Stat(filepath.Join(outDir, cluster.SummaryFileName))
+	_, err = os.Stat(filepath.Join(outDir, scanner.SummaryFileName))
 	assert.NoError(t, err, "the output dir is kept")
 }
 
@@ -134,7 +135,7 @@ func (exitRunner) Run(context.Context, cbom.RunRequest) (int, error) {
 
 type failingUploader struct{ t *testing.T }
 
-func (f failingUploader) Upload(context.Context, cluster.ClusterResult) cluster.UploadResult {
+func (f failingUploader) Upload(context.Context, scanner.ClusterResult) cluster.UploadResult {
 	f.t.Fatal("nothing may be uploaded")
 	return cluster.UploadResult{}
 }

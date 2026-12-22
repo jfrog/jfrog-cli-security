@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -13,14 +14,10 @@ import (
 	"time"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
-	"github.com/jfrog/jfrog-cli-core/v2/utils/coreutils"
 	"github.com/jfrog/jfrog-cli-security/utils"
-	"github.com/jfrog/jfrog-client-go/auth"
-	clientconfig "github.com/jfrog/jfrog-client-go/config"
+	xrayutils "github.com/jfrog/jfrog-cli-security/utils/xray"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
-	"github.com/jfrog/jfrog-client-go/utils/io/httputils"
 	"github.com/jfrog/jfrog-client-go/utils/log"
-	"github.com/jfrog/jfrog-client-go/xray"
 	"github.com/jfrog/jfrog-client-go/xsc/services"
 )
 
@@ -33,14 +30,38 @@ const (
 	ReasonRateLimited            = "rate-limited"
 	ReasonServerError            = "server-error"
 	ReasonNetworkError           = "network-error"
-	// InvalidOutputReason (summary.go) is the scan reason code of an ok cluster whose file failed validation.
+	// scanner.InvalidOutputReason (summary.go) is the scan reason code of an ok cluster whose file failed validation.
 	// ReasonScanNotOk is the upload reason code of a cluster that was not uploaded because its scan was not ok.
 	ReasonScanNotOk = "scan-not-ok"
+
+	// ResultsRepoName is the Artifactory repository the CBOMs are uploaded to (the Xray route accepts a fixed set of names).
+	ResultsRepoName = "cli-scan-results"
+	// UploadPathPrefix is the repo path prefix; a CBOM is stored under <prefix>/<cluster>-<hash>/.
+	UploadPathPrefix = "jf-cluster-scan"
 
 	cbomPageType      = "cbom"
 	cbomFileExtension = ".cdx.json"
 	timestampLayout   = "20060102T150405Z"
 )
+
+// UploadResult is the outcome of uploading one CBOM.
+type UploadResult struct {
+	Uploaded bool
+	// ReasonCode is set when Uploaded is false: rejected, permission-denied, xray-version-unsupported,
+	// payload-too-large, rate-limited, server-error or network-error.
+	ReasonCode string
+	// Repo and Path are the stored artifact location from the Xray response.
+	Repo string
+	Path string
+	// Link is the Platform UI link; empty when it cannot be built.
+	Link string
+}
+
+// Uploader uploads the unmodified bytes of one validated CBOM file through Xsc().UploadScanCdx.
+// It never returns an error for an upload failure: that is reported in UploadResult.
+type Uploader interface {
+	Upload(ctx context.Context, cluster scanner.ClusterResult) UploadResult
+}
 
 var responseStatusPattern = regexp.MustCompile(`server response: (\d{3})`)
 
@@ -77,7 +98,7 @@ func NewXrayUploader(serverDetails *config.ServerDetails) *XrayUploader {
 	var send uploadFunc
 	u.upload = func(params services.UploadScanCdxParams) (*services.UploadScanCdxResponse, error) {
 		once.Do(func() {
-			manager, err := newUploadManager(serverDetails)
+			manager, err := xrayutils.NewScanCdxManager(serverDetails, xrayutils.WithoutHttpRetries())
 			if err != nil {
 				uploadErr = err
 				return
@@ -92,52 +113,12 @@ func NewXrayUploader(serverDetails *config.ServerDetails) *XrayUploader {
 	return u
 }
 
-// noRetryDetails stops the HTTP client from retrying a 429 or 5xx response. Without it the client retries on its own and then
-// returns an error that carries no status, which would make the reason codes indistinguishable; the uploader owns the 429 backoff.
-// Connection errors are still retried by the client.
-type noRetryDetails struct{ auth.ServiceDetails }
-
-func (d noRetryDetails) CreateHttpClientDetails() httputils.HttpClientDetails {
-	details := d.ServiceDetails.CreateHttpClientDetails()
-	details.PreRetryInterceptors = append(details.PreRetryInterceptors, func() bool { return false })
-	return details
-}
-
-func newUploadManager(serverDetails *config.ServerDetails) (*xray.XrayServicesManager, error) {
-	certsPath, err := coreutils.GetJfrogCertsDir()
-	if err != nil {
-		return nil, err
-	}
-	xrayDetails, err := serverDetails.CreateXrayAuthConfig()
-	if err != nil {
-		return nil, err
-	}
-	serviceConfig, err := clientconfig.NewConfigBuilder().
-		SetServiceDetails(noRetryDetails{xrayDetails}).
-		SetCertificatesPath(certsPath).
-		SetInsecureTls(serverDetails.InsecureTls).
-		Build()
-	if err != nil {
-		return nil, err
-	}
-	return xray.New(serviceConfig)
-}
-
-// ClusterIdentity is the name of a cluster in the report and in the artifact path: the kubeconfig context (user-controlled),
-// falling back to the cluster-reported name only when the context is empty. The cluster-reported name is untrusted.
-func ClusterIdentity(c ClusterResult) string {
-	if c.Context != "" {
-		return c.Context
-	}
-	return c.ClusterName
-}
-
 // UploadSegment is the path segment (folder and file name prefix) of a cluster's artifacts: the safe identity plus the
 // first 6 hex chars of sha256(context + NUL + clusterName), so identities that sanitise to the same text, or a cluster
 // that reports another cluster's name, never share a folder. Example: "prod-1-3fa9c1".
-func UploadSegment(c ClusterResult) string {
+func UploadSegment(c scanner.ClusterResult) string {
 	sum := sha256.Sum256([]byte(c.Context + "\x00" + c.ClusterName))
-	return SafePathSegment(ClusterIdentity(c)) + "-" + hex.EncodeToString(sum[:])[:6]
+	return SafePathSegment(scanner.ClusterIdentity(c)) + "-" + hex.EncodeToString(sum[:])[:6]
 }
 
 // uniqueFileName returns <segment>-<UTC>.cdx.json, with a numeric suffix when the same name was already used in this run.
@@ -157,11 +138,11 @@ func (u *XrayUploader) uniqueFileName(segment string) string {
 	}
 }
 
-func (u *XrayUploader) Upload(ctx context.Context, c ClusterResult) UploadResult {
-	bom, err := ReadCbomFile(c)
+func (u *XrayUploader) Upload(ctx context.Context, c scanner.ClusterResult) UploadResult {
+	bom, err := scanner.ReadCbomFile(c)
 	if err != nil {
 		log.Debug("Reading the CBOM file failed: " + err.Error())
-		return UploadResult{ReasonCode: InvalidOutputReason}
+		return UploadResult{ReasonCode: scanner.InvalidOutputReason}
 	}
 	segment := UploadSegment(c)
 	params := services.UploadScanCdxParams{
@@ -218,7 +199,7 @@ func (u *XrayUploader) attempt(ctx context.Context, params services.UploadScanCd
 	}
 }
 
-func (u *XrayUploader) successResult(c ClusterResult, resp *services.UploadScanCdxResponse, params services.UploadScanCdxParams) UploadResult {
+func (u *XrayUploader) successResult(c scanner.ClusterResult, resp *services.UploadScanCdxResponse, params services.UploadScanCdxParams) UploadResult {
 	result := UploadResult{Uploaded: true, Repo: utils.Sanitize(resp.Repository), Path: utils.SanitizeText(resp.Path, utils.MaxPrintedTextRunes)}
 	if resp.Path == "" || u.serverDetails == nil || u.serverDetails.Url == "" {
 		return result

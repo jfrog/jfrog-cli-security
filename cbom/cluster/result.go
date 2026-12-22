@@ -1,8 +1,8 @@
+// Package cluster is the adapter of the Analyzer Manager cluster scanner (the cluster-cbom command): its options and
+// command line, and the reader that validates what the scanner wrote (summary.json and the CBOM files).
 package cluster
 
 import (
-	"context"
-
 	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
 )
 
@@ -16,8 +16,8 @@ const (
 	StatusFailed      = "failed"
 )
 
-// hasCbom reports whether a cluster with this status wrote a CBOM file (ok or empty).
-func hasCbom(status string) bool { return status == StatusOK || status == StatusEmpty }
+// HasCbom reports whether a cluster with this status wrote a CBOM file (ok or empty).
+func HasCbom(status string) bool { return status == StatusOK || status == StatusEmpty }
 
 // The CBOM counts and the not-measured entry are shared with other commands (package cbomutils). The aliases keep the names
 // and the JSON shape of this command's summary and report unchanged.
@@ -68,27 +68,17 @@ type SummaryReader interface {
 	Read(outputDir string) (*Summary, error)
 }
 
-// UploadResult is the outcome of uploading one CBOM.
-type UploadResult struct {
-	Uploaded bool
-	// ReasonCode is set when Uploaded is false: rejected, permission-denied, xray-version-unsupported,
-	// payload-too-large, rate-limited, server-error or network-error.
-	ReasonCode string
-	// Repo and Path are the stored artifact location from the Xray response.
-	Repo string
-	Path string
-	// Link is the Platform UI link; empty when it cannot be built.
-	Link string
-}
-
-// Uploader uploads the unmodified bytes of one validated CBOM file through Xsc().UploadScanCdx.
-// It never returns an error for an upload failure: that is reported in UploadResult.
-type Uploader interface {
-	Upload(ctx context.Context, cluster ClusterResult) UploadResult
-}
-
 // IncompleteSummaryReader is optionally implemented by a SummaryReader. ReadIncomplete accepts a summary written
 // by a scanner that was interrupted (complete=false), so finished clusters can still be uploaded.
 type IncompleteSummaryReader interface {
 	ReadIncomplete(outputDir string) (*Summary, error)
+}
+
+// ClusterIdentity is the name of a cluster in the report and in the artifact path: the kubeconfig context (user-controlled),
+// falling back to the cluster-reported name only when the context is empty. The cluster-reported name is untrusted.
+func ClusterIdentity(c ClusterResult) string {
+	if c.Context != "" {
+		return c.Context
+	}
+	return c.ClusterName
 }

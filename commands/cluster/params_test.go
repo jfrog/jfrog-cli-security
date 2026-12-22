@@ -62,23 +62,8 @@ func TestParamsValidate(t *testing.T) {
 	}
 }
 
-func TestBuildAnalyzerManagerArgs(t *testing.T) {
-	// No cluster flag: neither --all-contexts nor --context is forwarded (current context only).
-	args := BuildAnalyzerManagerArgs(&Params{Cbom: true}, "/out")
-	assert.Equal(t, []string{"cluster-cbom", "--output-dir=/out"}, args)
-
-	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, AllContexts: true, Include: []string{"prod"}, Exclude: []string{"prod-2"}, Jobs: "2", NoProbe: true}, "/out")
-	assert.Equal(t, []string{"cluster-cbom", "--all-contexts", "--include=prod", "--exclude=prod-2", "--jobs=2", "--no-probe", "--output-dir=/out"}, args)
-
-	// --include and --exclude are repeatable scanner flags: one flag per item.
-	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, AllContexts: true, Include: []string{"prod", "stage"}, Exclude: []string{"dev"}}, "/out")
-	assert.Equal(t, []string{"cluster-cbom", "--all-contexts", "--include=prod", "--include=stage", "--exclude=dev", "--output-dir=/out"}, args)
-
-	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, MaxProbeTargets: "0", DetectTLSInterception: true, EKSCluster: "c1", AWSRegion: "eu-west-1"}, "/out")
-	assert.Equal(t, []string{"cluster-cbom", "--max-probe-targets=0", "--detect-tls-interception", "--eks-cluster=c1", "--aws-region=eu-west-1", "--output-dir=/out"}, args)
-
-	// --format is a CLI-side output option: it is never forwarded to the Analyzer Manager.
-	args = BuildAnalyzerManagerArgs(&Params{Cbom: true, Format: FormatJSON}, "/out")
+func TestFormatIsNotForwardedToTheScanner(t *testing.T) {
+	args := (&Params{Cbom: true, Format: FormatJSON, ExtendedTable: true}).scannerOptions().Args("/out")
 	assert.Equal(t, []string{"cluster-cbom", "--output-dir=/out"}, args)
 }
 

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -81,13 +82,13 @@ func (m *xrayMock) posted() []services.UploadScanCdxParams {
 type fakeCluster struct {
 	context, name, status, reason string
 	content                       string
-	notMeasured                   []NotMeasuredEntry
+	notMeasured                   []scanner.NotMeasuredEntry
 	wrongSum                      bool
-	posture                       *PostureCounts
+	posture                       *scanner.PostureCounts
 }
 
 func okCluster(name string) fakeCluster {
-	return fakeCluster{context: "ctx-" + name, name: name, status: StatusOK, content: `{"bomFormat":"CycloneDX","specVersion":"1.7","cluster":"` + name + `"}`}
+	return fakeCluster{context: "ctx-" + name, name: name, status: scanner.StatusOK, content: `{"bomFormat":"CycloneDX","specVersion":"1.7","cluster":"` + name + `"}`}
 }
 
 // writeSummary writes the CBOM files and summary.json like the scanner does.
@@ -99,7 +100,7 @@ func writeSummary(t *testing.T, dir string, complete bool, clusters ...fakeClust
 		if c.posture != nil {
 			e["postureCounts"] = map[string]int{"quantum-safe": c.posture.QuantumSafe, "hybrid": c.posture.Hybrid, "quantum-vulnerable": c.posture.QuantumVulnerable, "unknown": c.posture.Unknown}
 		}
-		if c.status == StatusOK || c.status == StatusEmpty {
+		if c.status == scanner.StatusOK || c.status == scanner.StatusEmpty {
 			file := fmt.Sprintf("cluster-%d.cdx.json", i)
 			require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(c.content), 0o600))
 			sum := sha256.Sum256([]byte(c.content))
@@ -112,7 +113,7 @@ func writeSummary(t *testing.T, dir string, complete bool, clusters ...fakeClust
 	}
 	data, err := json.Marshal(map[string]any{"schemaVersion": 1, "complete": complete, "clusters": entries})
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, SummaryFileName), data, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, scanner.SummaryFileName), data, 0o600))
 }
 
 type fakeRunner struct {
@@ -131,8 +132,8 @@ func (f *fakeRunner) Run(ctx context.Context, req cbom.RunRequest) (int, error) 
 	f.args = req.Args
 	dir := ""
 	for _, a := range req.Args {
-		if strings.HasPrefix(a, "--"+OutputDirFlag+"=") {
-			dir = strings.TrimPrefix(a, "--"+OutputDirFlag+"=")
+		if strings.HasPrefix(a, "--"+scanner.OutputDirFlag+"=") {
+			dir = strings.TrimPrefix(a, "--"+scanner.OutputDirFlag+"=")
 		}
 	}
 	if f.run != nil {
@@ -158,7 +159,7 @@ type countingUploader struct {
 	fail  map[string]string
 }
 
-func (c *countingUploader) Upload(_ context.Context, cl ClusterResult) UploadResult {
+func (c *countingUploader) Upload(_ context.Context, cl scanner.ClusterResult) UploadResult {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.names = append(c.names, cl.ClusterName)
@@ -229,7 +230,7 @@ func TestRunOneClusterUploadsExactBytesAndPrintsOneJson(t *testing.T) {
 	require.Len(t, r.Clusters, 1)
 	assert.Equal(t, "ctx-prod", r.Clusters[0].Cluster)
 	assert.Equal(t, "ctx-prod", r.Clusters[0].Context)
-	assert.Equal(t, ScanReport{Status: StatusOK, ReasonCode: "-", NotMeasured: []NotMeasuredEntry{}}, r.Clusters[0].Scan)
+	assert.Equal(t, ScanReport{Status: scanner.StatusOK, ReasonCode: "-", NotMeasured: []scanner.NotMeasuredEntry{}}, r.Clusters[0].Scan)
 	up := r.Clusters[0].Upload
 	assert.Equal(t, UploadStatusUploaded, up.Status)
 	assert.Equal(t, ResultsRepoName, up.Repository)
@@ -237,7 +238,7 @@ func TestRunOneClusterUploadsExactBytesAndPrintsOneJson(t *testing.T) {
 	assert.Contains(t, up.Link, "https://platform.example.com/ui/scans-list/repositories/"+ResultsRepoName+"/scan-descendants/"+posts[0].FileName)
 	assert.Contains(t, up.Link, "page_type=cbom")
 	// The output dir is kept, its path and the hostname note are printed on stderr, never on stdout.
-	_, err := os.Stat(filepath.Join(h.outputDir, SummaryFileName))
+	_, err := os.Stat(filepath.Join(h.outputDir, scanner.SummaryFileName))
 	assert.NoError(t, err)
 	assert.Contains(t, h.stderr.String(), h.outputDir)
 	assert.Contains(t, h.stderr.String(), "hostnames")
@@ -247,8 +248,8 @@ func TestRunOneClusterUploadsExactBytesAndPrintsOneJson(t *testing.T) {
 func TestRunDefaultsToCurrentContext(t *testing.T) {
 	h := newHarness(t, okCluster("prod"))
 	require.NoError(t, h.run(context.Background(), &Params{}, &countingUploader{}))
-	assert.NotContains(t, strings.Join(h.runner.args, " "), "--"+AllContextsFlag)
-	assert.NotContains(t, strings.Join(h.runner.args, " "), "--"+ContextFlag)
+	assert.NotContains(t, strings.Join(h.runner.args, " "), "--"+scanner.AllContextsFlag)
+	assert.NotContains(t, strings.Join(h.runner.args, " "), "--"+scanner.ContextFlag)
 }
 
 func TestRunAllContextsUploadsEveryCluster(t *testing.T) {
@@ -312,10 +313,10 @@ func TestRunAnalyzerManagerHardErrorIsNotSuccess(t *testing.T) {
 }
 
 func TestRunExitRule(t *testing.T) {
-	unreachable := fakeCluster{context: "c", name: "dr", status: StatusUnreachable, reason: "dial-timeout"}
-	failed := fakeCluster{context: "c", name: "dev", status: StatusFailed, reason: "boom"}
+	unreachable := fakeCluster{context: "c", name: "dr", status: scanner.StatusUnreachable, reason: "dial-timeout"}
+	failed := fakeCluster{context: "c", name: "dev", status: scanner.StatusFailed, reason: "boom"}
 	partial := okCluster("prod")
-	partial.notMeasured = []NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}}
+	partial.notMeasured = []scanner.NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}}
 	tests := []struct {
 		name     string
 		clusters []fakeCluster
@@ -345,7 +346,7 @@ func TestRunExitRule(t *testing.T) {
 			if len(tt.clusters) > 0 {
 				r := h.report(t)
 				for _, c := range r.Clusters {
-					if c.Scan.Status != StatusOK {
+					if c.Scan.Status != scanner.StatusOK {
 						assert.Equal(t, UploadStatusSkipped, c.Upload.Status)
 						assert.Equal(t, "scan-not-ok", c.Upload.ReasonCode)
 					}
@@ -357,12 +358,12 @@ func TestRunExitRule(t *testing.T) {
 
 func TestRunPartialScanReportedPartial(t *testing.T) {
 	partial := okCluster("prod")
-	partial.notMeasured = []NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "secrets", Reason: "not-found"}}
+	partial.notMeasured = []scanner.NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "secrets", Reason: "not-found"}}
 	h := newHarness(t, partial)
 	require.NoError(t, h.run(context.Background(), &Params{}, &countingUploader{}))
 	scan := h.report(t).Clusters[0].Scan
 	assert.True(t, scan.Partial)
-	assert.Equal(t, []NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "secrets", Reason: "not-found"}}, scan.NotMeasured)
+	assert.Equal(t, []scanner.NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "secrets", Reason: "not-found"}}, scan.NotMeasured)
 }
 
 func TestRunOneFailedUploadDoesNotStopOthers(t *testing.T) {
@@ -386,15 +387,15 @@ func TestRunInvalidOutputIsFailedAndNeverUploaded(t *testing.T) {
 	require.Error(t, h.run(context.Background(), &Params{}, up))
 	assert.Equal(t, []string{"good"}, up.names)
 	r := h.report(t)
-	assert.Equal(t, StatusFailed, r.Clusters[0].Scan.Status)
-	assert.Equal(t, InvalidOutputReason, r.Clusters[0].Scan.ReasonCode)
+	assert.Equal(t, scanner.StatusFailed, r.Clusters[0].Scan.Status)
+	assert.Equal(t, scanner.InvalidOutputReason, r.Clusters[0].Scan.ReasonCode)
 	assert.Equal(t, UploadStatusSkipped, r.Clusters[0].Upload.Status)
 }
 
 func TestRunUnusableSummaryUploadsNothing(t *testing.T) {
 	h := newHarness(t)
 	h.runner.run = func(_ context.Context, dir string) int {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, SummaryFileName), []byte(`{"schemaVersion":1,"complete":false,"clusters":[]}`), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, scanner.SummaryFileName), []byte(`{"schemaVersion":1,"complete":false,"clusters":[]}`), 0o600))
 		return 110
 	}
 	up := &countingUploader{}
@@ -623,7 +624,7 @@ func TestRunRefusesNonEmptyOutputDirAndNeverUploadsStaleSummary(t *testing.T) {
 
 type longPathUploader struct{ path string }
 
-func (u longPathUploader) Upload(_ context.Context, _ ClusterResult) UploadResult {
+func (u longPathUploader) Upload(_ context.Context, _ scanner.ClusterResult) UploadResult {
 	return UploadResult{Uploaded: true, Repo: ResultsRepoName, Path: u.path}
 }
 
@@ -700,7 +701,7 @@ func TestRunHardFailureAfterOutputDirCreatedLogsTheDirectory(t *testing.T) {
 	// Unusable summary.
 	h2 := newHarness(t)
 	h2.runner.run = func(_ context.Context, dir string) int {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, SummaryFileName), []byte("not json"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, scanner.SummaryFileName), []byte("not json"), 0o600))
 		return 110
 	}
 	require.Error(t, h2.run(context.Background(), &Params{}, &countingUploader{}))
@@ -709,31 +710,31 @@ func TestRunHardFailureAfterOutputDirCreatedLogsTheDirectory(t *testing.T) {
 
 func TestRunEmptyClusterIsUploadedAndSucceeds(t *testing.T) {
 	empty := okCluster("quiet")
-	empty.status = StatusEmpty
-	empty.posture = &PostureCounts{}
+	empty.status = scanner.StatusEmpty
+	empty.posture = &scanner.PostureCounts{}
 	h := newHarness(t, empty)
 	up := &countingUploader{}
 	require.NoError(t, h.run(context.Background(), &Params{}, up))
 	assert.Equal(t, []string{"quiet"}, up.names)
 	r := h.report(t)
 	require.Len(t, r.Clusters, 1)
-	assert.Equal(t, StatusEmpty, r.Clusters[0].Scan.Status)
+	assert.Equal(t, scanner.StatusEmpty, r.Clusters[0].Scan.Status)
 	assert.Equal(t, UploadStatusUploaded, r.Clusters[0].Upload.Status)
-	assert.Equal(t, &PostureCounts{}, r.Clusters[0].Scan.PostureCounts)
+	assert.Equal(t, &scanner.PostureCounts{}, r.Clusters[0].Scan.PostureCounts)
 	assert.Contains(t, h.stdout.String(), `"postureCounts": {`)
 	assert.Contains(t, h.stdout.String(), `"quantum-vulnerable": 0`)
 }
 
 func TestRunEmptyClusterWithBadChecksumFailsAndIsNotUploaded(t *testing.T) {
 	empty := okCluster("quiet")
-	empty.status, empty.wrongSum = StatusEmpty, true
+	empty.status, empty.wrongSum = scanner.StatusEmpty, true
 	h := newHarness(t, empty)
 	up := &countingUploader{}
 	require.Error(t, h.run(context.Background(), &Params{}, up))
 	assert.Empty(t, up.names)
 	r := h.report(t)
-	assert.Equal(t, StatusFailed, r.Clusters[0].Scan.Status)
-	assert.Equal(t, InvalidOutputReason, r.Clusters[0].Scan.ReasonCode)
+	assert.Equal(t, scanner.StatusFailed, r.Clusters[0].Scan.Status)
+	assert.Equal(t, scanner.InvalidOutputReason, r.Clusters[0].Scan.ReasonCode)
 	assert.Nil(t, r.Clusters[0].Scan.PostureCounts)
 }
 
@@ -746,7 +747,7 @@ func TestRunJsonOmitsPostureCountsWhenAbsent(t *testing.T) {
 
 func TestRunJsonPostureCountsKeys(t *testing.T) {
 	c := okCluster("prod")
-	c.posture = &PostureCounts{QuantumSafe: 1, Hybrid: 2, QuantumVulnerable: 3, Unknown: 4}
+	c.posture = &scanner.PostureCounts{QuantumSafe: 1, Hybrid: 2, QuantumVulnerable: 3, Unknown: 4}
 	h := newHarness(t, c)
 	require.NoError(t, h.run(context.Background(), &Params{}, &countingUploader{}))
 	var doc struct {
@@ -756,4 +757,8 @@ func TestRunJsonPostureCountsKeys(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(h.stdout.Bytes(), &doc))
 	assert.Equal(t, map[string]any{"quantum-safe": 1.0, "hybrid": 2.0, "quantum-vulnerable": 3.0, "unknown": 4.0}, doc.Clusters[0].Scan["postureCounts"])
+}
+
+func TestSafePathSegmentOfHostileClusterName(t *testing.T) {
+	assert.Equal(t, "evil_name", SafePathSegment("../evil/name"))
 }

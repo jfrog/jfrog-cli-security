@@ -3,6 +3,7 @@ package cluster
 import (
 	"encoding/json"
 	"fmt"
+	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
 	"io"
 	"math"
 	"os"
@@ -21,6 +22,12 @@ import (
 
 // ReportSchemaVersion is the schemaVersion of the JSON summary printed on stdout with --format json.
 const ReportSchemaVersion = 1
+
+// Values of --format. The default is the table; json prints the single JSON document (schemaVersion 1).
+const (
+	FormatTable = "table"
+	FormatJSON  = "json"
+)
 
 // Upload status values of the JSON summary.
 const (
@@ -45,15 +52,15 @@ type ClusterReport struct {
 }
 
 type ScanReport struct {
-	Status      string             `json:"status"`
-	ReasonCode  string             `json:"reasonCode"`
-	Partial     bool               `json:"partial"`
-	NotMeasured []NotMeasuredEntry `json:"notMeasured"`
+	Status      string                     `json:"status"`
+	ReasonCode  string                     `json:"reasonCode"`
+	Partial     bool                       `json:"partial"`
+	NotMeasured []scanner.NotMeasuredEntry `json:"notMeasured"`
 	// PostureCounts is omitted when the scanner gave none (or the cluster has no CBOM).
-	PostureCounts *PostureCounts `json:"postureCounts,omitempty"`
+	PostureCounts *scanner.PostureCounts `json:"postureCounts,omitempty"`
 	// ClassicalRiskCounts and AssetCounts are omitted like PostureCounts.
-	ClassicalRiskCounts *ClassicalRiskCounts `json:"classicalRiskCounts,omitempty"`
-	AssetCounts         *AssetCounts         `json:"assetCounts,omitempty"`
+	ClassicalRiskCounts *scanner.ClassicalRiskCounts `json:"classicalRiskCounts,omitempty"`
+	AssetCounts         *scanner.AssetCounts         `json:"assetCounts,omitempty"`
 }
 
 type UploadInfo struct {
@@ -117,15 +124,15 @@ func writeTableReport(w io.Writer, report *Report, extended bool) error {
 			links = append(links, line)
 		}
 		switch cl.Scan.Status {
-		case StatusOK, StatusEmpty:
+		case scanner.StatusOK, scanner.StatusEmpty:
 			scanned++
-			if cl.Scan.Partial && cl.Scan.Status == StatusOK {
+			if cl.Scan.Partial && cl.Scan.Status == scanner.StatusOK {
 				partial++
 			}
-			if cl.Scan.Status == StatusEmpty {
+			if cl.Scan.Status == scanner.StatusEmpty {
 				empty++
 			}
-		case StatusUnreachable:
+		case scanner.StatusUnreachable:
 			unreachable++
 		default:
 			scanFailed++
@@ -185,7 +192,7 @@ func clusterRow(cl ClusterReport) clusterTableRow {
 		row.Algorithms, row.Certificates, row.Protocols = strconv.Itoa(ac.Algorithm), strconv.Itoa(ac.Certificate), strconv.Itoa(ac.Protocol)
 	}
 	// Only a cluster that reached the scanner's collectors has a not-measured count; an unreachable or failed one shows "-".
-	if hasCbom(cl.Scan.Status) {
+	if scanner.HasCbom(cl.Scan.Status) {
 		row.NotMeasured = strconv.Itoa(len(cl.Scan.NotMeasured))
 	}
 	return row
@@ -272,7 +279,7 @@ func columnWidths(rows []clusterTableRow, extended bool, total int) []int {
 // scanCell is the bare scan status; never the reason or the not-measured detail (printed in the REASON column and under the table).
 func scanCell(s ScanReport) string {
 	cell := utils.Sanitize(s.Status)
-	if s.Partial && s.Status == StatusOK {
+	if s.Partial && s.Status == scanner.StatusOK {
 		cell += " (partial)"
 	}
 	return cell
@@ -281,7 +288,7 @@ func scanCell(s ScanReport) string {
 // reasonCell is the single most relevant reason: the scan reason when the scan is not ok, else the upload reason when the upload
 // failed or was skipped for a real reason (not just because the scan was not ok), else "-".
 func reasonCell(cl ClusterReport) string {
-	if !hasCbom(cl.Scan.Status) && hasReason(cl.Scan.ReasonCode) {
+	if !scanner.HasCbom(cl.Scan.Status) && hasReason(cl.Scan.ReasonCode) {
 		return utils.Sanitize(cl.Scan.ReasonCode)
 	}
 	u := cl.Upload

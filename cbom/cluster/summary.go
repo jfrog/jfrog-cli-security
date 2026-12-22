@@ -201,7 +201,7 @@ func readSummary(outputDir string, allowIncomplete bool) (*Summary, error) {
 			SHA256:      sha,
 			NotMeasured: notMeasuredEntries(rc.NotMeasured),
 		}
-		if hasCbom(status) {
+		if HasCbom(status) {
 			result.PostureCounts = postureCounts(rc.PostureCounts)
 			result.ClassicalRiskCounts = classicalRiskCounts(rc.ClassicalRiskCounts)
 			result.AssetCounts = assetCounts(rc.AssetCounts)
