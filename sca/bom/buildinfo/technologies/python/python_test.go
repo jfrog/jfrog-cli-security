@@ -1,6 +1,7 @@
 package python
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -328,14 +329,28 @@ func TestBuildDependencyTreeWhenInstallForbidden(t *testing.T) {
 	}
 }
 
+func TestValidateMinimumPipVersion(t *testing.T) {
+	for _, supportedVersion := range []string{"22.2", "22.2.0", "22.3.1", "23.0.1", "26.3.1"} {
+		assert.NoError(t, validateMinimumPipVersion(supportedVersion), supportedVersion)
+	}
+	assert.NoError(t, validateMinimumPipVersion(""))
+	for _, oldVersion := range []string{"21.3.1", "22.0.4", "22.1.2"} {
+		err := validateMinimumPipVersion(oldVersion)
+		assert.EqualError(t, err, "JFrog CLI pip curation requires pip 22.2.0 or higher. The current version is: "+oldVersion)
+	}
+}
+
 func TestGetPipInstallArgs(t *testing.T) {
-	assert.Equal(t, []string{"-m", "pip", "install", "."}, getPipInstallArgs("", "", "", ""))
-	assert.Equal(t, []string{"-m", "pip", "install", "-r", "requirements.txt"}, getPipInstallArgs("requirements.txt", "", "", ""))
+	assert.Equal(t, []string{"-m", "pip", "install", "."}, getPipInstallArgs("", "", ""))
+	assert.Equal(t, []string{"-m", "pip", "install", "-r", "requirements.txt"}, getPipInstallArgs("requirements.txt", "", ""))
 
-	assert.Equal(t, []string{"-m", "pip", "install", ".", "-i", "https://user@pass:remote.url/repo"}, getPipInstallArgs("", "https://user@pass:remote.url/repo", "", ""))
-	assert.Equal(t, []string{"-m", "pip", "install", "-r", "requirements.txt", "-i", "https://user@pass:remote.url/repo"}, getPipInstallArgs("requirements.txt", "https://user@pass:remote.url/repo", "", ""))
-	assert.Equal(t, []string{"-m", "pip", "install", ".", "--cache-dir", filepath.Join("test", "path"), "--ignore-installed", "--report", "report.json"}, getPipInstallArgs("", "", filepath.Join("test", "path"), "report.json"))
-
+	assert.Equal(t, []string{"-m", "pip", "install", ".", "-i", "https://user@pass:remote.url/repo"}, getPipInstallArgs("", "https://user@pass:remote.url/repo", ""))
+	assert.Equal(t, []string{"-m", "pip", "install", "-r", "requirements.txt", "-i", "https://user@pass:remote.url/repo"}, getPipInstallArgs("requirements.txt", "https://user@pass:remote.url/repo", ""))
+	assert.Equal(t, []string{"-m", "pip", "install", ".", "--ignore-installed", "--report", "report.json", "--dry-run", "--no-cache-dir"}, getPipInstallArgs("", "", "report.json"))
+	assert.Equal(t,
+		[]string{"-m", "pip", "install", "-r", "requirements.txt", "-i", "https://remote.url/repo", "--ignore-installed", "--report", "report.json", "--dry-run", "--no-cache-dir", "--pre"},
+		getPipInstallArgs("requirements.txt", "https://remote.url/repo", "report.json", "--dry-run", "--no-cache-dir", "--cache-dir", "/my/cache", "--pre"))
+	assert.Equal(t, []string{"-m", "pip", "install", ".", "--cache-dir", "/my/cache"}, getPipInstallArgs("", "", "", "--cache-dir", "/my/cache"))
 }
 
 // =============================================================================
@@ -3737,4 +3752,258 @@ esac
 	recorded, readErr := os.ReadFile(record)
 	require.NoError(t, readErr)
 	assert.Equal(t, "seeded\n", string(recorded), "a stale lock is re-resolved, so the release-info cache must be seeded before poetry lock")
+}
+
+var testPipReportEnvironment = map[string]string{
+	"implementation_name":            "cpython",
+	"implementation_version":         "3.13.1",
+	"os_name":                        "posix",
+	"platform_machine":               "arm64",
+	"platform_python_implementation": "CPython",
+	"platform_release":               "25.6.0",
+	"platform_system":                "Darwin",
+	"python_full_version":            "3.13.1",
+	"python_version":                 "3.13",
+	"sys_platform":                   "darwin",
+}
+
+func TestEvaluateMarker(t *testing.T) {
+	tests := []struct {
+		marker   string
+		extra    string
+		expected bool
+	}{
+		{`python_version >= "3.8"`, "", true},
+		{`python_version < "3.8"`, "", false},
+		{`python_version < "3.10"`, "", false},
+		{`python_version == "3.*"`, "", true},
+		{`python_version != "3.13.*"`, "", false},
+		{`python_full_version ~= "3.13.0"`, "", true},
+		{`python_full_version ~= "3.12.0"`, "", false},
+		{`python_full_version > "3.13.1rc1"`, "", true},
+		{`sys_platform == "win32"`, "", false},
+		{`sys_platform == "win32" or platform_system == "Darwin"`, "", true},
+		{`(sys_platform == "win32" or python_version < "3.8") and extra == "socks"`, "socks", false},
+		{`extra == "socks"`, "", false},
+		{`extra == "socks"`, "socks", true},
+		{`extra == 'Use-Chardet_On.Py3'`, "use-chardet-on-py3", true},
+		{`"arm" in platform_machine`, "", true},
+		{`platform_machine not in "x86_64 amd64"`, "", true},
+		{`platform_python_implementation == "CPython" and python_version >= "3.6" and extra == "crt"`, "crt", true},
+		{`os.name == "posix"`, "", true},
+	}
+	for _, test := range tests {
+		t.Run(test.marker+"|"+test.extra, func(t *testing.T) {
+			result, err := evaluateMarker(test.marker, testPipReportEnvironment, test.extra)
+			require.NoError(t, err)
+			assert.Equal(t, test.expected, result)
+		})
+	}
+	for _, invalid := range []string{`python_version >=`, `unknown_var == "1"`, `(python_version >= "3"`, `python_version "3"`} {
+		_, err := evaluateMarker(invalid, testPipReportEnvironment, "")
+		assert.Error(t, err, invalid)
+	}
+}
+
+func TestComparePep440Release(t *testing.T) {
+	ordered := []string{"1.0.dev1", "1.0.dev2", "1.0a1.dev1", "1.0a1", "1.0a2", "1.0b1", "1.0rc1", "1.0rc2", "1.0", "1.0.post1.dev1", "1.0.post1", "1.0.post2", "1.0.1"}
+	for i := 0; i < len(ordered)-1; i++ {
+		lower, ok := parsePep440Release(ordered[i])
+		require.True(t, ok, ordered[i])
+		higher, ok := parsePep440Release(ordered[i+1])
+		require.True(t, ok, ordered[i+1])
+		assert.Equal(t, -1, lower.compare(higher), "%s < %s", ordered[i], ordered[i+1])
+		assert.Equal(t, 1, higher.compare(lower), "%s > %s", ordered[i+1], ordered[i])
+	}
+	for _, same := range [][2]string{{"1.0", "1.0.0"}, {"1.0rc1", "1.0-RC-1"}, {"1.0c1", "1.0rc1"}, {"1.0alpha1", "1.0a1"}, {"1.0-1", "1.0.post1"}, {"1.0rev1", "1.0.post1"}, {"1.0rc", "1.0rc0"}, {"1.0+local.1", "1.0"}} {
+		left, ok := parsePep440Release(same[0])
+		require.True(t, ok, same[0])
+		right, ok := parsePep440Release(same[1])
+		require.True(t, ok, same[1])
+		assert.Equal(t, 0, left.compare(right), "%s == %s", same[0], same[1])
+	}
+	for _, invalid := range []string{"", "abc", "1.0xyz", "1.0rc1rc2"} {
+		_, ok := parsePep440Release(invalid)
+		assert.False(t, ok, invalid)
+	}
+	result, err := evaluateMarker(`python_full_version < "3.14.0rc2"`, map[string]string{"python_full_version": "3.14.0rc1"}, "")
+	require.NoError(t, err)
+	assert.True(t, result)
+}
+
+func TestParsePipRequirement(t *testing.T) {
+	req, err := parsePipRequirement(`PySocks!=1.5.7,>=1.5.6; extra == "socks"`)
+	require.NoError(t, err)
+	assert.Equal(t, pipRequirement{canonicalName: "pysocks", marker: `extra == "socks"`}, req)
+
+	req, err = parsePipRequirement(`botocore (<1.24.0,>=1.23.0)`)
+	require.NoError(t, err)
+	assert.Equal(t, pipRequirement{canonicalName: "botocore"}, req)
+
+	req, err = parsePipRequirement(`Foo_Bar[ Socks , crt ]>=1 ; python_version < "3.8"`)
+	require.NoError(t, err)
+	assert.Equal(t, pipRequirement{canonicalName: "foo-bar", extras: []string{"Socks", "crt"}, marker: `python_version < "3.8"`}, req)
+
+	_, err = parsePipRequirement(`;`)
+	assert.Error(t, err)
+}
+
+const testPipReport = `{
+  "version": "1",
+  "install": [
+    {"download_info": {"url": "https://rt/artifactory/api/curation/audit/api/pypi/pypi-repo/packages/requests-2.31.0-py3-none-any.whl"}, "requested": true, "requested_extras": ["socks"],
+     "metadata": {"name": "requests", "version": "2.31.0", "requires_dist": ["charset-normalizer<4,>=2", "idna<4,>=2.5", "urllib3<3,>=1.21.1", "certifi>=2017.4.17", "PySocks!=1.5.7,>=1.5.6; extra == \"socks\"", "chardet<6,>=3.0.2; extra == \"use_chardet_on_py3\""]}},
+    {"download_info": {"url": "https://rt/artifactory/api/curation/audit/api/pypi/pypi-repo/packages/charset_normalizer-3.4.0.whl"}, "requested": false,
+     "metadata": {"name": "charset-normalizer", "version": "3.4.0"}},
+    {"download_info": {"url": "https://rt/artifactory/api/curation/audit/api/pypi/pypi-repo/packages/idna-3.10.whl"}, "requested": false,
+     "metadata": {"name": "idna", "version": "3.10"}},
+    {"download_info": {"url": "https://rt/artifactory/api/curation/audit/api/pypi/pypi-repo/packages/urllib3-1.26.4.whl"}, "requested": true,
+     "metadata": {"name": "urllib3", "version": "1.26.4", "requires_dist": ["brotlipy>=0.6.0; extra == \"brotli\"", "certifi; extra == \"secure\""]}},
+    {"download_info": {"url": "https://rt/artifactory/api/curation/audit/api/pypi/pypi-repo/packages/certifi-2024.8.30.whl"}, "requested": false,
+     "metadata": {"name": "certifi", "version": "2024.8.30"}},
+    {"download_info": {"url": "https://rt/artifactory/api/curation/audit/api/pypi/pypi-repo/packages/PySocks-1.7.1.whl"}, "requested": false,
+     "metadata": {"name": "PySocks", "version": "1.7.1", "requires_dist": ["win-inet-pton; sys_platform == \"win32\" and python_version == \"2.7\""]}},
+    {"download_info": {"url": "https://rt/artifactory/api/curation/audit/api/pypi/pypi-repo/packages/typing_extensions-4.12.2.whl"}, "requested": false,
+     "metadata": {"name": "typing_extensions", "version": "4.12.2"}},
+    {"download_info": {"url": "https://rt/artifactory/api/curation/audit/api/pypi/pypi-repo/packages/my_lib-1.0.whl"}, "requested": true,
+     "metadata": {"name": "My_Lib", "version": "1.0", "requires_dist": ["typing-extensions>=4; python_version >= \"3.8\"", "urllib3[secure]"]}}
+  ],
+  "environment": {"python_version": "3.13", "sys_platform": "darwin", "platform_system": "Darwin", "python_full_version": "3.13.1"}
+}`
+
+func TestBuildPipDependencyGraphFromReport(t *testing.T) {
+	report := &pypiReport{}
+	require.NoError(t, json.Unmarshal([]byte(testPipReport), report))
+
+	rootDetected, graph, direct := buildPipDependencyGraphFromReport(report, false)
+	assert.False(t, rootDetected)
+	assert.Equal(t, []string{"requests:2.31.0", "urllib3:1.26.4", "my-lib:1.0"}, direct)
+	assert.Equal(t, map[string][]string{
+		"requests:2.31.0":          {"charset-normalizer:3.4.0", "idna:3.10", "urllib3:1.26.4", "certifi:2024.8.30", "pysocks:1.7.1"},
+		"charset-normalizer:3.4.0": nil,
+		"idna:3.10":                nil,
+		"urllib3:1.26.4":           {"certifi:2024.8.30"},
+		"certifi:2024.8.30":        nil,
+		"pysocks:1.7.1":            nil,
+		"typing-extensions:4.12.2": nil,
+		"my-lib:1.0":               {"typing-extensions:4.12.2", "urllib3:1.26.4"},
+	}, graph)
+
+	urls := getPipDownloadUrlsFromReport(report)
+	assert.Len(t, urls, 8)
+	assert.Equal(t, "https://rt/artifactory/api/pypi/pypi-repo/packages/PySocks-1.7.1.whl", urls[PythonPackageTypeIdentifier+"pysocks:1.7.1"])
+}
+
+func TestBuildPipDependencyGraphFromReportLocalProject(t *testing.T) {
+	report := &pypiReport{Environment: testPipReportEnvironment, Install: []pypiReportInfo{
+		{DownloadInfo: pypiDownloadInfo{Url: "file:///tmp/project", DirInfo: &struct{}{}}, Requested: true,
+			MetaData: pypiMetaData{Name: "pip-example", Version: "1.2.3", RequiresDist: []string{"pexpect==4.8.0"}}},
+		{Requested: false, MetaData: pypiMetaData{Name: "pexpect", Version: "4.8.0", RequiresDist: []string{"ptyprocess>=0.5"}}},
+		{Requested: false, MetaData: pypiMetaData{Name: "ptyprocess", Version: "0.7.0"}},
+		{Requested: false, MetaData: pypiMetaData{Name: "orphan", Version: "1.0"}},
+	}}
+	rootDetected, graph, direct := buildPipDependencyGraphFromReport(report, true)
+	assert.True(t, rootDetected)
+	assert.Equal(t, []string{"pip-example:1.2.3"}, direct)
+	assert.Equal(t, []string{"pexpect:4.8.0", "orphan:1.0"}, graph["pip-example:1.2.3"])
+	assert.Equal(t, []string{"ptyprocess:0.7.0"}, graph["pexpect:4.8.0"])
+
+	rootDetected, _, direct = buildPipDependencyGraphFromReport(report, false)
+	assert.False(t, rootDetected)
+	assert.Equal(t, []string{"pip-example:1.2.3", "orphan:1.0"}, direct)
+}
+
+func TestPipGraphKeyMatchesPipdeptree(t *testing.T) {
+	for name, expected := range map[string]string{
+		"typing_extensions": "typing-extensions:1",
+		"ruamel.yaml":       "ruamel.yaml:1",
+		"Flask-SQLAlchemy":  "flask-sqlalchemy:1",
+		"zope.interface":    "zope.interface:1",
+		"My__Odd--Name":     "my-odd-name:1",
+	} {
+		assert.Equal(t, expected, pypiReportInfo{MetaData: pypiMetaData{Name: name, Version: "1"}}.graphKey())
+	}
+}
+
+func TestCleanupTempDirOnInterrupt(t *testing.T) {
+	assert.True(t, cleanupTempDirOnInterrupt(techutils.Pip, true))
+	assert.True(t, cleanupTempDirOnInterrupt(techutils.Poetry, true))
+	assert.False(t, cleanupTempDirOnInterrupt(techutils.Pipenv, true))
+	assert.False(t, cleanupTempDirOnInterrupt(techutils.Pip, false))
+}
+
+func TestGetCurationPipEnv(t *testing.T) {
+	workingDir := t.TempDir()
+	t.Chdir(workingDir)
+	env, err := getCurationPipEnv()
+	require.NoError(t, err)
+	pipTempDir := filepath.Join(workingDir, curationPipTempDirName)
+	assert.Equal(t, []string{"PIP_NO_CACHE_DIR=1", "TMPDIR=" + pipTempDir, "TEMP=" + pipTempDir, "TMP=" + pipTempDir}, env)
+	assert.DirExists(t, pipTempDir)
+
+	output, err := executeCommandWithEnv(env, "python3", "-c", "import tempfile; print(tempfile.gettempdir())")
+	require.NoError(t, err)
+	actual, err := filepath.EvalSymlinks(strings.TrimSpace(output))
+	require.NoError(t, err)
+	expected, err := filepath.EvalSymlinks(pipTempDir)
+	require.NoError(t, err)
+	assert.Equal(t, expected, actual)
+}
+
+// fakePipForUpgrade installs a fake `python` whose pip starts at startVersion; `pip install --upgrade pip`
+// records its args and env in the returned file, then moves pip to upgradedVersion (or exits 1 if it's "fail").
+func fakePipForUpgrade(t *testing.T, startVersion, upgradedVersion string) (record string) {
+	t.Helper()
+	dir := t.TempDir()
+	record = filepath.Join(dir, "record.txt")
+	state := filepath.Join(dir, "version.txt")
+	require.NoError(t, os.WriteFile(state, []byte(startVersion), 0o600))
+	writeFakeExecutable(t, dir, "python", `#!/bin/sh
+if [ "$3" = "--version" ]; then echo "pip $(cat "`+state+`") from /fake/pip (python 3.12)"; exit 0; fi
+echo "args: $*" > "`+record+`"
+echo "PIP_NO_CACHE_DIR=$PIP_NO_CACHE_DIR TMPDIR=$TMPDIR" >> "`+record+`"
+if [ "`+upgradedVersion+`" = "fail" ]; then exit 1; fi
+echo "`+upgradedVersion+`" > "`+state+`"
+`, "")
+	return
+}
+
+func TestUpgradePipVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake python is a shell script")
+	}
+	pipEnv := []string{"PIP_NO_CACHE_DIR=1", "TMPDIR=/jf/temp/.jfrog-pip-tmp"}
+
+	t.Run("new enough: no upgrade", func(t *testing.T) {
+		record := fakePipForUpgrade(t, "23.0.1", "26.3.1")
+		pipVersion, err := upgradePipVersion("https://rt/api/curation/audit/api/pypi/repo/simple", pipEnv)
+		require.NoError(t, err)
+		assert.Equal(t, "23.0.1", pipVersion)
+		assert.NoFileExists(t, record, "pip install must not run")
+	})
+
+	t.Run("old: upgrades via the curation URL without the pip cache", func(t *testing.T) {
+		record := fakePipForUpgrade(t, "22.0.4", "26.3.1")
+		pipVersion, err := upgradePipVersion("https://rt/api/curation/audit/api/pypi/repo/simple", pipEnv)
+		require.NoError(t, err)
+		assert.Equal(t, "26.3.1", pipVersion, "the version is read again after the upgrade")
+		recorded, readErr := os.ReadFile(record)
+		require.NoError(t, readErr)
+		assert.Contains(t, string(recorded), "args: -m pip install --upgrade pip --no-cache-dir -i https://rt/api/curation/audit/api/pypi/repo/simple")
+		assert.Contains(t, string(recorded), "PIP_NO_CACHE_DIR=1 TMPDIR=/jf/temp/.jfrog-pip-tmp")
+	})
+
+	t.Run("upgrade is a no-op: returns the unchanged version", func(t *testing.T) {
+		fakePipForUpgrade(t, "22.0.4", "22.0.4")
+		pipVersion, err := upgradePipVersion("", pipEnv)
+		require.NoError(t, err)
+		assert.Equal(t, "22.0.4", pipVersion)
+		assert.Error(t, validateMinimumPipVersion(pipVersion), "the scan then stops with a clear error")
+	})
+
+	t.Run("upgrade fails: returns the error", func(t *testing.T) {
+		fakePipForUpgrade(t, "22.0.4", "fail")
+		_, err := upgradePipVersion("", pipEnv)
+		assert.Error(t, err)
+	})
 }
