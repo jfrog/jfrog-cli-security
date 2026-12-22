@@ -1171,6 +1171,7 @@ func TestScanLicenseToCycloneDx(t *testing.T) {
 		{name: "custom license ref is not an id", key: "LicenseRef-jfrog-x11-dec1", license: "", expected: cyclonedx.License{Name: "LicenseRef-jfrog-x11-dec1"}},
 		{name: "custom license ref keeps the key over the name", key: "LicenseRef-jfrog-x11-dec1", license: "X11 DEC1", expected: cyclonedx.License{Name: "LicenseRef-jfrog-x11-dec1"}},
 		{name: "document ref is not an id", key: "DocumentRef-other:LicenseRef-x", license: "", expected: cyclonedx.License{Name: "DocumentRef-other:LicenseRef-x"}},
+		{name: "unknown is not an id", key: "Unknown", license: "Unknown", expected: cyclonedx.License{Name: "Unknown"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2139,7 +2140,7 @@ func TestLicenseKey(t *testing.T) {
 		})
 	}
 	// Every key written by ScanLicenseToCycloneDx reads back unchanged.
-	for _, key := range []string{"MIT", "Apache-2.0", "LicenseRef-jfrog-x11-dec1", "DocumentRef-a:LicenseRef-b"} {
+	for _, key := range []string{"MIT", "Apache-2.0", "LicenseRef-jfrog-x11-dec1", "DocumentRef-a:LicenseRef-b", "Unknown"} {
 		assert.Equal(t, key, LicenseKey(ScanLicenseToCycloneDx(key, "Some Name")), key)
 	}
 }

@@ -61,3 +61,18 @@ func TestScanResponseCustomLicenseKeepsKey(t *testing.T) {
 		{License: &cyclonedx.License{ID: "MIT"}},
 	}, *(*destination.Components)[0].Licenses)
 }
+
+// Xray's "Unknown" is not an SPDX license ID: a scan response writes it as the
+// license name, so the SBOM passes CycloneDX schema validation.
+func TestScanResponseUnknownLicenseIsNotAnId(t *testing.T) {
+	destination := cyclonedx.NewBOM()
+	parse := ParseScanGraphLicenseToSbom(destination)
+	require.NoError(t, parse(services.License{Key: "Unknown", Name: "Unknown"}, "gav://org.example:lib:1.0", nil, nil))
+	require.NotNil(t, destination.Components)
+	require.Len(t, *destination.Components, 1)
+	assert.Equal(t, cyclonedx.Licenses{{License: &cyclonedx.License{Name: "Unknown"}}}, *(*destination.Components)[0].Licenses)
+
+	serialized, err := json.Marshal(destination)
+	require.NoError(t, err)
+	assert.NotContains(t, string(serialized), `"id":"Unknown"`)
+}

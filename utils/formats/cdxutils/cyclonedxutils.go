@@ -518,13 +518,16 @@ func excludeFromDependencies(dependencies *[]cyclonedx.Dependency, excludeRefs *
 	return &filteredDependencies
 }
 
+// UnknownLicenseKey is the key Xray gives a component whose license it does not know.
+const UnknownLicenseKey = "Unknown"
+
 // ScanLicenseToCycloneDx maps an Xray license key/name to a CycloneDX license.
 // CycloneDX allows only one of ID or Name, not both, and only an SPDX license
 // identifier as ID. A custom SPDX reference (LicenseRef-..., DocumentRef-...)
-// is not an identifier, so it is written as the Name, keeping the key itself so
-// that LicenseKey reads it back.
+// and Xray's "Unknown" are not identifiers, so they are written as the Name,
+// keeping the key itself so that LicenseKey reads it back.
 func ScanLicenseToCycloneDx(key, name string) *cyclonedx.License {
-	if key != "" && isSpdxCustomLicenseRef(key) {
+	if key != "" && isNonSpdxLicenseKey(key) {
 		return &cyclonedx.License{Name: key}
 	}
 	if key != "" {
@@ -534,8 +537,8 @@ func ScanLicenseToCycloneDx(key, name string) *cyclonedx.License {
 }
 
 // LicenseKey returns the Xray license key a CycloneDX license was written from
-// by ScanLicenseToCycloneDx: its ID, or a custom SPDX reference kept as its
-// Name. It returns "" for a license known only by a free-text name.
+// by ScanLicenseToCycloneDx: its ID, or a custom SPDX reference or "Unknown"
+// kept as its Name. It returns "" for a license known only by a free-text name.
 func LicenseKey(license *cyclonedx.License) string {
 	if license == nil {
 		return ""
@@ -543,17 +546,17 @@ func LicenseKey(license *cyclonedx.License) string {
 	if license.ID != "" {
 		return license.ID
 	}
-	if isSpdxCustomLicenseRef(license.Name) {
+	if isNonSpdxLicenseKey(license.Name) {
 		return license.Name
 	}
 	return ""
 }
 
-// isSpdxCustomLicenseRef reports whether key is an SPDX reference to a license
-// outside the SPDX License List, which the CycloneDX schema does not accept as a
-// license ID.
-func isSpdxCustomLicenseRef(key string) bool {
-	return strings.HasPrefix(key, "LicenseRef-") || strings.HasPrefix(key, "DocumentRef-")
+// isNonSpdxLicenseKey reports whether key is an Xray license key that the
+// CycloneDX schema does not accept as a license ID: an SPDX reference to a
+// license outside the SPDX License List, or Xray's "Unknown".
+func isNonSpdxLicenseKey(key string) bool {
+	return key == UnknownLicenseKey || strings.HasPrefix(key, "LicenseRef-") || strings.HasPrefix(key, "DocumentRef-")
 }
 
 func AttachLicenseToComponent(component *cyclonedx.Component, license cyclonedx.LicenseChoice) {
