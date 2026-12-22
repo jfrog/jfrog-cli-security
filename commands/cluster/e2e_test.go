@@ -90,14 +90,14 @@ func TestEndToEndWithAnalyzerManagerStub(t *testing.T) {
 	outDir := t.TempDir()
 	uploader := cluster.NewXrayUploader(&config.ServerDetails{Url: "https://platform.example.com/", XrayUrl: srv.URL + "/"})
 	cmd := cluster.NewScanCommand(&cluster.Params{Cbom: true, Format: cluster.FormatJSON, OutputDir: outDir}).
-		SetRunner(stubRunner{runner: &cbom.AnalyzerManagerRunner{AnalyzerManagerPath: exe, Output: &progress, InterruptGracePeriod: 5 * time.Second}, fixture: filepath.Join("..", "..", "tests", "testdata", "cluster-scan", "ok")}).
+		SetRunner(stubRunner{runner: &cbom.AnalyzerManagerRunner{AnalyzerManagerPath: exe, Output: &progress, InterruptGracePeriod: 5 * time.Second}, fixture: filepath.Join("..", "..", "tests", "testdata", "cluster-scan", "real-shape")}).
 		SetUploader(uploader).
 		SetPrepare(func(context.Context) error { return nil }).
 		SetStdout(&stdout)
 	require.NoError(t, cmd.RunWithContext(context.Background()))
 
 	assert.Equal(t, int32(1), posts.Load())
-	want, err := os.ReadFile(filepath.Join("..", "..", "tests", "testdata", "cluster-scan", "ok", "prod-a1b2c3d4.cdx.json"))
+	want, err := os.ReadFile(filepath.Join("..", "..", "tests", "testdata", "cluster-scan", "real-shape", "prod-a1b2c3d4.cdx.json"))
 	require.NoError(t, err)
 	assert.Equal(t, string(want), got.Bom, "the uploaded bytes are the scanner's file")
 	assert.Contains(t, progress.String(), "stub-progress-stdout", "scanner stdout is streamed to the progress writer, not to stdout")

@@ -1,1 +1,0 @@
-{"schemaVersion":1,"complete":true,"clusters":[{"context":"ctx-empty","clusterName":"empty","status":"empty","file":"empty-a1b2c3d4.cdx.json","sha256":"d90a543771a2fae65331ef69e5712dd10a7484444ebf61748776e11a280e4ae7","notMeasured":[{"area":"secrets","reason":"permission-denied"}],"postureCounts":{"quantum-safe":0,"hybrid":0,"quantum-vulnerable":0,"unknown":0}}]}

@@ -16,20 +16,72 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func fixtureDir(name string) string {
-	return filepath.Join("..", "..", "tests", "testdata", "cluster-scan", name)
+const minimalCbom = `{"bomFormat":"CycloneDX","specVersion":"1.7","components":[]}`
+
+// scanFixtures are the scanner outputs the reader tests use. %SHA% is the checksum of minimalCbom, which is the content of every listed file.
+// The real-shape fixture is stored in tests/testdata/cluster-scan.
+var scanFixtures = map[string]struct {
+	summary string
+	files   []string
+}{
+	"ok": {summary: `{"schemaVersion":1,"complete":true,"scannerVersion":"0.0.1","clusters":[{"context":"ctx-prod","clusterName":"prod","status":"ok","file":"prod-a1b2c3d4.cdx.json","sha256":"%SHA%","notMeasured":[],"extra":{"a":1}}]}`, files: []string{"prod-a1b2c3d4.cdx.json"}},
+	"partial": {summary: `{"schemaVersion":1,"complete":true,"clusters":[
+{"context":"ctx-prod","clusterName":"prod","status":"ok","file":"prod-a1b2c3d4.cdx.json","sha256":"%SHA%","notMeasured":["kubelet-config","secrets"]},
+{"context":"ctx-dr","clusterName":"dr","status":"unreachable","reasonCode":"dial-timeout"},
+{"context":"ctx-dev","clusterName":"dev","status":"failed","reasonCode":"some-future-code"}]}`, files: []string{"prod-a1b2c3d4.cdx.json"}},
+	"unreachable":          {summary: `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"dr","status":"unreachable","reasonCode":"dial-timeout"}]}`, files: []string{}},
+	"failed":               {summary: `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"dev","status":"failed","reasonCode":"forbidden"}]}`, files: []string{}},
+	"incomplete":           {summary: `{"schemaVersion":1,"complete":false,"clusters":[]}`, files: []string{}},
+	"unknown-schema-major": {summary: `{"schemaVersion":2,"complete":true,"clusters":[]}`, files: []string{"prod-a1b2c3d4.cdx.json"}},
+	"unknown-status":       {summary: `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"x","status":"exploded"}]}`, files: []string{}},
+	"hostile-file": {summary: `{"schemaVersion":1,"complete":true,"clusters":[
+{"context":"c","clusterName":"a","status":"ok","file":"../x.cdx.json","sha256":"%SHA%"},
+{"context":"c","clusterName":"b","status":"ok","file":"sub/x.cdx.json","sha256":"%SHA%"},
+{"context":"c","clusterName":"c","status":"ok","file":"x.json","sha256":"%SHA%"},
+{"context":"c","clusterName":"d","status":"ok","file":"missing.cdx.json","sha256":"%SHA%"},
+{"context":"c","clusterName":"e","status":"ok","file":"","sha256":"%SHA%"}]}`, files: []string{}},
+	"wrong-checksum": {summary: `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"prod","status":"ok","file":"prod-a1b2c3d4.cdx.json","sha256":"d9298a10d1b0735837dc4bd85dac641b0f3cef27a47e5d53a54f2f3f5b2fcffa"}]}`, files: []string{"prod-a1b2c3d4.cdx.json"}},
+	"hostile-names":  {summary: `{"schemaVersion":1,"complete":true,"clusters":[{"context":"ctx\u001b[31mred\u202eevil\u0007","clusterName":"../evil\u202e\u0000/name\u200b","status":"ok","reasonCode":"bad\u001b]0;title\u0007code","file":"evil-a1b2c3d4.cdx.json","sha256":"%SHA%","notMeasured":["a\u0001b\u2066c"]}]}`, files: []string{"evil-a1b2c3d4.cdx.json"}},
+	"empty":          {summary: `{"schemaVersion":1,"complete":true,"clusters":[{"context":"ctx-empty","clusterName":"empty","status":"empty","file":"empty-a1b2c3d4.cdx.json","sha256":"%SHA%","notMeasured":[{"area":"secrets","reason":"permission-denied"}],"postureCounts":{"quantum-safe":0,"hybrid":0,"quantum-vulnerable":0,"unknown":0}}]}`, files: []string{"empty-a1b2c3d4.cdx.json"}},
+	"posture": {summary: `{"schemaVersion":1,"complete":true,"clusters":[
+{"context":"ctx-a","clusterName":"a","status":"ok","file":"a-a1b2c3d4.cdx.json","sha256":"%SHA%","postureCounts":{"quantum-safe":2,"hybrid":1,"quantum-vulnerable":13,"unknown":0,"future-key":7}},
+{"context":"ctx-b","clusterName":"b","status":"empty","file":"b-a1b2c3d4.cdx.json","sha256":"%SHA%","postureCounts":{"quantum-safe":0,"hybrid":0,"quantum-vulnerable":0,"unknown":0}},
+{"context":"ctx-c","clusterName":"c","status":"ok","file":"c-a1b2c3d4.cdx.json","sha256":"%SHA%","postureCounts":{"quantum-safe":"3","hybrid":1,"quantum-vulnerable":0,"unknown":0}},
+{"context":"ctx-d","clusterName":"d","status":"ok","file":"d-a1b2c3d4.cdx.json","sha256":"%SHA%","postureCounts":{"quantum-safe":3,"hybrid":1,"quantum-vulnerable":0}},
+{"context":"ctx-e","clusterName":"e","status":"ok","file":"e-a1b2c3d4.cdx.json","sha256":"%SHA%","postureCounts":[1,2,3,4]},
+{"context":"ctx-f","clusterName":"f","status":"ok","file":"e-a1b2c3d4.cdx.json","sha256":"%SHA%","postureCounts":{"quantum-safe":-1,"hybrid":1.5,"quantum-vulnerable":0,"unknown":0}},
+{"context":"ctx-dr","clusterName":"dr","status":"unreachable","reasonCode":"dial-timeout","postureCounts":{"quantum-safe":1,"hybrid":1,"quantum-vulnerable":1,"unknown":1}},
+{"context":"ctx-dev","clusterName":"dev","status":"failed","reasonCode":"scan-error","postureCounts":{"quantum-safe":1,"hybrid":1,"quantum-vulnerable":1,"unknown":1}}]}`, files: []string{"a-a1b2c3d4.cdx.json", "b-a1b2c3d4.cdx.json", "c-a1b2c3d4.cdx.json", "d-a1b2c3d4.cdx.json", "e-a1b2c3d4.cdx.json"}},
+}
+
+// fixtureDir returns a directory that holds the named scanner output.
+func fixtureDir(t *testing.T, name string) string {
+	t.Helper()
+	fixture, ok := scanFixtures[name]
+	if !ok {
+		return filepath.Join("..", "..", "tests", "testdata", "cluster-scan", name)
+	}
+	sum := sha256.Sum256([]byte(minimalCbom))
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, SummaryFileName), []byte(strings.ReplaceAll(fixture.summary, "%SHA%", hex.EncodeToString(sum[:]))), 0o600))
+	for _, file := range fixture.files {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(minimalCbom), 0o600))
+	}
+	return dir
 }
 
 func readFixture(t *testing.T, name string) *Summary {
 	t.Helper()
-	summary, err := NewSummaryReader().Read(fixtureDir(name))
+	summary, err := NewSummaryReader().Read(fixtureDir(t, name))
 	require.NoError(t, err)
 	require.NotNil(t, summary)
 	return summary
 }
 
 func TestReadOk(t *testing.T) {
-	summary := readFixture(t, "ok")
+	dir := fixtureDir(t, "ok")
+	summary, err := NewSummaryReader().Read(dir)
+	require.NoError(t, err)
 	assert.Equal(t, 1, summary.SchemaVersion)
 	assert.True(t, summary.Complete)
 	require.Len(t, summary.Clusters, 1)
@@ -38,7 +90,7 @@ func TestReadOk(t *testing.T) {
 	assert.Equal(t, "ctx-prod", c.Context)
 	assert.Equal(t, StatusOK, c.Status)
 	assert.Empty(t, c.InvalidOutput)
-	abs, err := filepath.Abs(filepath.Join(fixtureDir("ok"), "prod-a1b2c3d4.cdx.json"))
+	abs, err := filepath.Abs(filepath.Join(dir, "prod-a1b2c3d4.cdx.json"))
 	require.NoError(t, err)
 	assert.Equal(t, abs, c.Path)
 	data, err := ReadCbomFile(c)
@@ -65,7 +117,7 @@ func TestReadUnreachableAndFailed(t *testing.T) {
 func TestReadUnusableSummary(t *testing.T) {
 	for _, name := range []string{"incomplete", "unknown-schema-major", "unknown-status"} {
 		t.Run(name, func(t *testing.T) {
-			summary, err := NewSummaryReader().Read(fixtureDir(name))
+			summary, err := NewSummaryReader().Read(fixtureDir(t, name))
 			assert.Error(t, err)
 			assert.Nil(t, summary)
 		})
