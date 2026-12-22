@@ -1,7 +1,8 @@
 // Package cbom runs the JFrog Analyzer Manager CBOM scanners as a passthrough: it prepares the Analyzer Manager,
 // launches it with a minimal environment, streams its sanitised output and classifies its exit code. It knows nothing
-// about the command that uses it (cluster scan today, container images later). Package cbom imports packages jas and utils;
-// neither imports it.
+// about the command that uses it (cluster scan today). It is specific to Analyzer Manager scanners: a CBOM that comes from
+// another producer (the Xray indexer for image scans) does not use it. The CBOM vocabulary shared by commands lives in
+// package utils/formats/cbomutils. Package cbom imports packages jas and utils; neither imports it.
 package cbom
 
 import (
