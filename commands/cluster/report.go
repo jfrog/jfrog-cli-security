@@ -4,12 +4,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
+	"os"
+	"reflect"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jedib0t/go-pretty/v6/table"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/coreutils"
 	"github.com/jfrog/jfrog-cli-security/utils"
+	"github.com/jfrog/jfrog-client-go/utils/log"
+	"golang.org/x/term"
 )
 
 // ReportSchemaVersion is the schemaVersion of the JSON summary printed on stdout with --format json.
@@ -221,16 +227,81 @@ func postureCell(pc *PostureCounts) string {
 }
 
 // printTable renders like coreutils.PrintTable (light style, separated rows) but into w, so one stream carries the whole output.
+// coreutils gives every column the same share of the terminal width, which wraps even short values ("unreachab/le") once there
+// are many columns; the widths here follow the content instead, and only the widest columns are shortened when the table does not fit.
 func printTable(w io.Writer, rows []clusterTableRow, extended bool) error {
 	tableWriter, err := coreutils.PrepareTable(rows, "", extended)
 	if err != nil {
 		return err
 	}
+	widths := columnWidths(rows, extended, availableTableWidth())
+	configs := make([]table.ColumnConfig, len(widths))
+	for i, width := range widths {
+		configs[i] = table.ColumnConfig{Number: i + 1, WidthMax: width}
+	}
+	tableWriter.SetColumnConfigs(configs)
 	tableWriter.SetStyle(table.StyleLight)
 	tableWriter.Style().Options.SeparateRows = true
 	tableWriter.SetOutputMirror(w)
 	tableWriter.Render()
 	return nil
+}
+
+// minShrunkColumnWidth is the narrowest a column is made to fit the terminal; a column that is already narrower is left alone.
+const minShrunkColumnWidth = 10
+
+// availableTableWidth is the terminal width. When stdout is not a terminal (a pipe or a file) the table is not shortened at all.
+func availableTableWidth() int {
+	if log.IsStdOutTerminal() {
+		if width, _, err := term.GetSize(int(os.Stdout.Fd())); err == nil && width > 0 { // #nosec G115 -- stdout fd
+			return width
+		}
+	}
+	return math.MaxInt32
+}
+
+// columnWidths returns the maximum width of every printed column: its natural width (the longest header or cell),
+// shortened, widest column first, until the whole table (cells, padding and borders) fits in total.
+func columnWidths(rows []clusterTableRow, extended bool, total int) []int {
+	rowType := reflect.TypeOf(clusterTableRow{})
+	var fields []int
+	var widths []int
+	for i := 0; i < rowType.NumField(); i++ {
+		field := rowType.Field(i)
+		name, ok := field.Tag.Lookup("col-name")
+		if !ok || (!extended && field.Tag.Get("extended") == "true") {
+			continue
+		}
+		fields = append(fields, i)
+		width := utf8.RuneCountInString(name)
+		for _, row := range rows {
+			for _, line := range strings.Split(reflect.ValueOf(row).Field(i).String(), "\n") {
+				width = max(width, utf8.RuneCountInString(line))
+			}
+		}
+		widths = append(widths, width)
+	}
+	// Every column has one space of padding on each side and one border; one more border closes the table.
+	available := total - (3*len(widths) + 1)
+	sum := func() (n int) {
+		for _, width := range widths {
+			n += width
+		}
+		return
+	}
+	for sum() > available {
+		widest := 0
+		for i, width := range widths {
+			if width > widths[widest] {
+				widest = i
+			}
+		}
+		if widths[widest] <= minShrunkColumnWidth {
+			break
+		}
+		widths[widest]--
+	}
+	return widths
 }
 
 // scanCell is the bare scan status; never the reason or the not-measured detail (printed in the REASON column and under the table).
