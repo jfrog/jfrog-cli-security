@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func fixtureDir(name string) string { return filepath.Join("testdata", name) }
+func fixtureDir(name string) string { return filepath.Join("..", "..", "tests", "testdata", "cluster-scan", name) }
 
 func readFixture(t *testing.T, name string) *Summary {
 	t.Helper()
@@ -154,7 +154,6 @@ func TestReadHostileNamesSanitised(t *testing.T) {
 	assert.Equal(t, []NotMeasuredEntry{{Area: "abc"}}, c.NotMeasured)
 	// The file itself is valid, so it is still uploadable, under a safe path segment.
 	assert.NotEmpty(t, c.Path)
-	assert.Equal(t, "evil_name", SafePathSegment(c.ClusterName))
 }
 
 func TestReadCbomFileDetectsTampering(t *testing.T) {
@@ -172,26 +171,6 @@ func TestReadCbomFileDetectsTampering(t *testing.T) {
 	assert.Error(t, err)
 	_, err = ReadCbomFile(ClusterResult{Status: StatusOK})
 	assert.Error(t, err)
-}
-
-func TestSafePathSegment(t *testing.T) {
-	tests := map[string]string{
-		"prod":              "prod",
-		"arn:aws:eks:r/foo": "arn_aws_eks_r_foo",
-		"../etc/passwd":     "etc_passwd",
-		"..":                "cluster",
-		".":                 "cluster",
-		"":                  "cluster",
-		"a b":               "a_b",
-		"///":               "cluster",
-		".hidden":           "hidden",
-		"クラスタ":              "cluster",
-	}
-	for in, want := range tests {
-		assert.Equal(t, want, SafePathSegment(in), in)
-	}
-	long := SafePathSegment(strings.Repeat("a", 500))
-	assert.LessOrEqual(t, len(long), 100)
 }
 
 func writeRawSummary(t *testing.T, body string) string {

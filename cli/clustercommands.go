@@ -1,11 +1,11 @@
 package cli
 
 import (
-
 	"github.com/jfrog/jfrog-cli-core/v2/common/progressbar"
 	"github.com/jfrog/jfrog-cli-core/v2/plugins/components"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-cli-security/cbom"
+	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
 	flags "github.com/jfrog/jfrog-cli-security/cli/docs"
 	clusterScanDocs "github.com/jfrog/jfrog-cli-security/cli/docs/cluster/scan"
 	"github.com/jfrog/jfrog-cli-security/commands/cluster"
@@ -14,7 +14,7 @@ import (
 func getClusterNameSpaceCommands() []components.Command {
 	return []components.Command{
 		{
-			Name:          cluster.ScanCommandName,
+			Name:          "scan",
 			Description:   clusterScanDocs.GetDescription(),
 			AIDescription: clusterScanDocs.GetAIDescription(),
 			Flags:         flags.GetCommandFlags(flags.ClusterScan),
@@ -73,6 +73,6 @@ func newClusterScanCommand(params *cluster.Params, serverDetails *config.ServerD
 	return cluster.NewScanCommand(params).
 		SetServerDetails(serverDetails).
 		SetRunner(cbom.NewRunner()).
-		SetSummaryReader(cluster.NewSummaryReader()).
+		SetSummaryReader(scanner.NewSummaryReader()).
 		SetUploader(cluster.NewXrayUploader(serverDetails))
 }

@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
 	"io"
 	"os"
 	"os/signal"
@@ -24,7 +25,7 @@ import (
 type ScanCommand struct {
 	params   *Params
 	runner   cbom.Runner
-	reader   SummaryReader
+	reader   scanner.SummaryReader
 	uploader Uploader
 	// prepare checks the prerequisites and downloads the Analyzer Manager; a field so tests can replace the network calls.
 	prepare func(ctx context.Context) error
@@ -37,9 +38,9 @@ func NewScanCommand(params *Params) *ScanCommand {
 	return &ScanCommand{params: params}
 }
 
-func (c *ScanCommand) SetRunner(r cbom.Runner) *ScanCommand          { c.runner = r; return c }
-func (c *ScanCommand) SetSummaryReader(r SummaryReader) *ScanCommand { c.reader = r; return c }
-func (c *ScanCommand) SetUploader(u Uploader) *ScanCommand           { c.uploader = u; return c }
+func (c *ScanCommand) SetRunner(r cbom.Runner) *ScanCommand                  { c.runner = r; return c }
+func (c *ScanCommand) SetSummaryReader(r scanner.SummaryReader) *ScanCommand { c.reader = r; return c }
+func (c *ScanCommand) SetUploader(u Uploader) *ScanCommand                   { c.uploader = u; return c }
 
 // SetPrepare replaces the default prerequisite step (Xray version and entitlement check, Analyzer Manager download).
 func (c *ScanCommand) SetPrepare(f func(ctx context.Context) error) *ScanCommand {
@@ -107,7 +108,7 @@ func (c *ScanCommand) RunWithContext(ctx context.Context) error {
 		return errorutils.CheckErrorf("'jf cluster scan' is not fully configured")
 	}
 	if c.reader == nil {
-		c.reader = NewSummaryReader()
+		c.reader = scanner.NewSummaryReader()
 	}
 	if c.stdout == nil {
 		c.stdout = os.Stdout
@@ -150,7 +151,7 @@ func (c *ScanCommand) RunWithContext(ctx context.Context) error {
 var notifyContext = signal.NotifyContext
 
 // scan runs the Analyzer Manager and reads its summary. On interrupt the finished clusters of an incomplete summary are kept.
-func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *Summary, interrupted bool, err error) {
+func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *scanner.Summary, interrupted bool, err error) {
 	scanCtx, stop := notifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	// Restore the default signal behaviour as soon as the first signal is seen, not only after the runner returns:
 	// the runner waits for the scanner to wind down, and a second interrupt during that wait must force-quit the CLI.
@@ -159,7 +160,7 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *Summ
 		stop()
 	}()
 	log.Info("Scanning clusters...")
-	exitCode, runErr := c.runner.Run(scanCtx, cbom.RunRequest{Args: BuildAnalyzerManagerArgs(c.params, outputDir), ServerDetails: c.serverDetails})
+	exitCode, runErr := c.runner.Run(scanCtx, cbom.RunRequest{Args: c.params.scannerOptions().Args(outputDir), ServerDetails: c.serverDetails})
 	interrupted = scanCtx.Err() != nil
 	// A second interrupt during the uploads stops the CLI (stop is idempotent).
 	stop()
@@ -178,7 +179,7 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *Summ
 		log.Warn("The scan was interrupted. Clusters that finished are uploaded.")
 	}
 	read := c.reader.Read
-	if r, ok := c.reader.(IncompleteSummaryReader); ok && interrupted {
+	if r, ok := c.reader.(scanner.IncompleteSummaryReader); ok && interrupted {
 		read = r.ReadIncomplete
 	}
 	if summary, err = read(outputDir); err != nil {
@@ -190,7 +191,7 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *Summ
 	return summary, interrupted, nil
 }
 
-func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *Summary, outputDir string, interrupted bool) (*Report, []string) {
+func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *scanner.Summary, outputDir string, interrupted bool) (*Report, []string) {
 	summary = sortedSummary(summary)
 	report := &Report{SchemaVersion: ReportSchemaVersion, Complete: summary.Complete && !interrupted, OutputDir: utils.SanitizeText(outputDir, utils.MaxPrintedTextRunes), Clusters: []ClusterReport{}}
 	var failures []string
@@ -206,10 +207,10 @@ func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *Summary, out
 	// Uploads of finished clusters continue after an interrupt.
 	uploadCtx := context.WithoutCancel(ctx)
 	for _, cl := range summary.Clusters {
-		name := ClusterIdentity(cl)
+		name := scanner.ClusterIdentity(cl)
 		entry := ClusterReport{Cluster: name, Context: cl.Context, Scan: scanReport(cl), Upload: UploadInfo{Status: UploadStatusSkipped, ReasonCode: ReasonScanNotOk}}
 		switch {
-		case hasCbom(cl.Status) && cl.InvalidOutput == "":
+		case scanner.HasCbom(cl.Status) && cl.InvalidOutput == "":
 			log.Info(fmt.Sprintf("Uploading the CBOM of cluster %s...", name))
 			res := c.uploader.Upload(uploadCtx, cl)
 			if res.Uploaded {
@@ -219,10 +220,10 @@ func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *Summary, out
 				entry.Upload = UploadInfo{Status: UploadStatusFailed, ReasonCode: utils.Sanitize(res.ReasonCode)}
 				fail(name, "upload failed ("+utils.Sanitize(res.ReasonCode)+")")
 			}
-		case hasCbom(cl.Status):
+		case scanner.HasCbom(cl.Status):
 			log.Warn(fmt.Sprintf("Cluster %s: the CBOM file is invalid and is not uploaded: %s", name, utils.Sanitize(cl.InvalidOutput)))
 			fail(name, "invalid scanner output")
-		case cl.Status == StatusUnreachable:
+		case cl.Status == scanner.StatusUnreachable:
 			if !c.params.IgnoreUnreachable {
 				fail(name, "cluster unreachable")
 			}
@@ -234,15 +235,15 @@ func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *Summary, out
 	return report, failures
 }
 
-func scanReport(cl ClusterResult) ScanReport {
-	r := ScanReport{Status: cl.Status, ReasonCode: cl.ReasonCode, NotMeasured: []NotMeasuredEntry{}}
-	if hasCbom(cl.Status) && cl.InvalidOutput != "" {
-		r.Status, r.ReasonCode = StatusFailed, InvalidOutputReason
+func scanReport(cl scanner.ClusterResult) ScanReport {
+	r := ScanReport{Status: cl.Status, ReasonCode: cl.ReasonCode, NotMeasured: []scanner.NotMeasuredEntry{}}
+	if scanner.HasCbom(cl.Status) && cl.InvalidOutput != "" {
+		r.Status, r.ReasonCode = scanner.StatusFailed, scanner.InvalidOutputReason
 	}
 	if r.ReasonCode == "" {
 		r.ReasonCode = noReason
 	}
-	if hasCbom(cl.Status) && cl.InvalidOutput == "" {
+	if scanner.HasCbom(cl.Status) && cl.InvalidOutput == "" {
 		if len(cl.NotMeasured) > 0 {
 			r.Partial, r.NotMeasured = true, cl.NotMeasured
 		}
@@ -254,13 +255,13 @@ func scanReport(cl ClusterResult) ScanReport {
 }
 
 // statusOrder ranks the scan statuses for the output: what needs attention first.
-var statusOrder = map[string]int{StatusFailed: 0, StatusUnreachable: 1, StatusOK: 2, StatusEmpty: 3}
+var statusOrder = map[string]int{scanner.StatusFailed: 0, scanner.StatusUnreachable: 1, scanner.StatusOK: 2, scanner.StatusEmpty: 3}
 
 // sortedSummary returns a copy of the summary with the clusters ordered by status (failed, unreachable, ok, empty; an unknown
 // status last), then by cluster name, then by context, so the output is stable.
-func sortedSummary(summary *Summary) *Summary {
+func sortedSummary(summary *scanner.Summary) *scanner.Summary {
 	sorted := *summary
-	sorted.Clusters = append([]ClusterResult(nil), summary.Clusters...)
+	sorted.Clusters = append([]scanner.ClusterResult(nil), summary.Clusters...)
 	rank := func(status string) int {
 		if r, ok := statusOrder[status]; ok {
 			return r

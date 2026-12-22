@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
 	"strings"
 	"testing"
 
@@ -14,7 +15,7 @@ import (
 // linkUploader returns a fixed link, so tests control the link length.
 type linkUploader struct{ link string }
 
-func (u linkUploader) Upload(_ context.Context, cl ClusterResult) UploadResult {
+func (u linkUploader) Upload(_ context.Context, cl scanner.ClusterResult) UploadResult {
 	return UploadResult{Uploaded: true, Repo: ResultsRepoName, Path: "p/" + cl.ClusterName + ".cdx.json", Link: u.link}
 }
 
@@ -25,14 +26,14 @@ func mixedClusters() []fakeCluster {
 	return []fakeCluster{
 		okCluster("prod"),
 		partial,
-		{context: "ctx-dev", name: "dev", status: StatusFailed, reason: "scan-error"},
-		{context: "ctx-dr", name: "dr", status: StatusUnreachable, reason: "dial-timeout"},
+		{context: "ctx-dev", name: "dev", status: scanner.StatusFailed, reason: "scan-error"},
+		{context: "ctx-dr", name: "dr", status: scanner.StatusUnreachable, reason: "dial-timeout"},
 	}
 }
 
 // manyNotMeasured is a realistic partial result: several areas and probes, grouped by reason.
-func manyNotMeasured() []NotMeasuredEntry {
-	return []NotMeasuredEntry{
+func manyNotMeasured() []scanner.NotMeasuredEntry {
+	return []scanner.NotMeasuredEntry{
 		{Area: "apiservices", Reason: "permission-denied"}, {Area: "control-plane", Reason: "not-found"},
 		{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "cert-manager", Reason: "permission-denied"},
 		{Area: "probe:10.0.0.1:443/a.example.com:classical", Reason: "probe-failed"},
@@ -121,7 +122,7 @@ func TestRunTableSanitisesHostileValues(t *testing.T) {
 	hostile := okCluster("evil")
 	hostile.context = "ev\x1b[31mil‮\n\x07-ctx"
 	hostile.reason = "r\x1b]0;title\x07eason"
-	hostile.status = StatusFailed
+	hostile.status = scanner.StatusFailed
 	hostile.notMeasured = nil
 	h := newHarness(t, hostile)
 	require.Error(t, h.run(context.Background(), &Params{Format: FormatTable}, &countingUploader{}))
@@ -135,7 +136,7 @@ func TestRunTableSanitisesHostileValues(t *testing.T) {
 
 func TestRunTableSanitisesNotMeasuredSection(t *testing.T) {
 	c := okCluster("evil")
-	c.notMeasured = []NotMeasuredEntry{{Area: "ar\x1b[31mea\x07", Reason: "re\x1b]0;t\x07ason"}}
+	c.notMeasured = []scanner.NotMeasuredEntry{{Area: "ar\x1b[31mea\x07", Reason: "re\x1b]0;t\x07ason"}}
 	h := newHarness(t, c)
 	require.NoError(t, h.run(context.Background(), &Params{Format: FormatTable, ExtendedTable: true}, &countingUploader{}))
 	out := h.stdout.String()
@@ -170,7 +171,7 @@ func TestRunTableSeparatesLinksWithBlankLine(t *testing.T) {
 
 func TestRunTableOmitsLinksWhenNothingToShow(t *testing.T) {
 	// A failed scan is not uploaded: no link and no repository/path.
-	h := newHarness(t, fakeCluster{context: "ctx-dev", name: "dev", status: StatusFailed, reason: "scan-error"})
+	h := newHarness(t, fakeCluster{context: "ctx-dev", name: "dev", status: scanner.StatusFailed, reason: "scan-error"})
 	require.Error(t, h.run(context.Background(), &Params{Format: FormatTable}, &countingUploader{}))
 	assert.NotContains(t, h.stdout.String(), "Links:")
 	assert.NotContains(t, h.stdout.String(), "Not measured:")
@@ -196,17 +197,17 @@ func TestRunTableHasNoResultOrNoteLines(t *testing.T) {
 
 func goldenReport() (*Report, []string) {
 	return &Report{SchemaVersion: 1, Complete: true, OutputDir: "/tmp/jfrog.cli.temp.123", Clusters: []ClusterReport{
-			{Cluster: "prod-1", Context: "prod-1", Scan: ScanReport{Status: StatusOK, ReasonCode: "-", NotMeasured: []NotMeasuredEntry{}, PostureCounts: &PostureCounts{QuantumVulnerable: 13, Hybrid: 1},
-				ClassicalRiskCounts: &ClassicalRiskCounts{Weak: 2, Deprecated: 3, Acceptable: 9, Unknown: 0}, AssetCounts: &AssetCounts{Total: 14, Algorithm: 8, Certificate: 4, Protocol: 2}},
+			{Cluster: "prod-1", Context: "prod-1", Scan: ScanReport{Status: scanner.StatusOK, ReasonCode: "-", NotMeasured: []scanner.NotMeasuredEntry{}, PostureCounts: &scanner.PostureCounts{QuantumVulnerable: 13, Hybrid: 1},
+				ClassicalRiskCounts: &scanner.ClassicalRiskCounts{Weak: 2, Deprecated: 3, Acceptable: 9, Unknown: 0}, AssetCounts: &scanner.AssetCounts{Total: 14, Algorithm: 8, Certificate: 4, Protocol: 2}},
 				Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-", Repository: "cli-scan-results", Path: "jf-cluster-scan/prod-1-3fa9c1/prod-1-3fa9c1-20260101T101500Z.cdx.json",
 					Link: "https://platform.example.com/ui/scans-list/repositories/cli-scan-results/scan-descendants/prod-1-3fa9c1-20260101T101500Z.cdx.json?page_type=cbom"}},
-			{Cluster: "quiet", Context: "quiet", Scan: ScanReport{Status: StatusEmpty, ReasonCode: "-", Partial: true, NotMeasured: []NotMeasuredEntry{{Area: "secrets", Reason: "permission-denied"}}, PostureCounts: &PostureCounts{}},
+			{Cluster: "quiet", Context: "quiet", Scan: ScanReport{Status: scanner.StatusEmpty, ReasonCode: "-", Partial: true, NotMeasured: []scanner.NotMeasuredEntry{{Area: "secrets", Reason: "permission-denied"}}, PostureCounts: &scanner.PostureCounts{}},
 				Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-"}},
-			{Cluster: "staging", Context: "staging", Scan: ScanReport{Status: StatusOK, ReasonCode: "-", Partial: true, NotMeasured: manyNotMeasured(), PostureCounts: &PostureCounts{QuantumSafe: 4, Unknown: 2}},
+			{Cluster: "staging", Context: "staging", Scan: ScanReport{Status: scanner.StatusOK, ReasonCode: "-", Partial: true, NotMeasured: manyNotMeasured(), PostureCounts: &scanner.PostureCounts{QuantumSafe: 4, Unknown: 2}},
 				Upload: UploadInfo{Status: UploadStatusFailed, ReasonCode: "permission-denied"}},
-			{Cluster: "dev", Context: "dev", Scan: ScanReport{Status: StatusFailed, ReasonCode: "scan-error", NotMeasured: []NotMeasuredEntry{}},
+			{Cluster: "dev", Context: "dev", Scan: ScanReport{Status: scanner.StatusFailed, ReasonCode: "scan-error", NotMeasured: []scanner.NotMeasuredEntry{}},
 				Upload: UploadInfo{Status: UploadStatusSkipped, ReasonCode: ReasonScanNotOk}},
-			{Cluster: "dr", Context: "dr", Scan: ScanReport{Status: StatusUnreachable, ReasonCode: "dial-timeout", NotMeasured: []NotMeasuredEntry{}},
+			{Cluster: "dr", Context: "dr", Scan: ScanReport{Status: scanner.StatusUnreachable, ReasonCode: "dial-timeout", NotMeasured: []scanner.NotMeasuredEntry{}},
 				Upload: UploadInfo{Status: UploadStatusSkipped, ReasonCode: ReasonScanNotOk}},
 		}},
 		[]string{"staging: upload failed (permission-denied)", "dev: scan failed", "dr: cluster unreachable"}
@@ -242,7 +243,7 @@ empty: reached but no crypto assets were found; check "Not measured" (--extended
 `
 
 func TestTableFooterHintsAreConditional(t *testing.T) {
-	ok := ClusterReport{Cluster: "a", Scan: ScanReport{Status: StatusOK, ReasonCode: "-", NotMeasured: []NotMeasuredEntry{}}, Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-"}}
+	ok := ClusterReport{Cluster: "a", Scan: ScanReport{Status: scanner.StatusOK, ReasonCode: "-", NotMeasured: []scanner.NotMeasuredEntry{}}, Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-"}}
 	var buf bytes.Buffer
 	require.NoError(t, writeTableReport(&buf, &Report{Complete: true, Clusters: []ClusterReport{ok}}, false))
 	out := buf.String()
@@ -254,17 +255,17 @@ func TestTableFooterHintsAreConditional(t *testing.T) {
 	assert.Contains(t, buf.String(), "No cluster was scanned.")
 
 	empty := ok
-	empty.Scan.Status = StatusEmpty
+	empty.Scan.Status = scanner.StatusEmpty
 	buf.Reset()
 	require.NoError(t, writeTableReport(&buf, &Report{Complete: true, Clusters: []ClusterReport{empty}}, false))
 	assert.Contains(t, buf.String(), "empty: reached")
 }
 
 func TestSortedSummaryOrdersByStatusThenName(t *testing.T) {
-	in := &Summary{Clusters: []ClusterResult{
-		{ClusterName: "z-ok", Context: "c1", Status: StatusOK}, {ClusterName: "a-empty", Context: "c2", Status: StatusEmpty},
-		{ClusterName: "b-unreach", Context: "c3", Status: StatusUnreachable}, {ClusterName: "a-ok", Context: "c4", Status: StatusOK},
-		{ClusterName: "m-failed", Context: "c5", Status: StatusFailed}, {ClusterName: "a-unreach", Context: "c6", Status: StatusUnreachable},
+	in := &scanner.Summary{Clusters: []scanner.ClusterResult{
+		{ClusterName: "z-ok", Context: "c1", Status: scanner.StatusOK}, {ClusterName: "a-empty", Context: "c2", Status: scanner.StatusEmpty},
+		{ClusterName: "b-unreach", Context: "c3", Status: scanner.StatusUnreachable}, {ClusterName: "a-ok", Context: "c4", Status: scanner.StatusOK},
+		{ClusterName: "m-failed", Context: "c5", Status: scanner.StatusFailed}, {ClusterName: "a-unreach", Context: "c6", Status: scanner.StatusUnreachable},
 	}}
 	var got []string
 	for _, c := range sortedSummary(in).Clusters {
@@ -275,7 +276,7 @@ func TestSortedSummaryOrdersByStatusThenName(t *testing.T) {
 }
 
 func TestScanReportJsonNotMeasuredIsAnArrayOfObjects(t *testing.T) {
-	data, err := json.Marshal(ScanReport{Status: StatusOK, ReasonCode: "-", Partial: true, NotMeasured: []NotMeasuredEntry{{Area: "crds", Reason: "permission-denied"}}})
+	data, err := json.Marshal(ScanReport{Status: scanner.StatusOK, ReasonCode: "-", Partial: true, NotMeasured: []scanner.NotMeasuredEntry{{Area: "crds", Reason: "permission-denied"}}})
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"status":"ok","reasonCode":"-","partial":true,"notMeasured":[{"area":"crds","reason":"permission-denied"}]}`, string(data))
 }
