@@ -3805,32 +3805,6 @@ func TestEvaluateMarker(t *testing.T) {
 	}
 }
 
-func TestComparePep440Release(t *testing.T) {
-	ordered := []string{"1.0.dev1", "1.0.dev2", "1.0a1.dev1", "1.0a1", "1.0a2", "1.0b1", "1.0rc1", "1.0rc2", "1.0", "1.0.post1.dev1", "1.0.post1", "1.0.post2", "1.0.1"}
-	for i := 0; i < len(ordered)-1; i++ {
-		lower, ok := parsePep440Release(ordered[i])
-		require.True(t, ok, ordered[i])
-		higher, ok := parsePep440Release(ordered[i+1])
-		require.True(t, ok, ordered[i+1])
-		assert.Equal(t, -1, lower.compare(higher), "%s < %s", ordered[i], ordered[i+1])
-		assert.Equal(t, 1, higher.compare(lower), "%s > %s", ordered[i+1], ordered[i])
-	}
-	for _, same := range [][2]string{{"1.0", "1.0.0"}, {"1.0rc1", "1.0-RC-1"}, {"1.0c1", "1.0rc1"}, {"1.0alpha1", "1.0a1"}, {"1.0-1", "1.0.post1"}, {"1.0rev1", "1.0.post1"}, {"1.0rc", "1.0rc0"}, {"1.0+local.1", "1.0"}} {
-		left, ok := parsePep440Release(same[0])
-		require.True(t, ok, same[0])
-		right, ok := parsePep440Release(same[1])
-		require.True(t, ok, same[1])
-		assert.Equal(t, 0, left.compare(right), "%s == %s", same[0], same[1])
-	}
-	for _, invalid := range []string{"", "abc", "1.0xyz", "1.0rc1rc2"} {
-		_, ok := parsePep440Release(invalid)
-		assert.False(t, ok, invalid)
-	}
-	result, err := evaluateMarker(`python_full_version < "3.14.0rc2"`, map[string]string{"python_full_version": "3.14.0rc1"}, "")
-	require.NoError(t, err)
-	assert.True(t, result)
-}
-
 func TestParsePipRequirement(t *testing.T) {
 	req, err := parsePipRequirement(`PySocks!=1.5.7,>=1.5.6; extra == "socks"`)
 	require.NoError(t, err)

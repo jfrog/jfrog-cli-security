@@ -2,12 +2,10 @@ package python
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
-	"math"
 
 	"net/http"
 	"net/url"
@@ -710,25 +708,12 @@ func compareMarkerValues(left, op, right string) (bool, error) {
 
 var (
 	pep440ReleaseRegex = regexp.MustCompile(`^v?(\d+(?:\.\d+)*)(.*)$`)
-	pep440SuffixRegex = regexp.MustCompile(`^(?:[-_.]?(a|b|c|rc|alpha|beta|pre|preview)[-_.]?(\d*))?(?:-(\d+)|[-_.]?(post|rev|r)[-_.]?(\d*))?(?:[-_.]?(dev)[-_.]?(\d*))?(?:\+[a-z0-9._]+)?$`)
+	pep440SuffixRegex  = regexp.MustCompile(`^(a|b|c|rc|alpha|beta|pre|preview|dev|post|r|rev)\d*`)
 )
 
-// Pre-release phases in PEP 440 order. A dev-only version (1.0.dev1) comes before all pre-releases.
-const (
-	pep440DevOnly = iota
-	pep440Alpha
-	pep440Beta
-	pep440ReleaseCandidate
-	pep440Final
-)
-
-// pep440Release holds what's needed to order versions as PEP 440 does: release, then pre, post and dev parts.
 type pep440Release struct {
-	release   []int
-	prePhase  int
-	preNumber int
-	post      int
-	dev       int
+	release      []int
+	isPreRelease bool
 }
 
 func parsePep440Release(value string) (pep440Release, bool) {
@@ -744,37 +729,12 @@ func parsePep440Release(value string) (pep440Release, bool) {
 		}
 		release = append(release, number)
 	}
-	suffix := pep440SuffixRegex.FindStringSubmatch(strings.ToLower(match[2]))
-	if suffix == nil {
+	suffix := strings.ToLower(strings.TrimLeft(match[2], ".-_"))
+	if suffix != "" && !pep440SuffixRegex.MatchString(suffix) {
 		return pep440Release{}, false
 	}
-	parsed := pep440Release{release: release, prePhase: pep440Final, post: -1, dev: math.MaxInt}
-	switch suffix[1] {
-	case "a", "alpha":
-		parsed.prePhase = pep440Alpha
-	case "b", "beta":
-		parsed.prePhase = pep440Beta
-	case "c", "rc", "pre", "preview":
-		parsed.prePhase = pep440ReleaseCandidate
-	}
-	parsed.preNumber = atoiOrZero(suffix[2])
-	if suffix[3] != "" {
-		parsed.post = atoiOrZero(suffix[3])
-	} else if suffix[4] != "" {
-		parsed.post = atoiOrZero(suffix[5])
-	}
-	if suffix[6] != "" {
-		parsed.dev = atoiOrZero(suffix[7])
-		if suffix[1] == "" && parsed.post == -1 {
-			parsed.prePhase = pep440DevOnly
-		}
-	}
-	return parsed, true
-}
-
-func atoiOrZero(value string) int {
-	number, _ := strconv.Atoi(value)
-	return number
+	isPostRelease := strings.HasPrefix(suffix, "post") || (strings.HasPrefix(suffix, "r") && !strings.HasPrefix(suffix, "rc"))
+	return pep440Release{release: release, isPreRelease: suffix != "" && !isPostRelease}, true
 }
 
 func (v pep440Release) compare(other pep440Release) int {
@@ -786,20 +746,20 @@ func (v pep440Release) compare(other pep440Release) int {
 		if i < len(other.release) {
 			b = other.release[i]
 		}
-		if c := cmp.Compare(a, b); c != 0 {
-			return c
+		if a != b {
+			if a < b {
+				return -1
+			}
+			return 1
 		}
 	}
-	if c := cmp.Compare(v.prePhase, other.prePhase); c != 0 {
-		return c
+	switch {
+	case v.isPreRelease && !other.isPreRelease:
+		return -1
+	case !v.isPreRelease && other.isPreRelease:
+		return 1
 	}
-	if c := cmp.Compare(v.preNumber, other.preNumber); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(v.post, other.post); c != 0 {
-		return c
-	}
-	return cmp.Compare(v.dev, other.dev)
+	return 0
 }
 
 type poetryLockPackage struct {

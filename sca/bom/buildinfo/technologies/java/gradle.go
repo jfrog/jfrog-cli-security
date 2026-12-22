@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
@@ -193,12 +194,19 @@ func (gdt *gradleDepTreeManager) execGradleDepTree(depTreeDir string) (outputFil
 	if output, err := buildGradleExecCommand(gradleExecPath, gdt.useWrapper, tasks).CombinedOutput(); err != nil {
 		return nil, errorutils.CheckErrorf("error running gradle-dep-tree: %s\n%s", err.Error(), string(output))
 	}
-	defer func() {
-		err = errors.Join(err, errorutils.CheckError(os.Remove(outputFilePath)))
-	}()
+	return readAndRemoveDepTreeOutput(outputFilePath)
+}
+
+func readAndRemoveDepTreeOutput(outputFilePath string) (outputFileContent []byte, err error) {
 	outputFileContent, err = os.ReadFile(outputFilePath)
-	err = errorutils.CheckError(err)
-	return
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, errorutils.CheckErrorf("gradle-dep-tree did not create the expected output file '%s' although Gradle completed successfully. "+
+				"The 'generateDepTrees' task may have been skipped (original error: %s)", outputFilePath, err.Error())
+		}
+		return nil, errorutils.CheckError(err)
+	}
+	return outputFileContent, errorutils.CheckError(os.Remove(outputFilePath))
 }
 
 func getDepTreeArtifactoryRepository(remoteRepo string, server *config.ServerDetails, isCurationCmd bool) (string, error) {
