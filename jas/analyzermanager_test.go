@@ -109,7 +109,7 @@ func TestDownloadAnalyzerManagerIfNeeded(t *testing.T) {
 			assert.Equal(t, testCase.expectedVersion, analyzerManagerVersion)
 			analyzerManagerDir, err := GetAnalyzerManagerDirAbsolutePath()
 			require.NoError(t, err)
-			installed, err := os.ReadFile(filepath.Join(analyzerManagerDir, "analyzerManager"))
+			installed, err := os.ReadFile(filepath.Join(analyzerManagerDir, GetAnalyzerManagerExecutableName()))
 			require.NoError(t, err)
 			assert.Equal(t, testCase.expectedVersion, string(installed))
 
@@ -174,7 +174,7 @@ func TestDownloadAnalyzerManagerIfNeededSkipChecksumVerification(t *testing.T) {
 func createAnalyzerManagerZip(t *testing.T, content string) []byte {
 	var buffer bytes.Buffer
 	zipWriter := zip.NewWriter(&buffer)
-	fileWriter, err := zipWriter.Create("analyzerManager")
+	fileWriter, err := zipWriter.Create(GetAnalyzerManagerExecutableName())
 	require.NoError(t, err)
 	_, err = fileWriter.Write([]byte(content))
 	require.NoError(t, err)
