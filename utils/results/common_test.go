@@ -2981,8 +2981,49 @@ func TestExtractCdxDependenciesCves(t *testing.T) {
 					},
 				},
 			},
+			// component3 is a direct dependency that is also a child of component1, so its CVE is checked through both routes.
 			expectedDirectCves:   []string{"CVE-2023-1234", "CVE-2023-5678"},
-			expectedIndirectCves: []string{"CVE-2023-9012"},
+			expectedIndirectCves: []string{"CVE-2023-5678", "CVE-2023-9012"},
+		},
+		{
+			name: "Direct-only and transitive-only packages are classified as before",
+			bom: &cyclonedx.BOM{
+				Components: &[]cyclonedx.Component{
+					{BOMRef: "npm:root:1.0.0", Name: "root", Version: "1.0.0", Type: "library", PackageURL: "pkg:npm/root@1.0.0"},
+					{BOMRef: "npm:direct:1.0.0", Name: "direct", Version: "1.0.0", Type: "library", PackageURL: "pkg:npm/direct@1.0.0"},
+					{BOMRef: "npm:wrapper:1.0.0", Name: "wrapper", Version: "1.0.0", Type: "library", PackageURL: "pkg:npm/wrapper@1.0.0"},
+					{BOMRef: "npm:transitive:1.0.0", Name: "transitive", Version: "1.0.0", Type: "library", PackageURL: "pkg:npm/transitive@1.0.0"},
+				},
+				Dependencies: &[]cyclonedx.Dependency{
+					{Ref: "npm:root:1.0.0", Dependencies: &[]string{"npm:direct:1.0.0", "npm:wrapper:1.0.0"}},
+					{Ref: "npm:wrapper:1.0.0", Dependencies: &[]string{"npm:transitive:1.0.0"}},
+				},
+				Vulnerabilities: &[]cyclonedx.Vulnerability{
+					{BOMRef: "CVE-DIRECT", Affects: &[]cyclonedx.Affects{{Ref: "npm:direct:1.0.0"}}},
+					{BOMRef: "CVE-TRANSITIVE", Affects: &[]cyclonedx.Affects{{Ref: "npm:transitive:1.0.0"}}},
+				},
+			},
+			expectedDirectCves:   []string{"CVE-DIRECT"},
+			expectedIndirectCves: []string{"CVE-TRANSITIVE"},
+		},
+		{
+			name: "Package both declared directly and pulled in by another dependency (XRAY-167080)",
+			bom: &cyclonedx.BOM{
+				Components: &[]cyclonedx.Component{
+					{BOMRef: "npm:root:1.0.0", Name: "root", Version: "1.0.0", Type: "library", PackageURL: "pkg:npm/root@1.0.0"},
+					{BOMRef: "npm:axios:1.7.3", Name: "axios", Version: "1.7.3", Type: "library", PackageURL: "pkg:npm/axios@1.7.3"},
+					{BOMRef: "npm:wrapper:1.1.0", Name: "wrapper", Version: "1.1.0", Type: "library", PackageURL: "pkg:npm/wrapper@1.1.0"},
+				},
+				Dependencies: &[]cyclonedx.Dependency{
+					{Ref: "npm:root:1.0.0", Dependencies: &[]string{"npm:axios:1.7.3", "npm:wrapper:1.1.0"}},
+					{Ref: "npm:wrapper:1.1.0", Dependencies: &[]string{"npm:axios:1.7.3"}},
+				},
+				Vulnerabilities: &[]cyclonedx.Vulnerability{
+					{BOMRef: "CVE-AXIOS", Affects: &[]cyclonedx.Affects{{Ref: "npm:axios:1.7.3"}}},
+				},
+			},
+			expectedDirectCves:   []string{"CVE-AXIOS"},
+			expectedIndirectCves: []string{"CVE-AXIOS"},
 		},
 	}
 
