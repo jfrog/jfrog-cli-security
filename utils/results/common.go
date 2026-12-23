@@ -849,9 +849,14 @@ func ExtractCdxDependenciesCves(bom *cyclonedx.BOM) (directCves []string, indire
 			relation := bomIndex.GetComponentRelation(affectedComponent.Ref)
 			if relation == cdxutils.TransitiveRelation {
 				indirectCvesSet.Add(vulnerability.BOMRef)
-			} else {
-				// All other relations are considered direct
-				directCvesSet.Add(vulnerability.BOMRef)
+				continue
+			}
+			// All other relations are considered direct
+			directCvesSet.Add(vulnerability.BOMRef)
+			if relation == cdxutils.DirectRelation && bomIndex.HasNonRootParent(affectedComponent.Ref) {
+				// A direct dependency that is also pulled in by another dependency is reachable through both routes,
+				// so it must be checked as indirect too (Applicable if either route is).
+				indirectCvesSet.Add(vulnerability.BOMRef)
 			}
 		}
 	}
