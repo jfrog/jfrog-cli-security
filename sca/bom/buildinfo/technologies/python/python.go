@@ -360,7 +360,7 @@ func buildPipDependencyGraphFromReport(report *pypiReport, installedProject bool
 					continue
 				}
 				childKey := child.graphKey()
-				if !slices.Contains(edges[info.graphKey()], childKey) {
+				if childKey != info.graphKey() && !slices.Contains(edges[info.graphKey()], childKey) {
 					edges[info.graphKey()] = append(edges[info.graphKey()], childKey)
 				}
 				if addExtras(requirement.canonicalName, requirement.extras) {
@@ -2941,7 +2941,7 @@ func installPipDeps(params technologies.BuildInfoBomGeneratorParams) (setupFileU
 
 	var reportFileName string
 	if params.IsCurationCmd {
-		// upgrade pip version to 23.0.0, as it is required for the curation command.
+		// Try to upgrade pip to 23.0.0; curation requires at least 22.2.0.
 		pipVersion, upgradeErr := upgradePipVersion(remoteUrl, pipEnv)
 		if upgradeErr != nil {
 			log.Warn(fmt.Sprintf("Failed to upgrade pip version, err: %v", upgradeErr))
@@ -3012,7 +3012,7 @@ func validateMinimumPipVersion(currentVersion string) error {
 }
 
 // upgradePipVersion upgrades the temp venv's pip if it's older than CurationPipMinimumVersion, without using the pip cache.
-// It returns the pip version after the upgrade.
+// It tries the curation URL first, then pip's default index (as before) if that fails or leaves pip older. It returns the pip version after the upgrade.
 func upgradePipVersion(remoteUrl string, pipEnv []string) (pipVersion string, err error) {
 	if pipVersion, err = getPipVersion(); err != nil {
 		return
@@ -3023,14 +3023,21 @@ func upgradePipVersion(remoteUrl string, pipEnv []string) (pipVersion string, er
 	}
 	upgradeArgs := []string{"-m", "pip", "install", "--upgrade", "pip", "--no-cache-dir"}
 	if remoteUrl != "" {
-		upgradeArgs = append(upgradeArgs, artifactoryutils.GetPypiRemoteRegistryFlag(pythonutils.Pip), remoteUrl)
+		curationArgs := append(slices.Clone(upgradeArgs), artifactoryutils.GetPypiRemoteRegistryFlag(pythonutils.Pip), remoteUrl)
+		if pipVersion, err = runPipUpgrade(pipEnv, curationArgs); err == nil && version.NewVersion(pipVersion).AtLeast(CurationPipMinimumVersion) {
+			return
+		}
+		log.Debug(fmt.Sprintf("pip wasn't upgraded through the curation URL (version: %s, error: %v), trying pip's default index", pipVersion, err))
 	}
-	if _, err = executeCommandWithEnv(pipEnv, "python", upgradeArgs...); err != nil {
-		return
+	return runPipUpgrade(pipEnv, upgradeArgs)
+}
+
+// runPipUpgrade runs the pip upgrade and returns the pip version after it; pip can succeed without upgrading (e.g. no newer pip in the index).
+func runPipUpgrade(pipEnv, upgradeArgs []string) (string, error) {
+	if _, err := executeCommandWithEnv(pipEnv, "python", upgradeArgs...); err != nil {
+		return "", err
 	}
-	// pip can succeed without upgrading (e.g. no newer pip in the index), so read the version again.
-	pipVersion, err = getPipVersion()
-	return
+	return getPipVersion()
 }
 
 func executeCommand(executable string, args ...string) (string, error) {

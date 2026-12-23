@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jfrog/build-info-go/utils/pythonutils"
+	"github.com/jfrog/gofrog/datastructures"
 	rtUtils "github.com/jfrog/jfrog-cli-core/v2/artifactory/utils"
 	coreCommonTests "github.com/jfrog/jfrog-cli-core/v2/common/tests"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
@@ -3892,6 +3893,33 @@ func TestBuildPipDependencyGraphFromReportLocalProject(t *testing.T) {
 	assert.Equal(t, []string{"pip-example:1.2.3", "orphan:1.0"}, direct)
 }
 
+func TestBuildPipDependencyGraphFromReportSelfRequiringExtra(t *testing.T) {
+	// Like dask[complete], which requires dask[array,dataframe]: the extras' dependencies are added, but dask isn't its own child.
+	report := &pypiReport{Environment: testPipReportEnvironment, Install: []pypiReportInfo{
+		{Requested: true, RequestedExtras: []string{"complete"}, MetaData: pypiMetaData{Name: "dask", Version: "2024.8.0", RequiresDist: []string{
+			`dask[array,dataframe]; extra == "complete"`, `numpy>=1.24; extra == "array"`, `pandas>=2.0; extra == "dataframe"`, "toolz>=0.10"}}},
+		{MetaData: pypiMetaData{Name: "numpy", Version: "2.1.0"}},
+		{MetaData: pypiMetaData{Name: "pandas", Version: "2.2.2", RequiresDist: []string{"numpy>=1.26"}}},
+		{MetaData: pypiMetaData{Name: "toolz", Version: "0.12.1"}},
+	}}
+	_, graph, direct := buildPipDependencyGraphFromReport(report, false)
+	assert.Equal(t, []string{"dask:2024.8.0"}, direct)
+	assert.NotContains(t, graph["dask:2024.8.0"], "dask:2024.8.0")
+	assert.ElementsMatch(t, []string{"numpy:2.1.0", "pandas:2.2.2", "toolz:0.12.1"}, graph["dask:2024.8.0"])
+	assert.Equal(t, []string{"numpy:2.1.0"}, graph["pandas:2.2.2"])
+
+	root := &utils.GraphNode{Id: "root", Nodes: []*utils.GraphNode{}}
+	uniqueDeps := datastructures.MakeSet[string]()
+	for _, dependency := range direct {
+		node := &utils.GraphNode{Id: PythonPackageTypeIdentifier + dependency, Nodes: []*utils.GraphNode{}, Parent: root}
+		root.Nodes = append(root.Nodes, node)
+		populatePythonDependencyTree(node, graph, uniqueDeps)
+	}
+	for _, child := range root.Nodes[0].Nodes {
+		assert.NotEqual(t, PythonPackageTypeIdentifier+"dask:2024.8.0", child.Id, "dask isn't listed under itself")
+	}
+}
+
 func TestPipGraphKeyMatchesPipdeptree(t *testing.T) {
 	for name, expected := range map[string]string{
 		"typing_extensions": "typing-extensions:1",
@@ -3921,7 +3949,12 @@ func TestGetCurationPipEnv(t *testing.T) {
 		"VIRTUALENV_OVERRIDE_APP_DATA=" + filepath.Join(pipTempDir, "virtualenv-app-data")}, env)
 	assert.DirExists(t, pipTempDir)
 
-	output, err := executeCommandWithEnv(env, "python3", "-c", "import tempfile; print(tempfile.gettempdir())")
+	pythonPath, windowsPyArg := pythonutils.GetPython3Executable(true)
+	args := []string{"-c", "import tempfile; print(tempfile.gettempdir())"}
+	if windowsPyArg != "" {
+		args = append([]string{windowsPyArg}, args...)
+	}
+	output, err := executeCommandWithEnv(env, pythonPath, args...)
 	require.NoError(t, err)
 	actual, err := filepath.EvalSymlinks(strings.TrimSpace(output))
 	require.NoError(t, err)
@@ -4056,9 +4089,9 @@ echo "args: $*" > "`+record+`"
 	assert.NoError(t, validateMinimumPipVersion(pipVersion))
 }
 
-// fakePipForUpgrade installs a fake `python` whose pip starts at startVersion; `pip install --upgrade pip`
-// records its args and env in the returned file, then moves pip to upgradedVersion (or exits 1 if it's "fail").
-func fakePipForUpgrade(t *testing.T, startVersion, upgradedVersion string) (record string) {
+// fakePipForUpgrade installs a fake `python` whose pip starts at startVersion. Each `pip install --upgrade pip` is recorded
+// (args and env) in the returned file, then moves pip to viaCuration (when run with -i) or viaDefaultIndex; "fail" exits 1.
+func fakePipForUpgrade(t *testing.T, startVersion, viaCuration, viaDefaultIndex string) (record string) {
 	t.Helper()
 	dir := t.TempDir()
 	record = filepath.Join(dir, "record.txt")
@@ -4066,10 +4099,13 @@ func fakePipForUpgrade(t *testing.T, startVersion, upgradedVersion string) (reco
 	require.NoError(t, os.WriteFile(state, []byte(startVersion), 0o600))
 	writeFakeExecutable(t, dir, "python", `#!/bin/sh
 if [ "$3" = "--version" ]; then echo "pip $(cat "`+state+`") from /fake/pip (python 3.12)"; exit 0; fi
-echo "args: $*" > "`+record+`"
+if [ "$3" != "install" ]; then echo "Python 3.12.0"; exit 0; fi
+echo "args: $*" >> "`+record+`"
 echo "PIP_NO_CACHE_DIR=$PIP_NO_CACHE_DIR TMPDIR=$TMPDIR" >> "`+record+`"
-if [ "`+upgradedVersion+`" = "fail" ]; then exit 1; fi
-echo "`+upgradedVersion+`" > "`+state+`"
+result="`+viaDefaultIndex+`"
+case " $* " in *" -i "*) result="`+viaCuration+`";; esac
+if [ "$result" = "fail" ]; then exit 1; fi
+echo "$result" > "`+state+`"
 `, "")
 	return
 }
@@ -4078,38 +4114,68 @@ func TestUpgradePipVersion(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake python is a shell script")
 	}
+	curationUrl := "https://rt/api/curation/audit/api/pypi/repo/simple"
 	pipEnv := []string{"PIP_NO_CACHE_DIR=1", "TMPDIR=/jf/temp/.jfrog-pip-tmp"}
+	viaCurationArgs := "args: -m pip install --upgrade pip --no-cache-dir -i " + curationUrl
+	viaDefaultIndexArgs := "args: -m pip install --upgrade pip --no-cache-dir\n"
+	noCacheEnv := "PIP_NO_CACHE_DIR=1 TMPDIR=/jf/temp/.jfrog-pip-tmp"
+	readRecord := func(t *testing.T, record string) string {
+		recorded, err := os.ReadFile(record)
+		require.NoError(t, err)
+		return string(recorded)
+	}
 
 	t.Run("new enough: no upgrade", func(t *testing.T) {
-		record := fakePipForUpgrade(t, "23.0.1", "26.3.1")
-		pipVersion, err := upgradePipVersion("https://rt/api/curation/audit/api/pypi/repo/simple", pipEnv)
+		record := fakePipForUpgrade(t, "23.0.1", "26.3.1", "26.3.1")
+		pipVersion, err := upgradePipVersion(curationUrl, pipEnv)
 		require.NoError(t, err)
 		assert.Equal(t, "23.0.1", pipVersion)
 		assert.NoFileExists(t, record, "pip install must not run")
 	})
 
 	t.Run("old: upgrades via the curation URL without the pip cache", func(t *testing.T) {
-		record := fakePipForUpgrade(t, "22.0.4", "26.3.1")
-		pipVersion, err := upgradePipVersion("https://rt/api/curation/audit/api/pypi/repo/simple", pipEnv)
+		record := fakePipForUpgrade(t, "22.0.4", "26.3.1", "fail")
+		pipVersion, err := upgradePipVersion(curationUrl, pipEnv)
 		require.NoError(t, err)
 		assert.Equal(t, "26.3.1", pipVersion, "the version is read again after the upgrade")
-		recorded, readErr := os.ReadFile(record)
-		require.NoError(t, readErr)
-		assert.Contains(t, string(recorded), "args: -m pip install --upgrade pip --no-cache-dir -i https://rt/api/curation/audit/api/pypi/repo/simple")
-		assert.Contains(t, string(recorded), "PIP_NO_CACHE_DIR=1 TMPDIR=/jf/temp/.jfrog-pip-tmp")
+		recorded := readRecord(t, record)
+		assert.Contains(t, recorded, viaCurationArgs)
+		assert.Contains(t, recorded, noCacheEnv)
+		assert.Equal(t, 1, strings.Count(recorded, "args:"), "no fallback when the curation URL works")
 	})
 
-	t.Run("upgrade is a no-op: returns the unchanged version", func(t *testing.T) {
-		fakePipForUpgrade(t, "22.0.4", "22.0.4")
+	t.Run("curation URL fails: falls back to the default index, still without the pip cache", func(t *testing.T) {
+		record := fakePipForUpgrade(t, "22.0.4", "fail", "26.3.1")
+		pipVersion, err := upgradePipVersion(curationUrl, pipEnv)
+		require.NoError(t, err)
+		assert.Equal(t, "26.3.1", pipVersion)
+		recorded := readRecord(t, record)
+		assert.Contains(t, recorded, viaCurationArgs)
+		assert.Contains(t, recorded, viaDefaultIndexArgs)
+		assert.Equal(t, 2, strings.Count(recorded, noCacheEnv), "both attempts run without the pip cache")
+	})
+
+	t.Run("curation URL leaves pip old: falls back to the default index", func(t *testing.T) {
+		record := fakePipForUpgrade(t, "22.0.4", "22.1.2", "26.3.1")
+		pipVersion, err := upgradePipVersion(curationUrl, pipEnv)
+		require.NoError(t, err)
+		assert.Equal(t, "26.3.1", pipVersion)
+		assert.Contains(t, readRecord(t, record), viaDefaultIndexArgs)
+	})
+
+	t.Run("both fail: returns the error", func(t *testing.T) {
+		record := fakePipForUpgrade(t, "22.0.4", "fail", "fail")
+		_, err := upgradePipVersion(curationUrl, pipEnv)
+		assert.Error(t, err)
+		assert.Equal(t, 2, strings.Count(readRecord(t, record), "args:"))
+	})
+
+	t.Run("no curation URL: one upgrade from the default index", func(t *testing.T) {
+		record := fakePipForUpgrade(t, "22.0.4", "fail", "22.0.4")
 		pipVersion, err := upgradePipVersion("", pipEnv)
 		require.NoError(t, err)
 		assert.Equal(t, "22.0.4", pipVersion)
+		assert.Equal(t, 1, strings.Count(readRecord(t, record), "args:"))
 		assert.Error(t, validateMinimumPipVersion(pipVersion), "the scan then stops with a clear error")
-	})
-
-	t.Run("upgrade fails: returns the error", func(t *testing.T) {
-		fakePipForUpgrade(t, "22.0.4", "fail")
-		_, err := upgradePipVersion("", pipEnv)
-		assert.Error(t, err)
 	})
 }

@@ -176,3 +176,7 @@ func (m *mockVcsClient) MergePullRequest(_ context.Context, _, _ string, _ int, 
 func (m *mockVcsClient) UploadSnapshotToDependencyGraph(_ context.Context, _, _ string, _ *vcsclient.SbomSnapshot) error {
 	return nil
 }
+
+func (m *mockVcsClient) AllowFrogbotWorkflow(ctx context.Context, owner string, repoID int64) error {
+	return nil
+}
