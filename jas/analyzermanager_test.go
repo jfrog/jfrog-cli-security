@@ -109,7 +109,7 @@ func TestDownloadAnalyzerManagerIfNeeded(t *testing.T) {
 			assert.Equal(t, testCase.expectedVersion, analyzerManagerVersion)
 			analyzerManagerDir, err := GetAnalyzerManagerDirAbsolutePath()
 			require.NoError(t, err)
-			installed, err := os.ReadFile(filepath.Join(analyzerManagerDir, "analyzerManager"))
+			installed, err := os.ReadFile(filepath.Join(analyzerManagerDir, GetAnalyzerManagerExecutableName()))
 			require.NoError(t, err)
 			assert.Equal(t, testCase.expectedVersion, string(installed))
 
@@ -120,10 +120,61 @@ func TestDownloadAnalyzerManagerIfNeeded(t *testing.T) {
 	}
 }
 
+func TestDownloadAnalyzerManagerIfNeededSkipChecksumVerification(t *testing.T) {
+	const pinnedVersion = "1.60.0"
+	bundle := createAnalyzerManagerZip(t, pinnedVersion)
+	testCases := []struct {
+		name            string
+		skipEnvValue    string
+		cachedContent   string
+		expectRequests  bool
+		expectedContent string
+	}{
+		{name: "Skip enabled with a populated cache makes no remote request", skipEnvValue: "true", cachedContent: "cached", expectedContent: "cached"},
+		{name: "Skip enabled with an empty cache downloads", skipEnvValue: "true", expectRequests: true, expectedContent: pinnedVersion},
+		{name: "Skip enabled with an invalid value downloads", skipEnvValue: "yes", cachedContent: "cached", expectRequests: true, expectedContent: pinnedVersion},
+		{name: "Skip disabled with a populated cache verifies remotely", skipEnvValue: "false", cachedContent: "cached", expectRequests: true, expectedContent: pinnedVersion},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			var requests atomic.Int32
+			mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				bundleSha256 := sha256.Sum256(bundle)
+				w.Header().Set("X-Checksum-Sha256", hex.EncodeToString(bundleSha256[:]))
+				if r.Method == http.MethodGet {
+					_, err := w.Write(bundle)
+					assert.NoError(t, err)
+				}
+			}))
+			defer mockServer.Close()
+			t.Setenv(coreutils.HomeDir, t.TempDir())
+			t.Setenv(jfrogCliAnalyzerManagerVersionEnvVariable, pinnedVersion)
+			t.Setenv("JFROG_CLI_SKIP_DEPENDENCIES_CHECKSUM_VERIFICATION", testCase.skipEnvValue)
+			analyzerManagerDir, err := GetAnalyzerManagerDirAbsolutePath()
+			require.NoError(t, err)
+			if testCase.cachedContent != "" {
+				require.NoError(t, os.MkdirAll(analyzerManagerDir, 0700))
+				require.NoError(t, os.WriteFile(filepath.Join(analyzerManagerDir, GetAnalyzerManagerExecutableName()), []byte(testCase.cachedContent), 0700))
+			}
+			serverDetails := &config.ServerDetails{ArtifactoryUrl: mockServer.URL + "/artifactory/", XrayUrl: mockServer.URL + "/xray/"}
+
+			analyzerManagerVersion, err := DownloadAnalyzerManagerIfNeeded("releases-remote", serverDetails, "", 0)
+
+			require.NoError(t, err)
+			assert.Equal(t, pinnedVersion, analyzerManagerVersion)
+			assert.Equal(t, testCase.expectRequests, requests.Load() > 0)
+			installed, err := os.ReadFile(filepath.Join(analyzerManagerDir, GetAnalyzerManagerExecutableName()))
+			require.NoError(t, err)
+			assert.Equal(t, testCase.expectedContent, string(installed))
+		})
+	}
+}
+
 func createAnalyzerManagerZip(t *testing.T, content string) []byte {
 	var buffer bytes.Buffer
 	zipWriter := zip.NewWriter(&buffer)
-	fileWriter, err := zipWriter.Create("analyzerManager")
+	fileWriter, err := zipWriter.Create(GetAnalyzerManagerExecutableName())
 	require.NoError(t, err)
 	_, err = fileWriter.Write([]byte(content))
 	require.NoError(t, err)

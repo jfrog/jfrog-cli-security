@@ -33,10 +33,10 @@ func TestUploadViaXrayApi_SendsExpectedRequest(t *testing.T) {
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&gotBody))
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(clientservices.UploadScanCdxResponse{
+		require.NoError(t, json.NewEncoder(w).Encode(clientservices.UploadScanCdxResponse{
 			Repository: "myproj-frogbot",
 			Path:       "github.com/org/repo/main/commits/source_code.cdx.json",
-		})
+		}))
 	}))
 	defer server.Close()
 
@@ -62,7 +62,7 @@ func TestUploadViaXrayApi_NoProjectKey_OmitsQueryParam(t *testing.T) {
 		gotQuery = r.URL.RawQuery
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(clientservices.UploadScanCdxResponse{Repository: "frogbot", Path: "path/file.cdx.json"})
+		require.NoError(t, json.NewEncoder(w).Encode(clientservices.UploadScanCdxResponse{Repository: "frogbot", Path: "path/file.cdx.json"}))
 	}))
 	defer server.Close()
 

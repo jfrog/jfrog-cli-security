@@ -1,7 +1,10 @@
 package npm
 
 import (
+	"crypto/sha1" // #nosec G505 -- test helper mirroring the production identifier.
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1166,4 +1169,577 @@ func TestBuildTreeDepsParamDepType(t *testing.T) {
 			assert.Equal(t, tt.want, got.Args)
 		})
 	}
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+}
+
+func TestIsLocalSpec(t *testing.T) {
+	tests := []struct {
+		spec string
+		want bool
+	}{
+		{"file:../client/ts-client", true},
+		{"FILE:../client", true},
+		{"file:pkg.tgz", true},
+		{"link:../shared", true},
+		{"workspace:*", true},
+		{"workspace:^1.0.0", true},
+		{"../shared", true},
+		{"./shared", true},
+		{"/abs/shared", true},
+		{"~/shared", true},
+		{"^1.2.3", false},
+		{"1.2.3", false},
+		{"latest", false},
+		{"npm:other@1.0.0", false},
+		{"git+https://github.com/org/repo.git", false},
+		{"https://example.com/pkg.tgz", false},
+		{"", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.spec, func(t *testing.T) {
+			assert.Equal(t, tt.want, isLocalSpec(tt.spec))
+		})
+	}
+}
+
+func TestCollectLocalDependenciesFileSpec(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "app", "package.json"), `{
+		"name": "app",
+		"version": "1.0.0",
+		"dependencies": {
+			"@acme-internal/fetch-client": "file:../client/ts-client",
+			"underscore": "^1.13.6"
+		}
+	}`)
+	writeTestFile(t, filepath.Join(root, "client", "ts-client", "package.json"), `{"name": "@acme-internal/fetch-client", "version": "0.3.1"}`)
+
+	local := collectLocalDependencies(filepath.Join(root, "app"))
+	assert.True(t, local.contains("@acme-internal/fetch-client", "0.3.1"))
+	// Only the local version is skipped, so a published package that shares the name is still audited.
+	assert.False(t, local.contains("@acme-internal/fetch-client", "9.9.9"))
+	assert.False(t, local.contains("underscore", "1.13.6"))
+}
+
+// A local package whose version can't be read is never matched by name alone, so a published package with the same name is still audited.
+func TestCollectLocalDependenciesUnreadableTargetDoesNotMatchRegistryPackage(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "package.json"), `{
+		"name": "app",
+		"version": "1.0.0",
+		"dependencies": {"foo": "file:vendor/foo.tgz", "ws-dep": "workspace:*"}
+	}`)
+	writeTestFile(t, filepath.Join(root, "package-lock.json"), `{
+		"lockfileVersion": 3,
+		"packages": {
+			"": {"name": "app", "version": "1.0.0"},
+			"node_modules/foo": {"version": "1.0.0", "resolved": "file:vendor/foo.tgz"},
+			"node_modules/dep/node_modules/foo": {"version": "2.0.0", "resolved": "https://registry.npmjs.org/foo/-/foo-2.0.0.tgz"}
+		}
+	}`)
+
+	local := collectLocalDependencies(root)
+	assert.True(t, local.contains("foo", "1.0.0"), "the tarball's version comes from the lockfile")
+	assert.False(t, local.contains("foo", "2.0.0"))
+	assert.False(t, local.contains("ws-dep", "3.0.0"))
+}
+
+// A folder alias (npm can name a linked package after its folder) must not hide a registry package with the same name and version.
+func TestCollectLocalDependenciesKeepsRegistryPackageWithFolderAliasName(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "app", "package.json"), `{
+		"name": "app",
+		"version": "1.0.0",
+		"dependencies": {"@org/internal": "file:../moment", "moment": "2.29.1"}
+	}`)
+	writeTestFile(t, filepath.Join(root, "moment", "package.json"), `{"name": "@org/internal", "version": "2.29.1"}`)
+	writeTestFile(t, filepath.Join(root, "app", "package-lock.json"), `{
+		"lockfileVersion": 3,
+		"packages": {
+			"": {"name": "app", "version": "1.0.0"},
+			"node_modules/@org/internal": {"resolved": "../moment", "link": true},
+			"node_modules/moment": {"version": "2.29.1", "resolved": "https://registry.npmjs.org/moment/-/moment-2.29.1.tgz"},
+			"../moment": {"name": "@org/internal", "version": "2.29.1"}
+		}
+	}`)
+
+	local := collectLocalDependencies(filepath.Join(root, "app"))
+	assert.True(t, local.contains("@org/internal", "2.29.1"))
+	assert.False(t, local.contains("moment", "2.29.1"), "the registry package must still be audited")
+}
+
+func TestCollectLocalDependenciesWorkspaces(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "package.json"), `{
+		"name": "mono",
+		"version": "1.0.0",
+		"workspaces": ["packages/*"],
+		"dependencies": {"left-pad": "^1.3.0"}
+	}`)
+	writeTestFile(t, filepath.Join(root, "packages", "a", "package.json"), `{"name": "@mono/a", "version": "1.1.0"}`)
+	writeTestFile(t, filepath.Join(root, "packages", "b", "package.json"), `{"name": "@mono/b", "version": "1.2.0"}`)
+	writeTestFile(t, filepath.Join(root, "package-lock.json"), `{
+		"lockfileVersion": 3,
+		"packages": {
+			"": {"name": "mono", "version": "1.0.0", "workspaces": ["packages/*"]},
+			"node_modules/@mono/a": {"resolved": "packages/a", "link": true},
+			"node_modules/@mono/b": {"resolved": "packages/b", "link": true},
+			"node_modules/left-pad": {"version": "1.3.0", "resolved": "https://registry.npmjs.org/left-pad/-/left-pad-1.3.0.tgz"},
+			"packages/a": {"name": "@mono/a", "version": "1.1.0"},
+			"packages/b": {"name": "@mono/b", "version": "1.2.0"}
+		}
+	}`)
+
+	local := collectLocalDependencies(root)
+	assert.True(t, local.contains("@mono/a", "1.1.0"))
+	assert.True(t, local.contains("@mono/b", "1.2.0"))
+	// When the lockfile records no name, npm names a workspace member after its folder in the tree.
+	assert.True(t, local.contains("a", "1.1.0"))
+	assert.True(t, local.contains("b", "1.2.0"))
+	assert.False(t, local.contains("left-pad", "1.3.0"))
+}
+
+func TestCollectLocalDependenciesFromLockfile(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "package.json"), `{"name": "app", "version": "1.0.0", "dependencies": {"a": "^1.0.0"}}`)
+	writeTestFile(t, filepath.Join(root, "package-lock.json"), `{
+		"name": "app", "lockfileVersion": 3,
+		"packages": {
+			"": {"name": "app", "version": "1.0.0"},
+			"node_modules/linked": {"resolved": "../linked-src", "link": true},
+			"../linked-src": {"name": "linked", "version": "2.4.0"},
+			"node_modules/tarball": {"version": "5.0.0", "resolved": "file:vendor/tarball-5.0.0.tgz"},
+			"node_modules/@scope/nested-local": {"version": "1.0.1", "resolved": "file:../nested"},
+			"node_modules/a": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/a/-/a-1.0.0.tgz"}
+		}
+	}`)
+
+	local := collectLocalDependencies(root)
+	assert.True(t, local.contains("linked", "2.4.0"))
+	assert.True(t, local.contains("tarball", "5.0.0"))
+	assert.True(t, local.contains("@scope/nested-local", "1.0.1"))
+	assert.False(t, local.contains("a", "1.0.0"))
+}
+
+func TestCollectLocalDependenciesFailsOpen(t *testing.T) {
+	t.Run("no package.json", func(t *testing.T) {
+		assert.Empty(t, collectLocalDependencies(t.TempDir()))
+	})
+	t.Run("malformed package.json", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "package.json"), `{not json`)
+		assert.Empty(t, collectLocalDependencies(root))
+	})
+	t.Run("malformed lockfile keeps package.json findings", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, "package.json"), `{"name": "app", "dependencies": {"x": "file:x"}}`)
+		writeTestFile(t, filepath.Join(root, "x", "package.json"), `{"name": "x", "version": "1.0.0"}`)
+		writeTestFile(t, filepath.Join(root, "package-lock.json"), `{not json`)
+		assert.True(t, collectLocalDependencies(root).contains("x", "1.0.0"))
+	})
+}
+
+func TestMarkLocalDependencies(t *testing.T) {
+	publishedChild := &xrayUtils.GraphNode{Id: "npm://published-child:1.0.0"}
+	localPkg := &xrayUtils.GraphNode{Id: "npm://@org/local-pkg:0.3.1", Nodes: []*xrayUtils.GraphNode{publishedChild}}
+	published := &xrayUtils.GraphNode{Id: "npm://published:2.0.0"}
+	root := &xrayUtils.GraphNode{Id: "npm://app:1.0.0", Nodes: []*xrayUtils.GraphNode{localPkg, published}}
+	uniqueDeps := []string{"npm://app:1.0.0", "npm://@org/local-pkg:0.3.1", "npm://published-child:1.0.0", "npm://published:2.0.0"}
+
+	local := localDependencies{}
+	local.add("@org/local-pkg", "0.3.1")
+
+	got := markLocalDependencies(root, uniqueDeps, local)
+
+	assert.Equal(t, "npm://@org/local-pkg:0.3.1"+LocalDependencyMarker, localPkg.Id)
+	assert.Equal(t, "npm://published-child:1.0.0", publishedChild.Id)
+	assert.Equal(t, "npm://published:2.0.0", published.Id)
+	assert.Equal(t, "npm://app:1.0.0", root.Id)
+	assert.Equal(t, []string{"npm://app:1.0.0", "npm://@org/local-pkg:0.3.1" + LocalDependencyMarker, "npm://published-child:1.0.0", "npm://published:2.0.0"}, got)
+}
+
+func TestMarkLocalDependenciesNeverMarksRoot(t *testing.T) {
+	root := &xrayUtils.GraphNode{Id: "npm://app:1.0.0"}
+	local := localDependencies{}
+	local.add("app", "")
+	got := markLocalDependencies(root, []string{"npm://app:1.0.0"}, local)
+	assert.Equal(t, "npm://app:1.0.0", root.Id)
+	assert.Equal(t, []string{"npm://app:1.0.0"}, got)
+}
+
+func TestMarkLocalDependenciesHandlesCycles(t *testing.T) {
+	a := &xrayUtils.GraphNode{Id: "npm://a:1.0.0"}
+	b := &xrayUtils.GraphNode{Id: "npm://b:1.0.0", Nodes: []*xrayUtils.GraphNode{a}}
+	a.Nodes = []*xrayUtils.GraphNode{b}
+	root := &xrayUtils.GraphNode{Id: "npm://app:1.0.0", Nodes: []*xrayUtils.GraphNode{a}}
+	local := localDependencies{}
+	local.add("b", "1.0.0")
+	markLocalDependencies(root, nil, local)
+	assert.Equal(t, "npm://b:1.0.0"+LocalDependencyMarker, b.Id)
+}
+
+func TestSplitNpmNodeId(t *testing.T) {
+	name, version, ok := splitNpmNodeId("npm://@scope/pkg:1.2.3")
+	assert.True(t, ok)
+	assert.Equal(t, "@scope/pkg", name)
+	assert.Equal(t, "1.2.3", version)
+
+	_, _, ok = splitNpmNodeId("npm://noversion")
+	assert.False(t, ok)
+}
+
+// 'npm ls' can name a linked package after its folder instead of the "name" in its package.json (when the lockfile records no name), so a local
+// dependency declared as "@acme-internal/fetch-client" can show up in the tree as "ts-client".
+func TestMarkLocalDependenciesMatchesFolderNameOfLinkedPackage(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "app", "package.json"), `{
+		"name": "app", "version": "1.0.0",
+		"dependencies": {"@acme-internal/fetch-client": "file:../client/ts-client", "moment": "2.29.1"}
+	}`)
+	writeTestFile(t, filepath.Join(root, "client", "ts-client", "package.json"), `{"name": "@acme-internal/fetch-client", "version": "0.3.1"}`)
+	// The lockfile's target entry is empty when it was written before the folder existed.
+	writeTestFile(t, filepath.Join(root, "app", "package-lock.json"), `{
+		"lockfileVersion": 3,
+		"packages": {
+			"": {"name": "app", "version": "1.0.0"},
+			"../client/ts-client": {},
+			"node_modules/@acme-internal/fetch-client": {"resolved": "../client/ts-client", "link": true}
+		}
+	}`)
+
+	moment := &xrayUtils.GraphNode{Id: "npm://moment:2.29.1"}
+	linked := &xrayUtils.GraphNode{Id: "npm://ts-client:0.3.1"}
+	tree := &xrayUtils.GraphNode{Id: "npm://app:1.0.0", Nodes: []*xrayUtils.GraphNode{linked, moment}}
+
+	markLocalDependencies(tree, nil, collectLocalDependencies(filepath.Join(root, "app")))
+
+	assert.Equal(t, "npm://ts-client:0.3.1"+LocalDependencyMarker, linked.Id)
+	assert.Equal(t, "npm://moment:2.29.1", moment.Id)
+}
+
+func TestLocalDependenciesFolderNameNeedsKnownVersion(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "package.json"), `{"name": "app", "dependencies": {"missing-dep": "file:../nowhere/ts-client"}}`)
+
+	local := collectLocalDependencies(root)
+	assert.False(t, local.contains("missing-dep", "1.0.0"))
+	assert.False(t, local.contains("ts-client", "1.0.0"))
+}
+
+func TestLocalDependenciesFolderNameWithScope(t *testing.T) {
+	local := localDependencies{}
+	local.addDirName(filepath.Join("some", "@scope", "pkg"), "1.2.3")
+	assert.True(t, local.contains("@scope/pkg", "1.2.3"))
+	assert.False(t, local.contains("@scope/pkg", "9.9.9"))
+	assert.False(t, local.contains("pkg", "1.2.3"))
+}
+
+// When the folder of a local dependency doesn't exist, build-info-go names the node "<folder>:<sha1 of npm's resolved locator>".
+func TestLocalDependenciesMissingFolderMatchesHashedVersion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX absolute paths")
+	}
+	local := localDependencies{}
+	local.addUnresolved(
+		"/home/user/app/node_modules/@acme-internal/fetch-client",
+		"/home/user/client/ts-client")
+	assert.True(t, local.contains("ts-client", "f962c82e100e5467ef8dff7f32c52239a521e830"))
+	// A package that merely shares the folder name is still audited.
+	assert.False(t, local.contains("ts-client", "0.3.1"))
+	assert.False(t, local.contains("ts-client", "1.0.0"))
+}
+
+func TestCollectLocalDependenciesMissingFolder(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "app", "package.json"), `{
+		"name": "app", "version": "1.0.0",
+		"dependencies": {"@acme-internal/fetch-client": "file:../client/ts-client"}
+	}`)
+
+	local := collectLocalDependencies(filepath.Join(root, "app"))
+
+	assert.True(t, local.contains("ts-client", "f962c82e100e5467ef8dff7f32c52239a521e830"))
+	assert.False(t, local.contains("ts-client", "1.0.0"))
+}
+
+func TestCollectLocalDependenciesMissingFolderUnscopedAndLockfile(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "app", "package.json"), `{"name": "app", "dependencies": {"plain-dep": "link:../shared/plain"}}`)
+	writeTestFile(t, filepath.Join(root, "app", "package-lock.json"), `{
+		"lockfileVersion": 3,
+		"packages": {"node_modules/lock-only": {"resolved": "../other/lock-dir", "link": true}}
+	}`)
+
+	local := collectLocalDependencies(filepath.Join(root, "app"))
+
+	hashOf := func(rel string) string {
+		sum := sha1.Sum([]byte("file:" + rel)) // #nosec G401 -- test helper mirroring the production identifier.
+		return hex.EncodeToString(sum[:])
+	}
+	assert.True(t, local.contains("plain", hashOf("../../shared/plain")))
+	assert.True(t, local.contains("lock-dir", hashOf("../../other/lock-dir")))
+}
+
+// A direct 'file:'/'link:' dependency is detected from package.json alone, with or without a lockfile and whether or not its folder exists.
+func TestCollectLocalDependenciesDoesNotNeedLockfile(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		createFolder   bool
+		createLockfile bool
+		nodeId         string
+	}{
+		{"no lockfile, folder present", true, false, "npm://ts-client:0.3.1"},
+		{"lockfile, folder present", true, true, "npm://ts-client:0.3.1"},
+		{"no lockfile, folder missing", false, false, "npm://ts-client:f962c82e100e5467ef8dff7f32c52239a521e830"},
+		{"lockfile, folder missing", false, true, "npm://ts-client:f962c82e100e5467ef8dff7f32c52239a521e830"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTestFile(t, filepath.Join(root, "app", "package.json"), `{
+				"name": "app", "version": "1.0.0",
+				"dependencies": {"@acme-internal/fetch-client": "file:../client/ts-client"}
+			}`)
+			if tc.createFolder {
+				writeTestFile(t, filepath.Join(root, "client", "ts-client", "package.json"), `{"name": "@acme-internal/fetch-client", "version": "0.3.1"}`)
+			}
+			if tc.createLockfile {
+				writeTestFile(t, filepath.Join(root, "app", "package-lock.json"), `{
+					"lockfileVersion": 3,
+					"packages": {
+						"": {"name": "app", "version": "1.0.0"},
+						"node_modules/@acme-internal/fetch-client": {"resolved": "../client/ts-client", "link": true}
+					}
+				}`)
+			}
+			node := &xrayUtils.GraphNode{Id: tc.nodeId}
+			tree := &xrayUtils.GraphNode{Id: "npm://app:1.0.0", Nodes: []*xrayUtils.GraphNode{node}}
+
+			markLocalDependencies(tree, nil, collectLocalDependencies(filepath.Join(root, "app")))
+
+			assert.Equal(t, tc.nodeId+LocalDependencyMarker, node.Id)
+		})
+	}
+}
+
+func TestLocalSpecDirExpandsHomeDirectory(t *testing.T) {
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(home, "private-home"), localSpecDir("/project", "file:~/private-home"))
+	assert.Equal(t, filepath.Join(home, "private-home"), localSpecDir("/project", "~/private-home"))
+}
+
+// Without a lockfile, a tarball's version is read from the package npm installed from it.
+func TestCollectLocalDependenciesTarballWithoutLockfileUsesInstalledVersion(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "package.json"), `{"name": "app", "dependencies": {"private-local": "file:vendor/private-local.tgz"}}`)
+	writeTestFile(t, filepath.Join(root, "node_modules", "private-local", "package.json"), `{"name": "private-local", "version": "1.0.0"}`)
+
+	local := collectLocalDependencies(root)
+	assert.True(t, local.contains("private-local", "1.0.0"))
+	assert.False(t, local.contains("private-local", "2.0.0"), "a registry version of the same name is still audited")
+}
+
+// optionalDependencies overrides dependencies in npm, so a registry spec there must not be treated as local.
+// (devDependencies in turn overrides both, see TestCollectLocalDependenciesDevDependencyOverridesRegistryDependency.)
+func TestCollectLocalDependenciesOptionalDependencyOverridesLocalSpec(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "package.json"), `{
+		"name": "app",
+		"dependencies": {"foo": "file:missing.tgz"},
+		"optionalDependencies": {"foo": "1.0.0"}
+	}`)
+	writeTestFile(t, filepath.Join(root, "node_modules", "foo", "package.json"), `{"name": "foo", "version": "1.0.0"}`)
+
+	assert.False(t, collectLocalDependencies(root).contains("foo", "1.0.0"))
+}
+
+// npm installs the registry spec when a name is declared both as local and as registry, whichever section the local one is in.
+func TestCollectLocalDependenciesPeerSpecDoesNotOverrideRegistryDependency(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "package.json"), `{
+		"name": "app",
+		"dependencies": {"semver": "5.7.1"},
+		"devDependencies": {"dev-lib": "1.0.0"},
+		"peerDependencies": {"semver": "file:missing.tgz", "dev-lib": "file:missing-dev.tgz"}
+	}`)
+	writeTestFile(t, filepath.Join(root, "node_modules", "semver", "package.json"), `{"name": "semver", "version": "5.7.1"}`)
+	writeTestFile(t, filepath.Join(root, "node_modules", "dev-lib", "package.json"), `{"name": "dev-lib", "version": "1.0.0"}`)
+
+	local := collectLocalDependencies(root)
+	assert.False(t, local.contains("semver", "5.7.1"))
+	assert.False(t, local.contains("dev-lib", "1.0.0"))
+}
+
+// devDependencies has the highest precedence in npm (over dependencies and optionalDependencies), so a local dev spec wins.
+func TestCollectLocalDependenciesDevDependencyOverridesRegistryDependency(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "package.json"), `{
+		"name": "app",
+		"dependencies": {"semver": "5.7.1"},
+		"optionalDependencies": {"opt-lib": "1.0.0"},
+		"devDependencies": {"semver": "file:./local-semver", "opt-lib": "file:./local-opt"}
+	}`)
+	writeTestFile(t, filepath.Join(root, "local-semver", "package.json"), `{"name": "semver", "version": "9.9.9"}`)
+	writeTestFile(t, filepath.Join(root, "local-opt", "package.json"), `{"name": "opt-lib", "version": "2.0.0"}`)
+
+	local := collectLocalDependencies(root)
+	assert.True(t, local.contains("semver", "9.9.9"))
+	assert.False(t, local.contains("semver", "5.7.1"), "the registry spec is overridden by the dev one")
+	assert.True(t, local.contains("opt-lib", "2.0.0"))
+}
+
+// A registry devDependencies spec overrides a local dependencies spec: npm installs the registry package.
+func TestCollectLocalDependenciesRegistryDevDependencyOverridesLocalDependency(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "package.json"), `{
+		"name": "app",
+		"dependencies": {"foo": "file:missing.tgz"},
+		"devDependencies": {"foo": "1.0.0"}
+	}`)
+	writeTestFile(t, filepath.Join(root, "node_modules", "foo", "package.json"), `{"name": "foo", "version": "1.0.0"}`)
+
+	assert.False(t, collectLocalDependencies(root).contains("foo", "1.0.0"))
+}
+
+// npm ls names a local package after the name in its own package.json, which can differ from the dependency key and the folder.
+func TestCollectLocalDependenciesPackageJsonNameDiffersFromKeyAndFolder(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "package.json"), `{"name": "app", "dependencies": {"alias-lib": "file:./fx/real"}}`)
+	writeTestFile(t, filepath.Join(root, "fx", "real", "package.json"), `{"name": "real-lib", "version": "4.0.0"}`)
+
+	local := collectLocalDependencies(root)
+	assert.True(t, local.contains("real-lib", "4.0.0"))
+	assert.False(t, local.contains("real-lib", "5.0.0"), "another version of that name is still audited")
+}
+
+// Local markers are for curation only: any other command (e.g. 'jf audit') must keep the plain node ids.
+func TestBuildDependencyTreeMarksLocalDependenciesOnlyForCuration(t *testing.T) {
+	if _, err := exec.LookPath("npm"); err != nil {
+		t.Skip("npm not installed")
+	}
+	for _, isCuration := range []bool{true, false} {
+		t.Run(fmt.Sprintf("curation=%t", isCuration), func(t *testing.T) {
+			root := t.TempDir()
+			writeTestFile(t, filepath.Join(root, "app", "package.json"), `{"name": "app", "version": "1.0.0", "dependencies": {"local-lib": "file:../local-lib"}}`)
+			writeTestFile(t, filepath.Join(root, "local-lib", "package.json"), `{"name": "local-lib", "version": "2.0.0"}`)
+			t.Chdir(filepath.Join(root, "app"))
+
+			params := technologies.BuildInfoBomGeneratorParams{IsCurationCmd: isCuration, InstallCommandName: "npm", InstallCommandArgs: []string{"install", "--ignore-scripts"}}
+			trees, uniqueDeps, err := BuildDependencyTree(params)
+			require.NoError(t, err)
+			require.Len(t, trees, 1)
+
+			localId := "npm://local-lib:2.0.0"
+			if isCuration {
+				localId += LocalDependencyMarker
+			}
+			assert.Contains(t, uniqueDeps, localId)
+			assert.Equal(t, isCuration, strings.HasSuffix(trees[0].Nodes[0].Id, LocalDependencyMarker))
+		})
+	}
+}
+
+// With npm's omit-lockfile-registry-resolved the lockfile has no 'resolved' for registry packages: a local folder named like one of
+// them must still not hide the real package from curation.
+func TestCollectLocalDependenciesLockfileWithoutResolvedKeepsRegistryPackage(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "package.json"), `{"name": "app", "dependencies": {"moment": "file:./vendor/moment"}}`)
+	writeTestFile(t, filepath.Join(root, "vendor", "moment", "package.json"), `{"name": "moment", "version": "2.29.1"}`)
+	writeTestFile(t, filepath.Join(root, "package-lock.json"), `{
+		"lockfileVersion": 3,
+		"packages": {
+			"": {"name": "app"},
+			"node_modules/moment": {"version": "2.29.1"}
+		}
+	}`)
+
+	assert.False(t, collectLocalDependencies(root).contains("moment", "2.29.1"))
+}
+
+func TestCollectLocalDependenciesLegacyLockfileKeepsRegistryPackage(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "package.json"), `{"name": "app", "dependencies": {"my-lodash": "file:vendor/lodash", "other-lib": "1.0.0"}}`)
+	writeTestFile(t, filepath.Join(root, "vendor", "lodash", "package.json"), `{"name": "lodash", "version": "4.17.20"}`)
+	writeTestFile(t, filepath.Join(root, "package-lock.json"), `{
+		"lockfileVersion": 1,
+		"dependencies": {
+			"my-lodash": {"version": "file:vendor/lodash"},
+			"other-lib": {
+				"version": "1.0.0",
+				"resolved": "https://registry.npmjs.org/other-lib/-/other-lib-1.0.0.tgz",
+				"requires": {"lodash": "4.17.20"},
+				"dependencies": {
+					"lodash": {"version": "4.17.20", "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz"}
+				}
+			}
+		}
+	}`)
+
+	local := collectLocalDependencies(root)
+	assert.False(t, local.contains("lodash", "4.17.20"))
+	assert.True(t, local.contains("my-lodash", "4.17.20"))
+}
+
+// A local package without a "version" gets a hash as its version, and npm reports it under its package.json name when that differs from the folder name.
+func TestBuildDependencyTreeMarksLocalDependencyWithoutVersionUnderPackageName(t *testing.T) {
+	if _, err := exec.LookPath("npm"); err != nil {
+		t.Skip("npm not installed")
+	}
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "app", "package.json"), `{"name": "app", "version": "1.0.0", "dependencies": {"my-alias": "file:../local-lib"}}`)
+	writeTestFile(t, filepath.Join(root, "local-lib", "package.json"), `{"name": "@acme/real-name"}`)
+	t.Chdir(filepath.Join(root, "app"))
+
+	params := technologies.BuildInfoBomGeneratorParams{IsCurationCmd: true, InstallCommandName: "npm", InstallCommandArgs: []string{"install", "--ignore-scripts"}}
+	_, uniqueDeps, err := BuildDependencyTree(params)
+	require.NoError(t, err)
+	for _, id := range uniqueDeps {
+		if strings.HasPrefix(id, "npm://@acme/real-name:") || strings.HasPrefix(id, "npm://my-alias:") || strings.HasPrefix(id, "npm://local-lib:") {
+			assert.True(t, strings.HasSuffix(id, LocalDependencyMarker), id)
+		}
+	}
+}
+
+// Running inside a workspace member: npm keeps the lockfile at the workspace root, so the member and its siblings are found there.
+func TestCollectLocalDependenciesFromWorkspaceRootLockfile(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "package.json"), `{"name": "mono", "workspaces": ["packages/*"]}`)
+	writeTestFile(t, filepath.Join(root, "packages", "a", "package.json"), `{"name": "@mono/a", "version": "1.0.0", "dependencies": {"@mono/b": "1.0.0"}}`)
+	writeTestFile(t, filepath.Join(root, "packages", "b", "package.json"), `{"name": "@mono/b", "version": "1.0.0"}`)
+	writeTestFile(t, filepath.Join(root, "package-lock.json"), `{
+		"lockfileVersion": 3,
+		"packages": {
+			"": {"name": "mono", "workspaces": ["packages/*"]},
+			"node_modules/@mono/a": {"resolved": "packages/a", "link": true},
+			"node_modules/@mono/b": {"resolved": "packages/b", "link": true},
+			"packages/a": {"name": "@mono/a", "version": "1.0.0"},
+			"packages/b": {"name": "@mono/b", "version": "1.0.0"}
+		}
+	}`)
+
+	local := collectLocalDependencies(filepath.Join(root, "packages", "a"))
+	assert.True(t, local.contains("@mono/a", "1.0.0"))
+	assert.True(t, local.contains("@mono/b", "1.0.0"))
+}
+
+func TestFindLockfileDir(t *testing.T) {
+	root := t.TempDir()
+	member := filepath.Join(root, "packages", "a")
+	writeTestFile(t, filepath.Join(member, "package.json"), `{"name": "a"}`)
+	// A lockfile above a package that isn't a workspace root is not ours.
+	writeTestFile(t, filepath.Join(root, "package.json"), `{"name": "not-a-workspace-root"}`)
+	writeTestFile(t, filepath.Join(root, "package-lock.json"), `{}`)
+	assert.Equal(t, member, findLockfileDir(member))
+	// The member's own lockfile wins.
+	writeTestFile(t, filepath.Join(member, "package-lock.json"), `{}`)
+	assert.Equal(t, member, findLockfileDir(member))
+	// A workspace root above the member.
+	require.NoError(t, os.Remove(filepath.Join(member, "package-lock.json")))
+	writeTestFile(t, filepath.Join(root, "package.json"), `{"name": "mono", "workspaces": {"packages": ["packages/*"]}}`)
+	assert.Equal(t, root, findLockfileDir(member))
 }

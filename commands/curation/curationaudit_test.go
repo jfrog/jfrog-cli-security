@@ -24,6 +24,7 @@ import (
 	"github.com/jfrog/jfrog-cli-security/sca/bom/buildinfo/technologies"
 	_go "github.com/jfrog/jfrog-cli-security/sca/bom/buildinfo/technologies/go"
 	"github.com/jfrog/jfrog-cli-security/sca/bom/buildinfo/technologies/java"
+	npmtech "github.com/jfrog/jfrog-cli-security/sca/bom/buildinfo/technologies/npm"
 	"github.com/jfrog/jfrog-cli-security/utils/formats"
 
 	"github.com/google/uuid"
@@ -213,6 +214,27 @@ func TestGetNameScopeAndVersion(t *testing.T) {
 			assert.Equal(t, tt.wantName, gotName, "getNpmNameScopeAndVersion() gotName = %v, want %v", gotName, tt.wantName)
 			assert.Equal(t, tt.wantScope, gotScope, "getNpmNameScopeAndVersion() gotScope = %v, want %v", gotScope, tt.wantScope)
 			assert.Equal(t, tt.wantVersion, gotVersion, "getNpmNameScopeAndVersion() gotVersion = %v, want %v", gotVersion, tt.wantVersion)
+		})
+	}
+}
+
+func TestGetNpmNameScopeAndVersionSkipsLocalDependency(t *testing.T) {
+	tests := []struct {
+		name        string
+		componentId string
+		wantName    string
+		wantVersion string
+	}{
+		{name: "unscoped local dependency", componentId: "npm://local-pkg:1.0.0" + npmtech.LocalDependencyMarker, wantName: "local-pkg", wantVersion: "1.0.0"},
+		{name: "scoped local dependency", componentId: "npm://@acme-internal/fetch-client:0.3.1" + npmtech.LocalDependencyMarker, wantName: "@acme-internal/fetch-client", wantVersion: "0.3.1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotUrls, gotName, _, gotVersion := getNpmNameScopeAndVersion(tt.componentId, "http://localhost:8000/artifactory", "npm", techutils.Npm.String())
+			// No download URL means fetchNodeStatus never sends the HEAD request that 404s for an unpublished package.
+			assert.Empty(t, gotUrls)
+			assert.Equal(t, tt.wantName, gotName)
+			assert.Equal(t, tt.wantVersion, gotVersion)
 		})
 	}
 }
@@ -1058,6 +1080,44 @@ func getTestCasesForDoCurationAudit() []testCase {
 					},
 				},
 					totalNumberOfPackages: 2,
+				},
+			},
+		},
+		{
+			name:                   "npm tree - local dependencies are skipped, their published child is audited",
+			tech:                   techutils.Npm,
+			pathToProject:          filepath.Join("projects", "package-managers", "npm", "npm-local-deps"),
+			shouldIgnoreConfigFile: true,
+			expectedRequest: map[string]bool{
+				"/api/npm/npms/lightweight/-/lightweight-0.1.0.tgz": false,
+				"/api/npm/npms/underscore/-/underscore-1.13.6.tgz":  false,
+			},
+			requestToFail: map[string]bool{
+				"/api/npm/npms/underscore/-/underscore-1.13.6.tgz": false,
+				"/api/npm/npms/local-lib/-/local-lib-1.0.0.tgz":    false,
+				"/api/npm/npms/ws-member/-/ws-member-2.0.0.tgz":    false,
+			},
+			expectedResp: map[string]*CurationReport{
+				"npm_local_test:1.0.0": {packagesStatus: []*PackageStatus{
+					{
+						Action:            "blocked",
+						ParentVersion:     "1.0.0",
+						ParentName:        "local-lib",
+						BlockedPackageUrl: "/api/npm/npms/underscore/-/underscore-1.13.6.tgz",
+						PackageName:       "underscore",
+						PackageVersion:    "1.13.6",
+						BlockingReason:    "Policy violations",
+						PkgType:           "npm",
+						DepRelation:       "indirect",
+						Policy: []Policy{
+							{
+								Policy:    "pol1",
+								Condition: "cond1",
+							},
+						},
+					},
+				},
+					totalNumberOfPackages: 4,
 				},
 			},
 		},
