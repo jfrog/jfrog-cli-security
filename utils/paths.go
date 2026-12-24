@@ -88,14 +88,6 @@ func getProjectPathHash() (string, error) {
 	return Sha1Hash(workingDir)
 }
 
-func GetCurationPipCacheFolder() (string, error) {
-	curationFolder, err := GetCurationCacheFolder()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(curationFolder, "pip"), nil
-}
-
 func GetCurationNugetCacheFolder() (string, error) {
 	curationFolder, err := GetCurationCacheFolder()
 	if err != nil {

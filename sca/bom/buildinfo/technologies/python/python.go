@@ -57,7 +57,9 @@ const (
 	pythonReportFile            = "report.json"
 	poetryLockFile              = "poetry.lock"
 
-	CurationPipMinimumVersion    = "23.0.0"
+	CurationPipMinimumVersion = "23.0.0"
+	// Oldest pip with --dry-run and --report; curation stops with an error below it.
+	curationPipRequiredVersion   = "22.2.0"
 	PoetryNoInteractionFlag      = "--no-interaction"
 	pyprojectToml                = "pyproject.toml"
 	CurationPoetryMinimumVersion = "1.2.0"
@@ -81,6 +83,9 @@ var (
 	// pipenvVersionRegex matches the date-based version emitted by `pipenv --version`,
 	// e.g. "pipenv, version 2023.7.4" or "pipenv, version 2026.6.1".
 	pipenvVersionRegex = regexp.MustCompile(`pipenv,\s+version\s+(\S+)`)
+
+	// pipVersionRegex matches the "pip 23.0.1 from /path (python 3.11)" line of `pip --version`.
+	pipVersionRegex = regexp.MustCompile(`(?m)^pip\s+(\S+)\s+from\s`)
 )
 
 // parsePoetryVersion extracts the semantic version (e.g. "1.2.2") from the
@@ -155,7 +160,7 @@ func getDependencies(params technologies.BuildInfoBomGeneratorParams, technology
 		return
 	}
 	log.Debug(fmt.Sprintf("Python (%s): created temp working dir at %s", technology, tempDirPath))
-	if technology == techutils.Poetry && params.IsCurationCmd {
+	if cleanupTempDirOnInterrupt(technology, params.IsCurationCmd) {
 		stopInterruptCleanup := cleanupOnInterrupt(tempDirPath)
 		defer stopInterruptCleanup()
 	}
@@ -195,6 +200,17 @@ func getDependencies(params technologies.BuildInfoBomGeneratorParams, technology
 			"NOTE: in this case all dependencies must be manually pre-installed by the user", technology))
 	}
 
+	if technology == techutils.Pip && params.IsCurationCmd {
+		var pipReport *pypiReport
+		if pipReport, err = readPipReportIfExists(); err != nil {
+			return
+		}
+		rootDetected, dependenciesGraph, directDependencies = buildPipDependencyGraphFromReport(pipReport, rootDetected)
+		downloadUrls = getPipDownloadUrlsFromReport(pipReport)
+		log.Debug(fmt.Sprintf("Pip: built the dependency graph from the pip report — %d packages, %d direct dependencies", len(dependenciesGraph), len(directDependencies)))
+		return
+	}
+
 	localDependenciesPath, err := config.GetJfrogDependenciesPath()
 	if err != nil {
 		return
@@ -222,8 +238,6 @@ func getDependencies(params technologies.BuildInfoBomGeneratorParams, technology
 		return
 	}
 	switch technology {
-	case techutils.Pip:
-		downloadUrls, err = processPipDownloadsUrlsFromReportFile()
 	case techutils.Poetry:
 		downloadUrls, err = buildPoetryDownloadUrlsMap(params.ServerDetails, params.DependenciesRepository)
 		log.Debug(fmt.Sprintf("Poetry: curation download-URL map built — %d packages resolved", len(downloadUrls)))
@@ -234,23 +248,13 @@ func getDependencies(params technologies.BuildInfoBomGeneratorParams, technology
 	return
 }
 
-func shouldRunPythonInstall(params technologies.BuildInfoBomGeneratorParams, technology techutils.Technology) bool {
-	return !params.SkipAutoInstall || (technology == techutils.Pipenv && params.IsCurationCmd)
+// cleanupTempDirOnInterrupt tells if the temp dir (project copy, venv, pip temp files) is removed on Ctrl+C or SIGTERM.
+func cleanupTempDirOnInterrupt(technology techutils.Technology, isCurationCmd bool) bool {
+	return isCurationCmd && (technology == techutils.Poetry || technology == techutils.Pip)
 }
 
-func processPipDownloadsUrlsFromReportFile() (map[string]string, error) {
-	pipReport, err := readPipReportIfExists()
-	if err != nil {
-		return nil, err
-	}
-	pipUrls := map[string]string{}
-	for _, dep := range pipReport.Install {
-		if dep.MetaData.Name != "" {
-			compId := PythonPackageTypeIdentifier + strings.ToLower(dep.MetaData.Name) + ":" + dep.MetaData.Version
-			pipUrls[compId] = strings.Replace(dep.DownloadInfo.Url, "api/curation/audit/", "", 1)
-		}
-	}
-	return pipUrls, nil
+func shouldRunPythonInstall(params technologies.BuildInfoBomGeneratorParams, technology techutils.Technology) bool {
+	return !params.SkipAutoInstall || (technology == techutils.Pipenv && params.IsCurationCmd)
 }
 
 func readPipReportIfExists() (pipReport *pypiReport, err error) {
@@ -273,22 +277,492 @@ func readPipReportIfExists() (pipReport *pypiReport, err error) {
 	return
 }
 
+// pip curation builds the dependency graph from pip's report.json instead of an installed venv.
+// Each package's Requires-Dist is filtered by its markers (e.g. python_version, extras).
+
 type pypiReport struct {
-	Install []pypiReportInfo
+	Install     []pypiReportInfo  `json:"install"`
+	Environment map[string]string `json:"environment"`
 }
 
 type pypiReportInfo struct {
-	DownloadInfo pypiDownloadInfo `json:"download_info"`
-	MetaData     pypiMetaData     `json:"metadata"`
+	DownloadInfo    pypiDownloadInfo `json:"download_info"`
+	MetaData        pypiMetaData     `json:"metadata"`
+	Requested       bool             `json:"requested"`
+	RequestedExtras []string         `json:"requested_extras"`
 }
 
 type pypiDownloadInfo struct {
-	Url string `json:"url"`
+	Url     string    `json:"url"`
+	DirInfo *struct{} `json:"dir_info"`
 }
 
 type pypiMetaData struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
+	Name         string   `json:"name"`
+	Version      string   `json:"version"`
+	RequiresDist []string `json:"requires_dist"`
+}
+
+// graphKey returns "name:version", with the name formatted like pipdeptree does (e.g. 'typing-extensions').
+func (info pypiReportInfo) graphKey() string {
+	return strings.ToLower(pkgResourcesUnsafeNameChars.ReplaceAllString(info.MetaData.Name, "-")) + ":" + info.MetaData.Version
+}
+
+var pkgResourcesUnsafeNameChars = regexp.MustCompile(`[^A-Za-z0-9.]+`)
+
+// buildPipDependencyGraphFromReport returns the dependency graph and the direct dependencies from the pip report.
+// For 'pip install .' (installedProject) the local project is the single root.
+func buildPipDependencyGraphFromReport(report *pypiReport, installedProject bool) (rootDetected bool, dependenciesGraph map[string][]string, directDependencies []string) {
+	dependenciesGraph = map[string][]string{}
+	byCanonicalName := map[string]pypiReportInfo{}
+	var ordered []pypiReportInfo
+	for _, info := range report.Install {
+		if info.MetaData.Name == "" {
+			continue
+		}
+		byCanonicalName[NormalizePypiName(info.MetaData.Name)] = info
+		ordered = append(ordered, info)
+	}
+
+	activeExtras := map[string]map[string]bool{}
+	addExtras := func(canonicalName string, extras []string) (changed bool) {
+		if activeExtras[canonicalName] == nil {
+			activeExtras[canonicalName] = map[string]bool{"": true}
+			changed = true
+		}
+		for _, extra := range extras {
+			extra = NormalizePypiName(extra)
+			if !activeExtras[canonicalName][extra] {
+				activeExtras[canonicalName][extra] = true
+				changed = true
+			}
+		}
+		return
+	}
+	for _, info := range ordered {
+		addExtras(NormalizePypiName(info.MetaData.Name), info.RequestedExtras)
+	}
+
+	edges := map[string][]string{}
+	for changed := true; changed; {
+		changed = false
+		edges = map[string][]string{}
+		for _, info := range ordered {
+			parentName := NormalizePypiName(info.MetaData.Name)
+			for _, rawRequirement := range info.MetaData.RequiresDist {
+				requirement, err := parsePipRequirement(rawRequirement)
+				if err != nil {
+					log.Debug(fmt.Sprintf("Skipping requirement %q of %s: %s", rawRequirement, info.graphKey(), err.Error()))
+					continue
+				}
+				child, resolved := byCanonicalName[requirement.canonicalName]
+				if !resolved || !requirement.appliesTo(report.Environment, activeExtras[parentName]) {
+					continue
+				}
+				childKey := child.graphKey()
+				if childKey != info.graphKey() && !slices.Contains(edges[info.graphKey()], childKey) {
+					edges[info.graphKey()] = append(edges[info.graphKey()], childKey)
+				}
+				if addExtras(requirement.canonicalName, requirement.extras) {
+					changed = true
+				}
+			}
+		}
+	}
+	for _, info := range ordered {
+		dependenciesGraph[info.graphKey()] = edges[info.graphKey()]
+	}
+
+	for _, info := range ordered {
+		if !info.Requested {
+			continue
+		}
+		if installedProject && info.DownloadInfo.DirInfo != nil {
+			rootDetected = true
+			directDependencies = []string{info.graphKey()}
+			break
+		}
+		directDependencies = append(directDependencies, info.graphKey())
+	}
+
+	// Every resolved package must be audited, so an unreachable one is added as a direct dependency.
+	reachable := map[string]bool{}
+	var visit func(string)
+	visit = func(key string) {
+		if reachable[key] {
+			return
+		}
+		reachable[key] = true
+		for _, child := range dependenciesGraph[key] {
+			visit(child)
+		}
+	}
+	for _, direct := range directDependencies {
+		visit(direct)
+	}
+	for _, info := range ordered {
+		if !reachable[info.graphKey()] {
+			log.Debug(fmt.Sprintf("Package %s from the pip report is not reachable from the direct dependencies, adding it as a direct dependency", info.graphKey()))
+			if rootDetected {
+				dependenciesGraph[directDependencies[0]] = append(dependenciesGraph[directDependencies[0]], info.graphKey())
+			} else {
+				directDependencies = append(directDependencies, info.graphKey())
+			}
+			visit(info.graphKey())
+		}
+	}
+	return
+}
+
+func getPipDownloadUrlsFromReport(report *pypiReport) map[string]string {
+	pipUrls := map[string]string{}
+	for _, dep := range report.Install {
+		if dep.MetaData.Name != "" {
+			pipUrls[PythonPackageTypeIdentifier+dep.graphKey()] = strings.Replace(dep.DownloadInfo.Url, "api/curation/audit/", "", 1)
+		}
+	}
+	return pipUrls
+}
+
+var requirementNameRegex = regexp.MustCompile(`^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[([^\]]*)\])?`)
+
+type pipRequirement struct {
+	canonicalName string
+	extras        []string
+	marker        string
+}
+
+func parsePipRequirement(raw string) (pipRequirement, error) {
+	spec, marker, _ := strings.Cut(raw, ";")
+	match := requirementNameRegex.FindStringSubmatch(spec)
+	if match == nil {
+		return pipRequirement{}, fmt.Errorf("couldn't parse the package name")
+	}
+	requirement := pipRequirement{canonicalName: NormalizePypiName(match[1]), marker: strings.TrimSpace(marker)}
+	for _, extra := range strings.Split(match[2], ",") {
+		if extra = strings.TrimSpace(extra); extra != "" {
+			requirement.extras = append(requirement.extras, extra)
+		}
+	}
+	return requirement, nil
+}
+
+// appliesTo reports whether the requirement's marker matches the environment and the parent's extras.
+// A marker that can't be evaluated counts as a match.
+func (r pipRequirement) appliesTo(environment map[string]string, parentExtras map[string]bool) bool {
+	if r.marker == "" {
+		return true
+	}
+	extras := []string{""}
+	for extra := range parentExtras {
+		if extra != "" {
+			extras = append(extras, extra)
+		}
+	}
+	for _, extra := range extras {
+		result, err := evaluateMarker(r.marker, environment, extra)
+		if err != nil {
+			log.Debug(fmt.Sprintf("Couldn't evaluate marker %q, assuming it applies: %s", r.marker, err.Error()))
+			return true
+		}
+		if result {
+			return true
+		}
+	}
+	return false
+}
+
+type markerToken struct {
+	kind  string
+	value string
+}
+
+func tokenizeMarker(marker string) ([]markerToken, error) {
+	var tokens []markerToken
+	for i := 0; i < len(marker); {
+		c := marker[i]
+		switch {
+		case c == ' ' || c == '\t':
+			i++
+		case c == '(' || c == ')':
+			tokens = append(tokens, markerToken{kind: string(c)})
+			i++
+		case c == '"' || c == '\'':
+			end := strings.IndexByte(marker[i+1:], c)
+			if end < 0 {
+				return nil, fmt.Errorf("unterminated string")
+			}
+			tokens = append(tokens, markerToken{kind: "str", value: marker[i+1 : i+1+end]})
+			i += end + 2
+		case strings.ContainsRune("=!<>~", rune(c)):
+			j := i
+			for j < len(marker) && strings.ContainsRune("=!<>~", rune(marker[j])) {
+				j++
+			}
+			tokens = append(tokens, markerToken{kind: "op", value: marker[i:j]})
+			i = j
+		default:
+			j := i
+			for j < len(marker) && (isMarkerIdentifierChar(marker[j])) {
+				j++
+			}
+			if j == i {
+				return nil, fmt.Errorf("unexpected character %q", c)
+			}
+			word := marker[i:j]
+			i = j
+			switch word {
+			case "and", "or":
+				tokens = append(tokens, markerToken{kind: word})
+			case "in":
+				tokens = append(tokens, markerToken{kind: "op", value: "in"})
+			case "not":
+				// Only valid as part of 'not in'.
+				tokens = append(tokens, markerToken{kind: "op", value: "not in"})
+				rest := strings.TrimLeft(marker[i:], " \t")
+				if !strings.HasPrefix(rest, "in") {
+					return nil, fmt.Errorf("expected 'in' after 'not'")
+				}
+				i = len(marker) - len(rest) + 2
+			default:
+				tokens = append(tokens, markerToken{kind: "var", value: word})
+			}
+		}
+	}
+	return tokens, nil
+}
+
+func isMarkerIdentifierChar(c byte) bool {
+	return c == '_' || c == '.' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+type markerParser struct {
+	tokens      []markerToken
+	pos         int
+	environment map[string]string
+	extra       string
+}
+
+func evaluateMarker(marker string, environment map[string]string, extra string) (bool, error) {
+	tokens, err := tokenizeMarker(marker)
+	if err != nil {
+		return false, err
+	}
+	parser := &markerParser{tokens: tokens, environment: environment, extra: extra}
+	result, err := parser.parseOr()
+	if err != nil {
+		return false, err
+	}
+	if parser.pos != len(tokens) {
+		return false, fmt.Errorf("unexpected token at position %d", parser.pos)
+	}
+	return result, nil
+}
+
+func (p *markerParser) peek() *markerToken {
+	if p.pos < len(p.tokens) {
+		return &p.tokens[p.pos]
+	}
+	return nil
+}
+
+func (p *markerParser) parseOr() (bool, error) {
+	result, err := p.parseAnd()
+	for err == nil && p.peek() != nil && p.peek().kind == "or" {
+		p.pos++
+		var right bool
+		if right, err = p.parseAnd(); err == nil {
+			result = result || right
+		}
+	}
+	return result, err
+}
+
+func (p *markerParser) parseAnd() (bool, error) {
+	result, err := p.parseAtom()
+	for err == nil && p.peek() != nil && p.peek().kind == "and" {
+		p.pos++
+		var right bool
+		if right, err = p.parseAtom(); err == nil {
+			result = result && right
+		}
+	}
+	return result, err
+}
+
+func (p *markerParser) parseAtom() (bool, error) {
+	token := p.peek()
+	if token == nil {
+		return false, fmt.Errorf("unexpected end of marker")
+	}
+	if token.kind == "(" {
+		p.pos++
+		result, err := p.parseOr()
+		if err != nil {
+			return false, err
+		}
+		if closing := p.peek(); closing == nil || closing.kind != ")" {
+			return false, fmt.Errorf("missing ')'")
+		}
+		p.pos++
+		return result, nil
+	}
+	if p.pos+2 >= len(p.tokens) {
+		return false, fmt.Errorf("incomplete expression")
+	}
+	left, op, right := p.tokens[p.pos], p.tokens[p.pos+1], p.tokens[p.pos+2]
+	if op.kind != "op" {
+		return false, fmt.Errorf("expected an operator, got %q", op.value)
+	}
+	p.pos += 3
+	isExtra := (left.kind == "var" && left.value == "extra") || (right.kind == "var" && right.value == "extra")
+	leftValue, err := p.resolveValue(left)
+	if err != nil {
+		return false, err
+	}
+	rightValue, err := p.resolveValue(right)
+	if err != nil {
+		return false, err
+	}
+	if isExtra {
+		leftValue, rightValue = NormalizePypiName(leftValue), NormalizePypiName(rightValue)
+	}
+	return compareMarkerValues(leftValue, op.value, rightValue)
+}
+
+func (p *markerParser) resolveValue(token markerToken) (string, error) {
+	switch token.kind {
+	case "str":
+		return token.value, nil
+	case "var":
+		if token.value == "extra" {
+			return p.extra, nil
+		}
+		name := strings.ReplaceAll(token.value, ".", "_")
+		if name == "python_implementation" {
+			name = "platform_python_implementation"
+		}
+		value, ok := p.environment[name]
+		if !ok {
+			return "", fmt.Errorf("unknown marker variable %q", token.value)
+		}
+		return value, nil
+	}
+	return "", fmt.Errorf("unexpected token %q", token.value)
+}
+
+func compareMarkerValues(left, op, right string) (bool, error) {
+	switch op {
+	case "in":
+		return strings.Contains(right, left), nil
+	case "not in":
+		return !strings.Contains(right, left), nil
+	case "===":
+		return left == right, nil
+	}
+	if leftVersion, ok := parsePep440Release(left); ok {
+		if strings.HasSuffix(right, ".*") && (op == "==" || op == "!=") {
+			prefix, prefixOk := parsePep440Release(strings.TrimSuffix(right, ".*"))
+			if prefixOk {
+				matches := len(leftVersion.release) >= len(prefix.release) && slices.Equal(leftVersion.release[:len(prefix.release)], prefix.release)
+				return matches == (op == "=="), nil
+			}
+		}
+		if rightVersion, ok := parsePep440Release(right); ok {
+			cmp := leftVersion.compare(rightVersion)
+			switch op {
+			case "==":
+				return cmp == 0, nil
+			case "!=":
+				return cmp != 0, nil
+			case "<":
+				return cmp < 0, nil
+			case "<=":
+				return cmp <= 0, nil
+			case ">":
+				return cmp > 0, nil
+			case ">=":
+				return cmp >= 0, nil
+			case "~=":
+				if len(rightVersion.release) < 2 {
+					return false, fmt.Errorf("invalid compatible release %q", right)
+				}
+				prefix := rightVersion.release[:len(rightVersion.release)-1]
+				return cmp >= 0 && len(leftVersion.release) >= len(prefix) && slices.Equal(leftVersion.release[:len(prefix)], prefix), nil
+			}
+		}
+	}
+	switch op {
+	case "==":
+		return left == right, nil
+	case "!=":
+		return left != right, nil
+	case "<":
+		return left < right, nil
+	case "<=":
+		return left <= right, nil
+	case ">":
+		return left > right, nil
+	case ">=":
+		return left >= right, nil
+	}
+	return false, fmt.Errorf("unsupported operator %q", op)
+}
+
+var (
+	pep440ReleaseRegex = regexp.MustCompile(`^v?(\d+(?:\.\d+)*)(.*)$`)
+	pep440SuffixRegex  = regexp.MustCompile(`^(a|b|c|rc|alpha|beta|pre|preview|dev|post|r|rev)\d*`)
+)
+
+type pep440Release struct {
+	release      []int
+	isPreRelease bool
+}
+
+func parsePep440Release(value string) (pep440Release, bool) {
+	match := pep440ReleaseRegex.FindStringSubmatch(strings.TrimSpace(value))
+	if match == nil {
+		return pep440Release{}, false
+	}
+	var release []int
+	for _, part := range strings.Split(match[1], ".") {
+		number, err := strconv.Atoi(part)
+		if err != nil {
+			return pep440Release{}, false
+		}
+		release = append(release, number)
+	}
+	suffix := strings.ToLower(strings.TrimLeft(match[2], ".-_"))
+	if suffix != "" && !pep440SuffixRegex.MatchString(suffix) {
+		return pep440Release{}, false
+	}
+	isPostRelease := strings.HasPrefix(suffix, "post") || (strings.HasPrefix(suffix, "r") && !strings.HasPrefix(suffix, "rc"))
+	return pep440Release{release: release, isPreRelease: suffix != "" && !isPostRelease}, true
+}
+
+func (v pep440Release) compare(other pep440Release) int {
+	for i := 0; i < max(len(v.release), len(other.release)); i++ {
+		a, b := 0, 0
+		if i < len(v.release) {
+			a = v.release[i]
+		}
+		if i < len(other.release) {
+			b = other.release[i]
+		}
+		if a != b {
+			if a < b {
+				return -1
+			}
+			return 1
+		}
+	}
+	switch {
+	case v.isPreRelease && !other.isPreRelease:
+		return -1
+	case !v.isPreRelease && other.isPreRelease:
+		return 1
+	}
+	return 0
 }
 
 type poetryLockPackage struct {
@@ -1113,7 +1587,7 @@ func watchInterrupt(dir string, signals <-chan os.Signal, done <-chan struct{}, 
 	case sig := <-signals:
 		stopNotify()
 		interruptReceived.Store(true)
-		log.Debug(fmt.Sprintf("Poetry: received %v, removing %s", sig, dir))
+		log.Debug(fmt.Sprintf("Python: received %v, removing %s", sig, dir))
 		killRunningCommands()
 		removeDirAfterInterrupt(dir)
 		terminate(sig)
@@ -1122,7 +1596,7 @@ func watchInterrupt(dir string, signals <-chan os.Signal, done <-chan struct{}, 
 	}
 }
 
-// removeDirAfterInterrupt removes dir, retrying for up to 10s, as a copy or Poetry may still be writing to it while stopping.
+// removeDirAfterInterrupt removes dir, retrying for up to 10s, as a copy, pip or Poetry may still be writing to it while stopping.
 func removeDirAfterInterrupt(dir string) {
 	if wd, err := os.Getwd(); err == nil && isSubPath(dir, wd) {
 		_ = os.Chdir(filepath.Dir(dir))
@@ -2444,7 +2918,15 @@ func protectPipenvCurationEnvironment(pipfilePath string) (restore func() error,
 }
 
 func installPipDeps(params technologies.BuildInfoBomGeneratorParams) (setupFileUsed bool, restoreEnv func() error, err error) {
-	restoreEnv, err = SetPipVirtualEnvPath()
+	restoreEnv = func() error { return nil }
+	var pipEnv []string
+	if params.IsCurationCmd {
+		removeOldCurationPipCache()
+		if pipEnv, err = getCurationPipEnv(); err != nil {
+			return
+		}
+	}
+	restoreEnv, err = setPipVirtualEnvPath(pipEnv)
 	if err != nil {
 		return
 	}
@@ -2457,25 +2939,27 @@ func installPipDeps(params technologies.BuildInfoBomGeneratorParams) (setupFileU
 		}
 	}
 
-	var curationCachePip string
 	var reportFileName string
 	if params.IsCurationCmd {
-		// upgrade pip version to 23.0.0, as it is required for the curation command.
-		if err = upgradePipVersion(CurationPipMinimumVersion); err != nil {
-			log.Warn(fmt.Sprintf("Failed to upgrade pip version, err: %v", err))
+		// Try to upgrade pip to 23.0.0; curation requires at least 22.2.0.
+		pipVersion, upgradeErr := upgradePipVersion(remoteUrl, pipEnv)
+		if upgradeErr != nil {
+			log.Warn(fmt.Sprintf("Failed to upgrade pip version, err: %v", upgradeErr))
+			pipVersion, _ = getPipVersion()
 		}
-		if curationCachePip, err = utils.GetCurationPipCacheFolder(); err != nil {
+		// Stop with a clear message instead of running a pip that doesn't support the curation flags.
+		if err = validateMinimumPipVersion(pipVersion); err != nil {
 			return
 		}
 		reportFileName = pythonReportFile
 	}
 	setupFileUsed = params.PipRequirementsFile == ""
-	pipInstallArgs := getPipInstallArgs(params.PipRequirementsFile, remoteUrl, curationCachePip, reportFileName, params.InstallCommandArgs...)
+	pipInstallArgs := getPipInstallArgs(params.PipRequirementsFile, remoteUrl, reportFileName, params.InstallCommandArgs...)
 	var reqErr error
-	_, err = executeCommand("python", pipInstallArgs...)
+	_, err = executeCommandWithEnv(pipEnv, "python", pipInstallArgs...)
 	if err != nil && params.PipRequirementsFile == "" {
-		pipInstallArgs = getPipInstallArgs("requirements.txt", remoteUrl, curationCachePip, reportFileName, params.InstallCommandArgs...)
-		_, reqErr = executeCommand("python", pipInstallArgs...)
+		pipInstallArgs = getPipInstallArgs("requirements.txt", remoteUrl, reportFileName, params.InstallCommandArgs...)
+		_, reqErr = executeCommandWithEnv(pipEnv, "python", pipInstallArgs...)
 		if reqErr != nil {
 			// Return Pip install error and log the requirements fallback error.
 			log.Debug(reqErr.Error())
@@ -2502,28 +2986,73 @@ func installPipDeps(params technologies.BuildInfoBomGeneratorParams) (setupFileU
 	return
 }
 
-func upgradePipVersion(atLeastVersion string) (err error) {
+// getPipVersion returns the temp venv's pip version, e.g. "23.0.1".
+func getPipVersion() (string, error) {
 	output, err := executeCommand("python", "-m", "pip", "--version")
 	if err != nil {
+		return "", err
+	}
+	return parsePipVersion(output), nil
+}
+
+// parsePipVersion reads the version from the "pip X.Y.Z from ..." line, skipping anything Python prints before it.
+func parsePipVersion(output string) string {
+	if match := pipVersionRegex.FindStringSubmatch(output); match != nil {
+		return match[1]
+	}
+	return ""
+}
+
+// validateMinimumPipVersion returns an error when the pip version is known and below curationPipRequiredVersion.
+func validateMinimumPipVersion(currentVersion string) error {
+	if currentVersion == "" || version.NewVersion(currentVersion).AtLeast(curationPipRequiredVersion) {
+		return nil
+	}
+	return errorutils.CheckErrorf("JFrog CLI pip curation requires pip %s or higher. The current version is: %s", curationPipRequiredVersion, currentVersion)
+}
+
+// upgradePipVersion upgrades the temp venv's pip if it's older than CurationPipMinimumVersion, without using the pip cache.
+// It tries the curation URL first, then pip's default index (as before) if that fails or leaves pip older. It returns the pip version after the upgrade.
+func upgradePipVersion(remoteUrl string, pipEnv []string) (pipVersion string, err error) {
+	if pipVersion, err = getPipVersion(); err != nil {
 		return
 	}
-	outputVersion := ""
-	if splitVersion := strings.Split(output, " "); len(splitVersion) > 1 {
-		outputVersion = splitVersion[1]
-	}
-	log.Debug("Current pip version in virtual env:", outputVersion)
-	if version.NewVersion(outputVersion).AtLeast(atLeastVersion) {
+	log.Debug("Current pip version in virtual env:", pipVersion)
+	if version.NewVersion(pipVersion).AtLeast(CurationPipMinimumVersion) {
 		return
 	}
-	_, err = executeCommand("python", "-m", "pip", "install", "--upgrade", "pip")
-	return
+	upgradeArgs := []string{"-m", "pip", "install", "--upgrade", "pip", "--no-cache-dir"}
+	if remoteUrl != "" {
+		curationArgs := append(slices.Clone(upgradeArgs), artifactoryutils.GetPypiRemoteRegistryFlag(pythonutils.Pip), remoteUrl)
+		if pipVersion, err = runPipUpgrade(pipEnv, curationArgs); err == nil && version.NewVersion(pipVersion).AtLeast(CurationPipMinimumVersion) {
+			return
+		}
+		log.Debug(fmt.Sprintf("pip wasn't upgraded through the curation URL (version: %s, error: %v), trying pip's default index", pipVersion, err))
+	}
+	return runPipUpgrade(pipEnv, upgradeArgs)
+}
+
+// runPipUpgrade runs the pip upgrade and returns the pip version after it; pip can succeed without upgrading (e.g. no newer pip in the index).
+func runPipUpgrade(pipEnv, upgradeArgs []string) (string, error) {
+	if _, err := executeCommandWithEnv(pipEnv, "python", upgradeArgs...); err != nil {
+		return "", err
+	}
+	return getPipVersion()
 }
 
 func executeCommand(executable string, args ...string) (string, error) {
+	return executeCommandWithEnv(nil, executable, args...)
+}
+
+// executeCommandWithEnv runs the command with the current environment plus extraEnv ("KEY=value").
+func executeCommandWithEnv(extraEnv []string, executable string, args ...string) (string, error) {
 	if interruptReceived.Load() {
 		return "", errorutils.CheckErrorf("not running %q, the run was interrupted", executable)
 	}
 	installCmd := exec.Command(executable, args...)
+	if len(extraEnv) > 0 {
+		installCmd.Env = append(os.Environ(), extraEnv...)
+	}
 	maskedCmdString := coreutils.GetMaskedCommandString(installCmd)
 	log.Debug("Running", maskedCmdString)
 	var combinedOutput bytes.Buffer
@@ -2541,7 +3070,48 @@ func executeCommand(executable string, args ...string) (string, error) {
 	return string(output), nil
 }
 
-func getPipInstallArgs(requirementsFile, remoteUrl, cacheFolder, reportFileName string, customArgs ...string) []string {
+// Curation flags: resolve without installing (--dry-run) and without writing the pip cache (--no-cache-dir).
+var curationPipMetadataOnlyArgs = []string{"--dry-run", "--no-cache-dir"}
+
+// pip's temp dir, inside jf's temp working dir, so it's removed with it even when the scan is stopped.
+const curationPipTempDirName = ".jfrog-pip-tmp"
+
+// removeOldCurationPipCache removes the pip cache older JFrog CLI versions kept in the curation folder; it's no longer used.
+func removeOldCurationPipCache() {
+	curationCacheDir, err := utils.GetCurationCacheFolder()
+	if err != nil {
+		return
+	}
+	oldPipCacheDir := filepath.Join(curationCacheDir, "pip")
+	if _, err = os.Stat(oldPipCacheDir); err != nil {
+		return
+	}
+	log.Debug("Removing the old curation pip cache, no longer used:", oldPipCacheDir)
+	if err = os.RemoveAll(oldPipCacheDir); err != nil {
+		log.Debug("Failed to remove the old curation pip cache:", err.Error())
+	}
+}
+
+// getCurationPipEnv returns the env for curation pip runs: no pip cache, also in sub-processes pip starts
+// (e.g. .tar.gz builds), and pip's temp files inside the current (temp working) dir.
+func getCurationPipEnv() ([]string, error) {
+	wd, err := os.Getwd()
+	if err != nil {
+		return nil, errorutils.CheckError(err)
+	}
+	pipTempDir := filepath.Join(wd, curationPipTempDirName)
+	if err = os.MkdirAll(pipTempDir, 0o700); err != nil {
+		return nil, errorutils.CheckError(err)
+	}
+	// TMPDIR is read on Linux/macOS, TEMP and TMP on Windows.
+	// VIRTUALENV_OVERRIDE_APP_DATA keeps virtualenv's app-data (used when 'python -m venv' fails) out of the user's home.
+	return []string{"PIP_NO_CACHE_DIR=1", "TMPDIR=" + pipTempDir, "TEMP=" + pipTempDir, "TMP=" + pipTempDir,
+		virtualenvAppDataEnv + "=" + filepath.Join(pipTempDir, virtualenvAppDataDirName)}, nil
+}
+
+// getPipInstallArgs returns the 'pip install' arguments.
+// A reportFileName means curation: adds --report, --dry-run and --no-cache-dir.
+func getPipInstallArgs(requirementsFile, remoteUrl, reportFileName string, customArgs ...string) []string {
 	args := []string{"-m", "pip", "install"}
 	if requirementsFile == "" {
 		// Run 'pip install .'
@@ -2553,27 +3123,31 @@ func getPipInstallArgs(requirementsFile, remoteUrl, cacheFolder, reportFileName 
 	if remoteUrl != "" {
 		args = append(args, artifactoryutils.GetPypiRemoteRegistryFlag(pythonutils.Pip), remoteUrl)
 	}
-	if cacheFolder != "" {
-		args = append(args, "--cache-dir", cacheFolder)
-	}
 	if reportFileName != "" {
 		// For report to include download urls, pip should ignore installed packages.
 		args = append(args, "--ignore-installed")
 		args = append(args, "--report", reportFileName)
+		args = append(args, curationPipMetadataOnlyArgs...)
 	}
-	args = append(args, parseCustomArgs(remoteUrl, cacheFolder, reportFileName, customArgs...)...)
+	args = append(args, parseCustomArgs(remoteUrl, reportFileName, customArgs...)...)
 	return args
 }
 
-func parseCustomArgs(remoteUrl, cacheFolder, reportFileName string, customArgs ...string) (args []string) {
+func parseCustomArgs(remoteUrl, reportFileName string, customArgs ...string) (args []string) {
 	for i := 0; i < len(customArgs); i++ {
+		if reportFileName != "" {
+			if slices.Contains(curationPipMetadataOnlyArgs, customArgs[i]) {
+				// will be added by default
+				continue
+			}
+		}
 		if strings.Contains(customArgs[i], "-r") {
 			log.Warn("The -r flag is not supported in the custom arguments list. use the 'PipRequirementsFile' instead.")
 			i++
 			continue
 		}
 		if strings.Contains(customArgs[i], "--cache-dir") {
-			if cacheFolder != "" {
+			if reportFileName != "" {
 				log.Warn("The --cache-dir flag is not supported in the custom arguments list. skipping...")
 			} else if i+1 < len(customArgs) {
 				args = append(args, customArgs[i], customArgs[i+1])
@@ -2721,6 +3295,11 @@ func pipenvCurationEnvironment(pipfilePath string) ([]string, error) {
 
 // Execute virtualenv command: "virtualenv venvdir" / "python3 -m venv venvdir" and set path
 func SetPipVirtualEnvPath() (restoreEnv func() error, err error) {
+	return setPipVirtualEnvPath(nil)
+}
+
+// setPipVirtualEnvPath creates the venv with venvEnv added to the environment (e.g. curation's temp and cache dirs).
+func setPipVirtualEnvPath(venvEnv []string) (restoreEnv func() error, err error) {
 	restoreEnv = func() error {
 		return nil
 	}
@@ -2732,11 +3311,11 @@ func SetPipVirtualEnvPath() (restoreEnv func() error, err error) {
 		cmdArgs = append(cmdArgs, windowsPyArg)
 	}
 	cmdArgs = append(cmdArgs, "-m", "venv", venvdirName)
-	_, err = executeCommand(pythonPath, cmdArgs...)
+	_, err = executeCommandWithEnv(venvEnv, pythonPath, cmdArgs...)
 	if err != nil {
 		// Failed running 'python -m venv', trying to run 'virtualenv'
 		log.Debug("Failed running python venv:", err.Error())
-		_, err = executeCommand("virtualenv", "-p", pythonPath, venvdirName)
+		_, err = executeCommandWithEnv(venvEnv, "virtualenv", "-p", pythonPath, venvdirName)
 		if err != nil {
 			return
 		}
