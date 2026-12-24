@@ -32,7 +32,7 @@ const (
 	LegacyPeerDepsFlag    = "--legacy-peer-deps"
 	disableWorkspacesFlag = "--workspaces=false"
 	prodFlag              = "--prod"
-	omitDevFlag           = "--omit=dev"
+	productionFlag        = "--production"
 	// npmConfigEnvPrefix is the env var prefix npm itself defines for overriding any of its config keys
 	// (e.g. npm_config_registry); a key name, not a credential or secret value. Built from two
 	// fragments rather than one literal, since a SAST scanner (JFrog SAST rule go-hardcoded-credentials)
@@ -483,8 +483,10 @@ func buildTreeDepsParam(params *technologies.BuildInfoBomGeneratorParams, npmVer
 }
 
 // replaceProdFlag replaces the abbreviated --prod flag (set for --dep-type prodOnly)
-// with --omit=dev. npm 12 rejects --prod with 'Invalid abbreviated flag "--prod"';
-// --omit=dev has the same meaning and is supported since npm 7.
+// with its full name, --production. npm 12 rejects --prod with 'Invalid abbreviated
+// flag "--prod"' but still accepts --production.
+// --omit=dev is not used because 'npm ls' ignores it before npm 8.7.0, and because it
+// overrides an omit setting from .npmrc (such as omit=optional) instead of adding to it.
 // Only the exact --prod flag that SetNpmScope writes is rewritten; --production
 // and an existing --omit=dev are left unchanged.
 func replaceProdFlag(npmArgs []string, npmVersion *version.Version) []string {
@@ -494,7 +496,7 @@ func replaceProdFlag(npmArgs []string, npmVersion *version.Version) []string {
 	replaced := make([]string, 0, len(npmArgs))
 	for _, arg := range npmArgs {
 		if arg == prodFlag {
-			arg = omitDevFlag
+			arg = productionFlag
 		}
 		replaced = append(replaced, arg)
 	}

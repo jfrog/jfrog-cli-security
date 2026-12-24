@@ -1130,9 +1130,9 @@ func TestReplaceProdFlag(t *testing.T) {
 		args       []string
 		want       []string
 	}{
-		{"npm 12 prodOnly", "12.2.2", []string{"--prod", "--ignore-scripts"}, []string{"--omit=dev", "--ignore-scripts"}},
-		{"npm 7 prodOnly", "7.0.0", []string{"--prod"}, []string{"--omit=dev"}},
-		{"npm 12 prerelease prodOnly", "12.0.0-pre.0", []string{"--prod"}, []string{"--omit=dev"}},
+		{"npm 12 prodOnly", "12.2.2", []string{"--prod", "--ignore-scripts"}, []string{"--production", "--ignore-scripts"}},
+		{"npm 7 prodOnly", "7.0.0", []string{"--prod"}, []string{"--production"}},
+		{"npm 12 prerelease prodOnly", "12.0.0-pre.0", []string{"--prod"}, []string{"--production"}},
 		{"npm 6 keeps --prod", "6.14.18", []string{"--prod"}, []string{"--prod"}},
 		// --dev is left as-is here. On npm 7 and later it aliases --include=dev, so
 		// --dep-type devOnly still returns production dependencies; see #949.
@@ -1156,8 +1156,8 @@ func TestBuildTreeDepsParamDepType(t *testing.T) {
 		npmVersion string
 		want       []string
 	}{
-		{"prodOnly on npm 12", "prodOnly", "12.2.2", []string{"--omit=dev", IgnoreScriptsFlag}},
-		{"prodOnly on npm 7", "prodOnly", "7.0.0", []string{"--omit=dev", IgnoreScriptsFlag}},
+		{"prodOnly on npm 12", "prodOnly", "12.2.2", []string{"--production", IgnoreScriptsFlag}},
+		{"prodOnly on npm 7", "prodOnly", "7.0.0", []string{"--production", IgnoreScriptsFlag}},
 		{"prodOnly on npm 6", "prodOnly", "6.14.18", []string{"--prod", IgnoreScriptsFlag}},
 		{"devOnly on npm 12", "devOnly", "12.2.2", []string{"--dev", IgnoreScriptsFlag}},
 		{"all on npm 12", "", "12.2.2", []string{IgnoreScriptsFlag}},
@@ -1167,6 +1167,45 @@ func TestBuildTreeDepsParamDepType(t *testing.T) {
 			params := (&technologies.BuildInfoBomGeneratorParams{}).SetNpmScope(tt.depType)
 			got := buildTreeDepsParam(params, version.NewVersion(tt.npmVersion))
 			assert.Equal(t, tt.want, got.Args)
+		})
+	}
+}
+
+// Checks which dependencies prodOnly selects, not just the flag spelling: dev dependencies are
+// left out, and an omit setting in the project's .npmrc still applies.
+func TestBuildDependencyTreeProdOnly(t *testing.T) {
+	if _, err := exec.LookPath("npm"); err != nil {
+		t.Skip("npm not installed")
+	}
+	npmVersion, _, err := bibuildutils.GetNpmVersionAndExecPath(&biutils.NullLog{})
+	require.NoError(t, err)
+	for _, omitOptional := range []bool{false, true} {
+		t.Run(fmt.Sprintf("omitOptional=%t", omitOptional), func(t *testing.T) {
+			// 'npm ls' reads the omit setting only since npm 8.7.0.
+			if omitOptional && !npmVersion.AtLeast("8.7.0") {
+				t.Skip("npm ls ignores the omit setting before npm 8.7.0")
+			}
+			root := t.TempDir()
+			app := filepath.Join(root, "app")
+			writeTestFile(t, filepath.Join(app, "package.json"), `{"name": "app", "version": "1.0.0", "dependencies": {"prod-lib": "file:../prod-lib"}, "devDependencies": {"dev-lib": "file:../dev-lib"}, "optionalDependencies": {"optional-lib": "file:../optional-lib"}}`)
+			for _, lib := range []string{"prod-lib", "dev-lib", "optional-lib"} {
+				writeTestFile(t, filepath.Join(root, lib, "package.json"), fmt.Sprintf(`{"name": "%s", "version": "1.0.0"}`, lib))
+			}
+			if omitOptional {
+				writeTestFile(t, filepath.Join(app, ".npmrc"), "omit=optional\n")
+			}
+			t.Chdir(app)
+
+			params := (&technologies.BuildInfoBomGeneratorParams{}).SetNpmScope("prodOnly")
+			_, uniqueDeps, err := BuildDependencyTree(*params)
+			require.NoError(t, err)
+			assert.Contains(t, uniqueDeps, "npm://prod-lib:1.0.0")
+			assert.NotContains(t, uniqueDeps, "npm://dev-lib:1.0.0")
+			if omitOptional {
+				assert.NotContains(t, uniqueDeps, "npm://optional-lib:1.0.0")
+			} else {
+				assert.Contains(t, uniqueDeps, "npm://optional-lib:1.0.0")
+			}
 		})
 	}
 }
