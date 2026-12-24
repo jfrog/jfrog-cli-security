@@ -36,12 +36,11 @@ const (
 
 	// ResultsRepoName is the Artifactory repository the CBOMs are uploaded to (the Xray route accepts a fixed set of names).
 	ResultsRepoName = "cli-scan-results"
-	// UploadPathPrefix is the repo path prefix; a CBOM is stored under <prefix>/<cluster>-<hash>/.
+	// UploadPathPrefix is the repo path prefix; a CBOM is stored under <prefix>/<cluster>-<hash>/<scanner file name>.
+	// The name has no timestamp, so a rerun replaces the cluster's previous artifact.
 	UploadPathPrefix = "jf-cluster-scan"
 
-	cbomPageType      = "cbom"
-	cbomFileExtension = ".cdx.json"
-	timestampLayout   = "20060102T150405Z"
+	cbomPageType = "cbom"
 )
 
 // UploadResult is the outcome of uploading one CBOM.
@@ -72,26 +71,20 @@ type uploadFunc func(params services.UploadScanCdxParams) (*services.UploadScanC
 type XrayUploader struct {
 	serverDetails *config.ServerDetails
 	upload        uploadFunc
-	now           func() time.Time
 	// maxAttempts bounds the attempts of one upload; only a 429 is retried (a 400 never is).
 	maxAttempts int
 	backoff     time.Duration
 	// timeout bounds one attempt; the upload route has no context.
 	timeout time.Duration
-
-	mu   sync.Mutex
-	used map[string]bool
 }
 
 // NewXrayUploader returns the production Uploader. The Xray manager is created on first use, scoped to projectKey when it is not empty.
 func NewXrayUploader(serverDetails *config.ServerDetails, projectKey string) *XrayUploader {
 	u := &XrayUploader{
 		serverDetails: serverDetails,
-		now:           time.Now,
 		maxAttempts:   4,
 		backoff:       2 * time.Second,
 		timeout:       10 * time.Minute,
-		used:          map[string]bool{},
 	}
 	var once sync.Once
 	var uploadErr error
@@ -113,29 +106,12 @@ func NewXrayUploader(serverDetails *config.ServerDetails, projectKey string) *Xr
 	return u
 }
 
-// UploadSegment is the path segment (folder and file name prefix) of a cluster's artifacts: the safe identity plus the
+// UploadSegment is the folder name of a cluster's artifact: the safe identity plus the
 // first 6 hex chars of sha256(context + NUL + clusterName), so identities that sanitise to the same text, or a cluster
 // that reports another cluster's name, never share a folder. Example: "prod-1-3fa9c1".
 func UploadSegment(c scanner.ClusterResult) string {
 	sum := sha256.Sum256([]byte(c.Context + "\x00" + c.ClusterName))
 	return SafePathSegment(scanner.ClusterIdentity(c)) + "-" + hex.EncodeToString(sum[:])[:6]
-}
-
-// uniqueFileName returns <segment>-<UTC>.cdx.json, with a numeric suffix when the same name was already used in this run.
-func (u *XrayUploader) uniqueFileName(segment string) string {
-	stamp := u.now().UTC().Format(timestampLayout)
-	u.mu.Lock()
-	defer u.mu.Unlock()
-	for i := 1; ; i++ {
-		name := fmt.Sprintf("%s-%s%s", segment, stamp, cbomFileExtension)
-		if i > 1 {
-			name = fmt.Sprintf("%s-%s-%d%s", segment, stamp, i, cbomFileExtension)
-		}
-		if key := segment + "/" + name; !u.used[key] {
-			u.used[key] = true
-			return name
-		}
-	}
 }
 
 func (u *XrayUploader) Upload(ctx context.Context, c scanner.ClusterResult) UploadResult {
@@ -148,7 +124,7 @@ func (u *XrayUploader) Upload(ctx context.Context, c scanner.ClusterResult) Uplo
 	params := services.UploadScanCdxParams{
 		RepoName: ResultsRepoName,
 		RepoPath: UploadPathPrefix + "/" + segment,
-		FileName: u.uniqueFileName(segment),
+		FileName: c.File,
 		Bom:      string(bom),
 	}
 	var lastReason string

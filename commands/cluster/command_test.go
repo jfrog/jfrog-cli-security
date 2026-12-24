@@ -222,7 +222,7 @@ func TestRunOneClusterUploadsExactBytesAndPrintsOneJson(t *testing.T) {
 	require.Len(t, posts, 1)
 	assert.Equal(t, ResultsRepoName, posts[0].RepoName)
 	assert.Regexp(t, `^`+UploadPathPrefix+`/ctx-prod-[0-9a-f]{6}$`, posts[0].RepoPath)
-	assert.Regexp(t, `^ctx-prod-[0-9a-f]{6}-\d{8}T\d{6}Z\.cdx\.json$`, posts[0].FileName)
+	assert.Equal(t, "cluster-0.cdx.json", posts[0].FileName, "the artifact keeps the scanner's file name")
 	assert.Equal(t, c.content, posts[0].Bom, "bytes are sent unmodified")
 
 	r := h.report(t)
@@ -267,29 +267,17 @@ func TestRunAllContextsUploadsEveryCluster(t *testing.T) {
 	assert.Len(t, h.report(t).Clusters, 3)
 }
 
-func TestRunHistoryKeepsEveryUpload(t *testing.T) {
+func TestRerunUploadsToTheSamePathSoItOverridesThePreviousArtifact(t *testing.T) {
 	xray := newXrayMock(t)
-	clock := time.Date(2026, 12, 13, 15, 4, 5, 0, time.UTC)
 	for i := 0; i < 2; i++ {
 		h := newHarness(t, okCluster("prod"))
-		u := xray.uploader(t)
-		u.now = func() time.Time { return clock }
-		require.NoError(t, h.run(context.Background(), &Params{}, u))
-		clock = clock.Add(2 * time.Second)
+		require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader(t)))
 	}
 	posts := xray.posted()
 	require.Len(t, posts, 2)
-	assert.Regexp(t, `^ctx-prod-[0-9a-f]{6}-20261213T150405Z\.cdx\.json$`, posts[0].FileName)
-	assert.Regexp(t, `^ctx-prod-[0-9a-f]{6}-20261213T150407Z\.cdx\.json$`, posts[1].FileName)
-}
-
-func TestUniqueFileNameOnSameSecondClash(t *testing.T) {
-	u := NewXrayUploader(nil, "")
-	u.now = func() time.Time { return time.Date(2026, 12, 13, 15, 4, 5, 0, time.UTC) }
-	assert.Equal(t, "prod-20261213T150405Z.cdx.json", u.uniqueFileName("prod"))
-	assert.Equal(t, "prod-20261213T150405Z-2.cdx.json", u.uniqueFileName("prod"))
-	assert.Equal(t, "prod-20261213T150405Z-3.cdx.json", u.uniqueFileName("prod"))
-	assert.Equal(t, "dev-20261213T150405Z.cdx.json", u.uniqueFileName("dev"))
+	assert.Equal(t, posts[0].RepoPath, posts[1].RepoPath)
+	assert.Equal(t, posts[0].FileName, posts[1].FileName)
+	assert.NotContains(t, posts[0].FileName, "Z.cdx")
 }
 
 func TestRunMissingPrerequisiteScansAndUploadsNothing(t *testing.T) {
@@ -585,7 +573,6 @@ func TestUploadFolderFallsBackToClusterNameWhenContextEmptyAndReportAgrees(t *te
 	assert.Regexp(t, `^`+UploadPathPrefix+`/named-[0-9a-f]{6}$`, posts[0].RepoPath)
 	r := h.report(t)
 	assert.Equal(t, "named", r.Clusters[0].Cluster)
-	assert.True(t, strings.HasPrefix(posts[0].FileName, "named-"))
 
 	// Empty ClusterName with a context: the report and the artifact use the context.
 	cl2 := okCluster("x")
