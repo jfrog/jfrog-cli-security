@@ -13,6 +13,7 @@ import (
 
 	biutils "github.com/jfrog/build-info-go/build/utils"
 	buildinfo "github.com/jfrog/build-info-go/entities"
+	"github.com/jfrog/gofrog/version"
 	"github.com/jfrog/jfrog-cli-artifactory/artifactory/commands/npm"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/coreutils"
@@ -30,6 +31,9 @@ const (
 	IgnoreScriptsFlag     = "--ignore-scripts"
 	LegacyPeerDepsFlag    = "--legacy-peer-deps"
 	disableWorkspacesFlag = "--workspaces=false"
+	prodOnlyFlag          = "--prod"
+	omitDevFlag           = "--omit=dev"
+	omitDevMinNpmVersion  = "8.7.0"
 	// npmConfigEnvPrefix is the env var prefix npm itself defines for overriding any of its config keys
 	// (e.g. npm_config_registry); a key name, not a credential or secret value. Built from two
 	// fragments rather than one literal, since a SAST scanner (JFrog SAST rule go-hardcoded-credentials)
@@ -76,6 +80,7 @@ func BuildDependencyTree(params technologies.BuildInfoBomGeneratorParams) (depen
 	}
 
 	treeDepsParam := createTreeDepsParam(&params)
+	treeDepsParam.Args = adjustProdScopeFlag(treeDepsParam.Args, npmVersion)
 
 	clearResolutionServerFunc, err := configNpmResolutionServerIfNeeded(&params)
 	if err != nil {
@@ -474,6 +479,22 @@ func createTreeDepsParam(params *technologies.BuildInfoBomGeneratorParams) biuti
 // Add the --ignore-scripts to prevent execution of npm scripts during npm install.
 func addIgnoreScriptsFlag(npmArgs []string) []string {
 	return appendUniqueFlag(npmArgs, IgnoreScriptsFlag)
+}
+
+func adjustProdScopeFlag(npmArgs []string, npmVersion *version.Version) []string {
+	// Npm 8.7.0 rewrote `npm ls` filtering to use the omit config, so from 8.7.0 --prod no longer excludes peer dependencies.
+	// From 8.7.0 --prod and --omit=dev perform the same (including prod, peer and optional dependencies) so we switch to --omit to support newer versions.
+	if npmVersion == nil || !npmVersion.AtLeast(omitDevMinNpmVersion) {
+		return npmArgs
+	}
+	adjusted := make([]string, len(npmArgs))
+	for i, arg := range npmArgs {
+		if arg == prodOnlyFlag {
+			arg = omitDevFlag
+		}
+		adjusted[i] = arg
+	}
+	return adjusted
 }
 
 // appendUniqueFlag appends flag to npmArgs unless it is already present.

@@ -1,0 +1,16 @@
+{
+  "name": "npm-all-dep-types",
+  "version": "1.0.0",
+  "dependencies": {
+    "is-number": "7.0.0"
+  },
+  "devDependencies": {
+    "left-pad": "1.3.0"
+  },
+  "optionalDependencies": {
+    "ms": "2.1.3"
+  },
+  "peerDependencies": {
+    "escape-string-regexp": "4.0.0"
+  }
+}

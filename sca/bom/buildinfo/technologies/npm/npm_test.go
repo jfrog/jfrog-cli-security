@@ -18,6 +18,7 @@ import (
 	bibuildutils "github.com/jfrog/build-info-go/build/utils"
 	buildinfo "github.com/jfrog/build-info-go/entities"
 	biutils "github.com/jfrog/build-info-go/utils"
+	"github.com/jfrog/gofrog/version"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/tests"
 	"github.com/jfrog/jfrog-cli-security/sca/bom/buildinfo/technologies"
@@ -26,6 +27,13 @@ import (
 	xrayUtils "github.com/jfrog/jfrog-client-go/xray/services/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+)
+
+const (
+	npmProdOnlyTestProdDep     = "npm://is-number:7.0.0"
+	npmProdOnlyTestDevDep      = "npm://left-pad:1.3.0"
+	npmProdOnlyTestOptionalDep = "npm://ms:2.1.3"
+	npmProdOnlyTestPeerDep     = "npm://escape-string-regexp:4.0.0"
 )
 
 // With no credentials, curation sets npm_config_registry to the repo and restores its previous value afterwards.
@@ -1692,4 +1700,52 @@ func TestFindLockfileDir(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(member, "package-lock.json")))
 	writeTestFile(t, filepath.Join(root, "package.json"), `{"name": "mono", "workspaces": {"packages": ["packages/*"]}}`)
 	assert.Equal(t, root, findLockfileDir(member))
+}
+
+func TestAdjustProdScopeFlag(t *testing.T) {
+	input := []string{"--prod", "--ignore-scripts"}
+	testCases := []struct {
+		name       string
+		npmVersion string
+		expected   []string
+	}{
+		{name: "below 8.7.0 keeps --prod", npmVersion: "8.6.0", expected: []string{"--prod", "--ignore-scripts"}},
+		{name: "8.7.0 uses --omit=dev", npmVersion: "8.7.0", expected: []string{"--omit=dev", "--ignore-scripts"}},
+		{name: "npm 12 uses --omit=dev", npmVersion: "12.2.3", expected: []string{"--omit=dev", "--ignore-scripts"}},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{}, input...)
+			assert.Equal(t, tc.expected, adjustProdScopeFlag(args, version.NewVersion(tc.npmVersion)))
+			assert.Equal(t, input, args)
+		})
+	}
+}
+
+func TestBuildDependencyTreeProdOnlyDepTypes(t *testing.T) {
+	if _, err := exec.LookPath("npm"); err != nil {
+		t.Skip("npm not installed")
+	}
+	_, cleanUp := technologies.CreateTestWorkspace(t, filepath.Join("projects", "package-managers", "npm", "npm-all-dep-types"))
+	defer cleanUp()
+
+	npmVersion, _, err := bibuildutils.GetNpmVersionAndExecPath(&biutils.NullLog{})
+	require.NoError(t, err)
+	// The fixture's package-lock.json is lockfileVersion 3, which npm 6 cannot read.
+	if !npmVersion.AtLeast("7.0.0") {
+		t.Skip("fixture lockfile requires npm 7+")
+	}
+
+	params := technologies.BuildInfoBomGeneratorParams{}
+	_, uniqueDeps, err := BuildDependencyTree(*params.SetNpmScope("prodOnly"))
+	require.NoError(t, err)
+
+	assert.NotContains(t, uniqueDeps, npmProdOnlyTestDevDep)
+	assert.Contains(t, uniqueDeps, npmProdOnlyTestProdDep)
+	assert.Contains(t, uniqueDeps, npmProdOnlyTestOptionalDep)
+	if npmVersion.AtLeast(omitDevMinNpmVersion) {
+		assert.Contains(t, uniqueDeps, npmProdOnlyTestPeerDep)
+	} else {
+		assert.NotContains(t, uniqueDeps, npmProdOnlyTestPeerDep)
+	}
 }
