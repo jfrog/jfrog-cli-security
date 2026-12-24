@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
-	"github.com/jfrog/jfrog-cli-security/cbom"
+	"github.com/jfrog/jfrog-cli-security/jas"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/jfrog/jfrog-client-go/xsc/services"
 	"github.com/stretchr/testify/assert"
@@ -129,7 +129,7 @@ type fakeRunner struct {
 	t        *testing.T
 }
 
-func (f *fakeRunner) Run(ctx context.Context, req cbom.RunRequest) (int, error) {
+func (f *fakeRunner) Run(ctx context.Context, req jas.AnalyzerManagerRunRequest) (int, error) {
 	f.calls++
 	f.args = req.Args
 	dir := ""

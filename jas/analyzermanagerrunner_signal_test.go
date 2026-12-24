@@ -1,4 +1,4 @@
-package cbom
+package jas
 
 import (
 	"os"

@@ -410,3 +410,69 @@ func formatMissingSoftwareError(alternatives []string) error {
 	}
 	return fmt.Errorf("could not find any of the required executables (%s) in the system PATH to run the Advanced Security Scans", strings.Join(quoted, ", "))
 }
+
+// MinCbomAnalyzerManagerVersion is the first Analyzer Manager version that contains the CBOM scan commands (cluster-cbom).
+// The value is provisional until the release that ships them. The default Analyzer Manager version (defaultAnalyzerManagerVersion)
+// changes only at release, so before that the commands run only with JFROG_CLI_ANALYZER_MANAGER_VERSION pinned to a build that has them.
+const MinCbomAnalyzerManagerVersion = "1.68.0"
+
+// CheckCbomAnalyzerManagerVersion refuses an Analyzer Manager version that has no CBOM scan command.
+func CheckCbomAnalyzerManagerVersion(amVersion string) error {
+	if version.NewVersion(amVersion).AtLeast(MinCbomAnalyzerManagerVersion) {
+		return nil
+	}
+	return errorutils.CheckErrorf("the CBOM scan requires Analyzer Manager version %s or later, but version %s is selected. Set %s to a version that has the CBOM scan command",
+		MinCbomAnalyzerManagerVersion, amVersion, JfrogCliAnalyzerManagerVersionEnvVariable)
+}
+
+// DownloadCbomAnalyzerManager downloads the Analyzer Manager for a CBOM scan. Unlike DownloadAnalyzerManagerIfNeeded it
+// never falls back to the last unencrypted version (1.60.0), which has no CBOM scan command: a failure is returned.
+func DownloadCbomAnalyzerManager(remoteRepo string, serverDetails *config.ServerDetails) (amVersion string, err error) {
+	amVersion = GetAnalyzerManagerVersion()
+	if err = CheckCbomAnalyzerManagerVersion(amVersion); err != nil {
+		return "", err
+	}
+	analyzerManagerDir, err := GetAnalyzerManagerDirAbsolutePath()
+	if err != nil {
+		return "", err
+	}
+	if err = DownloadEncryptedAnalyzerManagerIfNeeded(amVersion, analyzerManagerDir, remoteRepo, serverDetails, "", 0); err != nil {
+		return "", errorutils.CheckErrorf("failed to download Analyzer Manager %s: %s. Check the JAS entitlement and the connection to Xray", amVersion, err.Error())
+	}
+	return amVersion, nil
+}
+
+// Exit codes of the Analyzer Manager CBOM commands, besides the ones shared with the other scanners (NotEntitledExitCode,
+// UnsupportedCommandExitCode, UnsupportedOsExitCode).
+const (
+	cbomOtherFailureExitCode = 51
+	cbomNoScannerExitCode    = 52
+	// cbomHandshakeUnavailableExitCode: the Analyzer Manager could not generate the handshake key the scanner requires; no scan started.
+	cbomHandshakeUnavailableExitCode = 54
+	// 110-114: the scanner ran; the outcome is in the scanner's own results file.
+	cbomScannerRanMinExitCode = 110
+	cbomScannerRanMaxExitCode = 114
+)
+
+// ClassifyCbomExitCode maps the exit code of an Analyzer Manager CBOM command to the caller's decision. scannerRan is true when
+// the scanner ran and its results must be read (0 and 110-114). Every other code is an error; unlike the JAS scanners, which
+// skip a scan the Platform is not entitled to, exit code 31 is never success here. scanName names the scan in the messages (e.g. "cluster scan").
+func ClassifyCbomExitCode(exitCode int, scanName string) (scannerRan bool, err error) {
+	switch {
+	case exitCode == 0 || (exitCode >= cbomScannerRanMinExitCode && exitCode <= cbomScannerRanMaxExitCode):
+		return true, nil
+	case exitCode == NotEntitledExitCode:
+		return false, errorutils.CheckErrorf("the JFrog Platform is not entitled to run the %s (Analyzer Manager exit code %d). Check the subscription and the Xray configuration", scanName, exitCode)
+	case exitCode == UnsupportedCommandExitCode:
+		return false, errorutils.CheckErrorf("this Analyzer Manager version does not support the %s command (exit code %d); version %s or later is required", scanName, exitCode, MinCbomAnalyzerManagerVersion)
+	case exitCode == UnsupportedOsExitCode:
+		return false, errorutils.CheckErrorf("the %s is not supported on this operating system (Analyzer Manager exit code %d)", scanName, exitCode)
+	case exitCode == cbomOtherFailureExitCode:
+		return false, errorutils.CheckErrorf("the Analyzer Manager failed to run the %s (exit code %d). Run with JFROG_CLI_LOG_LEVEL=DEBUG for details", scanName, exitCode)
+	case exitCode == cbomHandshakeUnavailableExitCode:
+		return false, errorutils.CheckErrorf("the Analyzer Manager could not start the scanner of the %s: its handshake key is unavailable in this build (exit code %d). Use an official Analyzer Manager release", scanName, exitCode)
+	case exitCode == cbomNoScannerExitCode:
+		return false, errorutils.CheckErrorf("there is no scanner for the %s on this platform (Analyzer Manager exit code %d)", scanName, exitCode)
+	}
+	return false, errorutils.CheckErrorf("the Analyzer Manager exited with unexpected exit code %d", exitCode)
+}

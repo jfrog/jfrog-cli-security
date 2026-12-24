@@ -4,11 +4,11 @@ import (
 	"github.com/jfrog/jfrog-cli-core/v2/common/progressbar"
 	"github.com/jfrog/jfrog-cli-core/v2/plugins/components"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
-	"github.com/jfrog/jfrog-cli-security/cbom"
 	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
 	flags "github.com/jfrog/jfrog-cli-security/cli/docs"
 	clusterScanDocs "github.com/jfrog/jfrog-cli-security/cli/docs/cluster/scan"
 	"github.com/jfrog/jfrog-cli-security/commands/cluster"
+	"github.com/jfrog/jfrog-cli-security/jas"
 )
 
 func getClusterNameSpaceCommands() []components.Command {
@@ -73,7 +73,7 @@ func ClusterScanCmd(c *components.Context) error {
 func newClusterScanCommand(params *cluster.Params, serverDetails *config.ServerDetails) *cluster.ScanCommand {
 	return cluster.NewScanCommand(params).
 		SetServerDetails(serverDetails).
-		SetRunner(cbom.NewRunner()).
+		SetRunner(jas.NewAnalyzerManagerRunner()).
 		SetSummaryReader(scanner.NewSummaryReader()).
 		SetUploader(cluster.NewXrayUploader(serverDetails, params.Project))
 }
