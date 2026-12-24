@@ -15,6 +15,11 @@
     "license": "ISC",
     "dependencies": {
       "balaganjs": "1.0.0"
+    },
+    "pnpm": {
+      "overrides": {
+        "axios": "1.22.0"
+      }
     }
   }
   
