@@ -1,7 +1,6 @@
 package cluster
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/jfrog/jfrog-cli-security/utils"
@@ -28,123 +26,24 @@ const (
 // maxCbomFileSize caps a CBOM file read into memory. A variable so tests can lower it.
 var maxCbomFileSize int64 = 100 << 20
 
-// rawSummary decodes only the fields the CLI needs; everything else is ignored (non-strict).
+// rawSummary decodes only the fields the CLI needs; everything else is ignored. A field of the wrong type makes the summary unusable.
 type rawSummary struct {
-	SchemaVersion json.RawMessage `json:"schemaVersion"`
-	Complete      bool            `json:"complete"`
-	Clusters      []rawCluster    `json:"clusters"`
+	SchemaVersion int          `json:"schemaVersion"`
+	Complete      bool         `json:"complete"`
+	Clusters      []rawCluster `json:"clusters"`
 }
 
-// rawCluster fields are decoded tolerantly: their real types are unconfirmed, so a wrong-typed value must never make
-// the whole summary unusable. See rawString and notMeasuredEntries.
 type rawCluster struct {
-	Context     json.RawMessage `json:"context"`
-	ClusterName json.RawMessage `json:"clusterName"`
-	Status      json.RawMessage `json:"status"`
-	ReasonCode  json.RawMessage `json:"reasonCode"`
-	File        json.RawMessage `json:"file"`
-	SHA256      json.RawMessage `json:"sha256"`
-	NotMeasured json.RawMessage `json:"notMeasured"`
-	// PostureCounts is decoded by postureCounts: any wrong shape means absent.
-	PostureCounts       json.RawMessage `json:"postureCounts"`
-	ClassicalRiskCounts json.RawMessage `json:"classicalRiskCounts"`
-	AssetCounts         json.RawMessage `json:"assetCounts"`
-}
-
-// intCounts decodes an object whose given keys are all present non-negative integers (extra keys are ignored);
-// anything else yields nil.
-func intCounts(raw json.RawMessage, keys ...string) []int {
-	var fields map[string]json.RawMessage
-	if len(raw) == 0 || json.Unmarshal(raw, &fields) != nil {
-		return nil
-	}
-	values := make([]int, len(keys))
-	for i, key := range keys {
-		field, ok := fields[key]
-		if !ok || json.Unmarshal(field, &values[i]) != nil || values[i] < 0 {
-			return nil
-		}
-	}
-	return values
-}
-
-func classicalRiskCounts(raw json.RawMessage) *ClassicalRiskCounts {
-	if v := intCounts(raw, "weak", "deprecated", "acceptable", "unknown"); v != nil {
-		return &ClassicalRiskCounts{Weak: v[0], Deprecated: v[1], Acceptable: v[2], Unknown: v[3]}
-	}
-	return nil
-}
-
-func assetCounts(raw json.RawMessage) *AssetCounts {
-	if v := intCounts(raw, "total", "algorithm", "certificate", "protocol"); v != nil {
-		return &AssetCounts{Total: v[0], Algorithm: v[1], Certificate: v[2], Protocol: v[3]}
-	}
-	return nil
-}
-
-// postureCounts decodes a postureCounts value: an object whose four keys are all present non-negative integers.
-// Unknown extra keys are ignored; anything else (wrong type, missing key, negative or fractional number) yields nil.
-func postureCounts(raw json.RawMessage) *PostureCounts {
-	var fields map[string]json.RawMessage
-	if len(raw) == 0 || json.Unmarshal(raw, &fields) != nil {
-		return nil
-	}
-	var values [4]int
-	for i, key := range []string{"quantum-safe", "hybrid", "quantum-vulnerable", "unknown"} {
-		field, ok := fields[key]
-		if !ok || json.Unmarshal(field, &values[i]) != nil || values[i] < 0 {
-			return nil
-		}
-	}
-	return &PostureCounts{QuantumSafe: values[0], Hybrid: values[1], QuantumVulnerable: values[2], Unknown: values[3]}
-}
-
-// rawString returns the JSON string value, or "" when the value is absent or not a string.
-func rawString(raw json.RawMessage) string {
-	var s string
-	if len(raw) == 0 || json.Unmarshal(raw, &s) != nil {
-		return ""
-	}
-	return s
-}
-
-// notMeasuredEntries decodes a notMeasured value. An object with string "area" and "reason" maps to them, a plain
-// string becomes the area, anything else becomes the area as compact JSON text; all are sanitised. A value that is
-// not an array yields nil.
-func notMeasuredEntries(raw json.RawMessage) []NotMeasuredEntry {
-	var items []json.RawMessage
-	if len(raw) == 0 || json.Unmarshal(raw, &items) != nil {
-		return nil
-	}
-	var out []NotMeasuredEntry
-	for _, item := range items {
-		out = append(out, notMeasuredEntry(item))
-	}
-	return out
-}
-
-func notMeasuredEntry(item json.RawMessage) NotMeasuredEntry {
-	var obj struct {
-		Area   string `json:"area"`
-		Reason string `json:"reason"`
-	}
-	if len(item) > 0 && item[0] == '{' && json.Unmarshal(item, &obj) == nil && obj.Area != "" {
-		return NotMeasuredEntry{Area: utils.Sanitize(obj.Area), Reason: utils.Sanitize(obj.Reason)}
-	}
-	text := rawString(item)
-	if text == "" && !isJSONString(item) {
-		var buf bytes.Buffer
-		if json.Compact(&buf, item) == nil {
-			text = buf.String()
-		} else {
-			text = string(item)
-		}
-	}
-	return NotMeasuredEntry{Area: utils.Sanitize(text)}
-}
-
-func isJSONString(raw json.RawMessage) bool {
-	return len(raw) > 0 && raw[0] == '"'
+	Context             string               `json:"context"`
+	ClusterName         string               `json:"clusterName"`
+	Status              string               `json:"status"`
+	ReasonCode          string               `json:"reasonCode"`
+	File                string               `json:"file"`
+	SHA256              string               `json:"sha256"`
+	NotMeasured         []NotMeasuredEntry   `json:"notMeasured"`
+	PostureCounts       *PostureCounts       `json:"postureCounts"`
+	ClassicalRiskCounts *ClassicalRiskCounts `json:"classicalRiskCounts"`
+	AssetCounts         *AssetCounts         `json:"assetCounts"`
 }
 
 type summaryReader struct{}
@@ -174,38 +73,33 @@ func readSummary(outputDir string, allowIncomplete bool) (*Summary, error) {
 	if err = json.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf("parsing scanner summary: %w", err)
 	}
-	major, err := parseSchemaMajor(raw.SchemaVersion)
-	if err != nil {
-		return nil, err
-	}
-	if major != SupportedSchemaMajor {
-		return nil, fmt.Errorf("unsupported scanner summary schema version %d (supported: %d)", major, SupportedSchemaMajor)
+	if raw.SchemaVersion != SupportedSchemaMajor {
+		return nil, fmt.Errorf("unsupported scanner summary schema version %d (supported: %d)", raw.SchemaVersion, SupportedSchemaMajor)
 	}
 	if !raw.Complete && !allowIncomplete {
 		return nil, fmt.Errorf("the scanner summary is incomplete: the scan stopped before all clusters were processed")
 	}
-	summary := &Summary{SchemaVersion: major, Complete: raw.Complete}
+	summary := &Summary{SchemaVersion: raw.SchemaVersion, Complete: raw.Complete}
 	for _, rc := range raw.Clusters {
-		status, file, sha := rawString(rc.Status), rawString(rc.File), rawString(rc.SHA256)
-		switch status {
+		switch rc.Status {
 		case StatusOK, StatusEmpty, StatusUnreachable, StatusFailed:
 		default:
-			return nil, fmt.Errorf("unknown cluster status %q in the scanner summary", utils.Sanitize(status))
+			return nil, fmt.Errorf("unknown cluster status %q in the scanner summary", utils.Sanitize(rc.Status))
 		}
 		result := ClusterResult{
-			Context:     utils.Sanitize(rawString(rc.Context)),
-			ClusterName: utils.Sanitize(rawString(rc.ClusterName)),
-			Status:      status,
-			ReasonCode:  utils.Sanitize(rawString(rc.ReasonCode)),
-			File:        file,
-			SHA256:      sha,
-			NotMeasured: notMeasuredEntries(rc.NotMeasured),
+			Context:     utils.Sanitize(rc.Context),
+			ClusterName: utils.Sanitize(rc.ClusterName),
+			Status:      rc.Status,
+			ReasonCode:  utils.Sanitize(rc.ReasonCode),
+			File:        rc.File,
+			SHA256:      rc.SHA256,
+			NotMeasured: sanitizeNotMeasured(rc.NotMeasured),
 		}
-		if HasCbom(status) {
-			result.PostureCounts = postureCounts(rc.PostureCounts)
-			result.ClassicalRiskCounts = classicalRiskCounts(rc.ClassicalRiskCounts)
-			result.AssetCounts = assetCounts(rc.AssetCounts)
-			if path, reason := validateCbomFile(absDir, file, sha); reason != "" {
+		if HasCbom(rc.Status) {
+			result.PostureCounts = rc.PostureCounts
+			result.ClassicalRiskCounts = rc.ClassicalRiskCounts
+			result.AssetCounts = rc.AssetCounts
+			if path, reason := validateCbomFile(absDir, rc.File, rc.SHA256); reason != "" {
 				result.InvalidOutput = reason
 			} else {
 				result.Path = path
@@ -216,18 +110,11 @@ func readSummary(outputDir string, allowIncomplete bool) (*Summary, error) {
 	return summary, nil
 }
 
-// parseSchemaMajor accepts a number (1) or a version string ("1.2") and returns the major part.
-func parseSchemaMajor(raw json.RawMessage) (int, error) {
-	text := strings.Trim(strings.TrimSpace(string(raw)), `"`)
-	if text == "" || text == "null" {
-		return 0, fmt.Errorf("the scanner summary has no schemaVersion")
+func sanitizeNotMeasured(entries []NotMeasuredEntry) []NotMeasuredEntry {
+	for i := range entries {
+		entries[i] = NotMeasuredEntry{Area: utils.Sanitize(entries[i].Area), Reason: utils.Sanitize(entries[i].Reason)}
 	}
-	majorText, _, _ := strings.Cut(text, ".")
-	major, err := strconv.Atoi(majorText)
-	if err != nil || major < 0 {
-		return 0, fmt.Errorf("invalid scanner summary schemaVersion %q", utils.Sanitize(text))
-	}
-	return major, nil
+	return entries
 }
 
 // validateCbomFile checks an ok entry's file and returns its absolute path, or a printable reason it is invalid.
