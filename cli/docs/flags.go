@@ -29,6 +29,7 @@ const (
 	MaliciousScan        = "malicious-scan"
 	SastServer           = "sast-server"
 	Status               = "xr-status"
+	ClusterScan          = "cluster-scan"
 
 	// TODO: Deprecated commands (remove at next CLI major version)
 	AuditMvn    = "audit-maven"
@@ -75,6 +76,29 @@ const (
 	// Sast related flags
 	AddSastRules = "add-sast-rules"
 	Port         = "port"
+)
+
+const (
+	// Cluster scan flags keys
+	ClusterCbom                  = "cbom"
+	ClusterContext               = "context"
+	ClusterAllContexts           = "all-contexts"
+	ClusterInclude               = "include"
+	ClusterExclude               = "exclude"
+	ClusterJobs                  = "jobs"
+	ClusterTimeout               = "cluster-timeout"
+	ClusterNoProbe               = "no-probe"
+	ClusterProbeTimeout          = "probe-timeout"
+	ClusterAPIServer             = "api-server"
+	ClusterExtendedTable         = "cluster-extended-table"
+	ClusterMaxProbeTargets       = "max-probe-targets"
+	ClusterDetectTLSInterception = "detect-tls-interception"
+	ClusterEKSCluster            = "eks-cluster"
+	ClusterAWSRegion             = "aws-region"
+	ClusterIgnoreUnreachable     = "ignore-unreachable"
+	ClusterProject               = "cluster-project"
+	ClusterOutputDir             = "cluster-output-dir"
+	ClusterFormat                = "cluster-format"
 )
 
 const (
@@ -244,6 +268,10 @@ var commandFlags = map[string][]string{
 	SastServer: {
 		Port,
 	},
+	ClusterScan: {
+		ClusterCbom, ClusterContext, ClusterAllContexts, ClusterInclude, ClusterExclude, ClusterJobs, ClusterTimeout, ClusterNoProbe,
+		ClusterProbeTimeout, ClusterMaxProbeTargets, ClusterDetectTLSInterception, ClusterAPIServer, ClusterEKSCluster, ClusterAWSRegion, ClusterOutputDir, ClusterFormat, ClusterExtendedTable, ServerId, ClusterProject, ClusterIgnoreUnreachable,
+	},
 	Status: {
 		Url, XrayUrl, user, password, accessToken, ServerId, scanProjectKey, StatusOutput, InsecureTls,
 	},
@@ -398,7 +426,27 @@ var flagsMap = map[string]components.Flag{
 	Months:          components.NewStringFlag(Months, "Number of months to analyze.", components.WithIntDefaultValue(contributors.DefaultContContributorsMonths)),
 	DetailedSummary: components.NewBoolFlag(DetailedSummary, "Set to true to get a contributors detailed summary."),
 	CacheValidity:   components.NewStringFlag(CacheValidity, "Number of days a cached repository result remains valid. Set to 0 to ignore cache and force a full re-scan.", components.WithIntDefaultValue(contributors.DefaultCacheValidity)),
-	GitThreads:      components.NewStringFlag(Threads, "Number of parallel threads for scanning repositories.", components.WithIntDefaultValue(contributors.DefaultThreads)),
+	// Cluster scan flags
+	ClusterCbom:                  components.NewBoolFlag(ClusterCbom, "Generate a CycloneDX CBOM (Cryptographic Bill of Materials)."),
+	ClusterContext:               components.NewStringFlag(ClusterContext, "The kubeconfig context to scan. Default: the current context."),
+	ClusterAllContexts:           components.NewBoolFlag(ClusterAllContexts, "Scan every context in the kubeconfig that passes --include and --exclude."),
+	ClusterInclude:               components.NewStringFlag(ClusterInclude, "Semicolon-separated(;) regular expressions (Go syntax) for context names: only matching contexts are scanned. Can be used only with --all-contexts. Default: all contexts."),
+	ClusterExclude:               components.NewStringFlag(ClusterExclude, "Semicolon-separated(;) regular expressions (Go syntax) for context names: matching contexts are skipped. Can be used only with --all-contexts. Default: none."),
+	ClusterJobs:                  components.NewStringFlag(ClusterJobs, "Number of clusters to scan in parallel. Can be used only with --all-contexts. Default: 4."),
+	ClusterTimeout:               components.NewStringFlag(ClusterTimeout, "Seconds before the scan of one cluster is abandoned. Default: 1800."),
+	ClusterNoProbe:               components.NewBoolFlag(ClusterNoProbe, "Make no TLS connections (and no DNS lookups) to the cluster's endpoints: the TLS probes are skipped."),
+	ClusterProbeTimeout:          components.NewStringFlag(ClusterProbeTimeout, "Seconds per TLS handshake of a probe. Default: 10."),
+	ClusterMaxProbeTargets:       components.NewStringFlag(ClusterMaxProbeTargets, "Maximum number of TLS endpoints probed per cluster; the rest are reported as not measured (probe-cap). Default: 200. 0 means no cap (probe every endpoint). Maximum: 100000."),
+	ClusterDetectTLSInterception: components.NewBoolFlag(ClusterDetectTLSInterception, "Leave out endpoints answered by a TLS-inspecting proxy (Zscaler, Netskope, Palo Alto, Fortinet, Blue Coat, Forcepoint) and report them as not measured."),
+	ClusterAPIServer:             components.NewStringFlag(ClusterAPIServer, "Single cluster only: the real https API server URL to probe, when the kubeconfig points at a proxy. Cannot be used with --all-contexts. Default: the server of the kubeconfig."),
+	ClusterEKSCluster:            components.NewStringFlag(ClusterEKSCluster, "Single cluster only: the EKS cluster name for the encryption key lookup. Cannot be used with --all-contexts. Default: auto-detected."),
+	ClusterAWSRegion:             components.NewStringFlag(ClusterAWSRegion, "Single cluster only: the AWS region for the EKS encryption key lookup. Cannot be used with --all-contexts. Default: auto-detected."),
+	ClusterProject:               components.NewStringFlag(Project, "JFrog project key. Required when the access token is scoped to a project: the Xray version and entitlement checks and the CBOM uploads are made in that project."),
+	ClusterIgnoreUnreachable:     components.NewBoolFlag(ClusterIgnoreUnreachable, "Do not fail the command when a cluster is unreachable."),
+	ClusterExtendedTable:         components.NewBoolFlag(ExtendedTable, "Add the posture and classical risk counts, the asset types and the not-measured detail to the table. Ignored if provided 'format' is not 'table'."),
+	ClusterFormat:                components.NewStringFlag(OutputFormat, "Defines the output format of the command. Acceptable values are: table, json. With json, stdout holds exactly one JSON document.", components.WithStrDefaultValue("table")),
+	ClusterOutputDir:             components.NewStringFlag(OutputDir, "Directory for the CBOM files and summary.json. Default: a new temporary directory. The directory is kept and holds cluster host names."),
+	GitThreads:                   components.NewStringFlag(Threads, "Number of parallel threads for scanning repositories.", components.WithIntDefaultValue(contributors.DefaultThreads)),
 }
 
 func GetCommandFlags(cmdKey string) []components.Flag {
