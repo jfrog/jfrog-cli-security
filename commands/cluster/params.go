@@ -32,7 +32,9 @@ type Params struct {
 	AWSRegion             string
 	OutputDir             string
 	ServerId              string
-	IgnoreUnreachable     bool
+	// Project is the JFrog project key for a project-scoped access token; it is not forwarded to the scanner.
+	Project           string
+	IgnoreUnreachable bool
 	// Format is the stdout format: FormatTable (default when empty) or FormatJSON. It is not forwarded to the Analyzer Manager.
 	Format string
 	// ExtendedTable adds the classical risk, the asset types and the not-measured detail to the table output.

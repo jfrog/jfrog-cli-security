@@ -33,6 +33,7 @@ type xrayMock struct {
 	srv      *httptest.Server
 	mu       sync.Mutex
 	posts    []services.UploadScanCdxParams
+	projects []string
 	requests int
 	// respond decides the answer for the n-th request (1-based) of a POST; default 201.
 	respond func(n int, p services.UploadScanCdxParams, w http.ResponseWriter) bool
@@ -49,6 +50,7 @@ func newXrayMock(t *testing.T) *xrayMock {
 		m.requests++
 		n := m.requests
 		m.posts = append(m.posts, p)
+		m.projects = append(m.projects, r.URL.Query().Get("projectKey"))
 		respond := m.respond
 		m.mu.Unlock()
 		if respond != nil && respond(n, p, w) {
@@ -68,7 +70,7 @@ func (m *xrayMock) details() *config.ServerDetails {
 }
 
 func (m *xrayMock) uploader(t *testing.T) *XrayUploader {
-	u := NewXrayUploader(m.details())
+	u := NewXrayUploader(m.details(), "")
 	u.backoff = time.Millisecond
 	return u
 }
@@ -282,7 +284,7 @@ func TestRunHistoryKeepsEveryUpload(t *testing.T) {
 }
 
 func TestUniqueFileNameOnSameSecondClash(t *testing.T) {
-	u := NewXrayUploader(nil)
+	u := NewXrayUploader(nil, "")
 	u.now = func() time.Time { return time.Date(2026, 12, 13, 15, 4, 5, 0, time.UTC) }
 	assert.Equal(t, "prod-20261213T150405Z.cdx.json", u.uniqueFileName("prod"))
 	assert.Equal(t, "prod-20261213T150405Z-2.cdx.json", u.uniqueFileName("prod"))
@@ -534,7 +536,7 @@ func TestUploadNoLinkWithoutBaseUrlOrPath(t *testing.T) {
 	xray := newXrayMock(t)
 	sd := xray.details()
 	sd.Url = ""
-	u := NewXrayUploader(sd)
+	u := NewXrayUploader(sd, "")
 	c := okCluster("a")
 	h := newHarness(t, c)
 	require.NoError(t, h.run(context.Background(), &Params{}, u))
@@ -761,4 +763,16 @@ func TestRunJsonPostureCountsKeys(t *testing.T) {
 
 func TestSafePathSegmentOfHostileClusterName(t *testing.T) {
 	assert.Equal(t, "evil_name", SafePathSegment("../evil/name"))
+}
+
+func TestUploadIsScopedToTheProject(t *testing.T) {
+	for _, project := range []string{"", "proj1"} {
+		m := newXrayMock(t)
+		u := NewXrayUploader(m.details(), project)
+		h := newHarness(t, okCluster("a"))
+		require.NoError(t, h.run(context.Background(), &Params{Project: project}, u))
+		m.mu.Lock()
+		assert.Equal(t, []string{project}, m.projects)
+		m.mu.Unlock()
+	}
 }

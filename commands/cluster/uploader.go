@@ -83,8 +83,8 @@ type XrayUploader struct {
 	used map[string]bool
 }
 
-// NewXrayUploader returns the production Uploader. The Xray manager is created on first use.
-func NewXrayUploader(serverDetails *config.ServerDetails) *XrayUploader {
+// NewXrayUploader returns the production Uploader. The Xray manager is created on first use, scoped to projectKey when it is not empty.
+func NewXrayUploader(serverDetails *config.ServerDetails, projectKey string) *XrayUploader {
 	u := &XrayUploader{
 		serverDetails: serverDetails,
 		now:           time.Now,
@@ -98,7 +98,7 @@ func NewXrayUploader(serverDetails *config.ServerDetails) *XrayUploader {
 	var send uploadFunc
 	u.upload = func(params services.UploadScanCdxParams) (*services.UploadScanCdxResponse, error) {
 		once.Do(func() {
-			manager, err := xrayutils.NewScanCdxManager(serverDetails, xrayutils.WithoutHttpRetries())
+			manager, err := xrayutils.NewScanCdxManager(serverDetails, xrayutils.WithProjectKey(projectKey), xrayutils.WithoutHttpRetries())
 			if err != nil {
 				uploadErr = err
 				return

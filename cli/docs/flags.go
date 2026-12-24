@@ -96,6 +96,7 @@ const (
 	ClusterEKSCluster            = "eks-cluster"
 	ClusterAWSRegion             = "aws-region"
 	ClusterIgnoreUnreachable     = "ignore-unreachable"
+	ClusterProject               = "cluster-project"
 	ClusterOutputDir             = "cluster-output-dir"
 	ClusterFormat                = "cluster-format"
 )
@@ -269,7 +270,7 @@ var commandFlags = map[string][]string{
 	},
 	ClusterScan: {
 		ClusterCbom, ClusterContext, ClusterAllContexts, ClusterInclude, ClusterExclude, ClusterJobs, ClusterTimeout, ClusterNoProbe,
-		ClusterProbeTimeout, ClusterMaxProbeTargets, ClusterDetectTLSInterception, ClusterAPIServer, ClusterEKSCluster, ClusterAWSRegion, ClusterOutputDir, ClusterFormat, ClusterExtendedTable, ServerId, ClusterIgnoreUnreachable,
+		ClusterProbeTimeout, ClusterMaxProbeTargets, ClusterDetectTLSInterception, ClusterAPIServer, ClusterEKSCluster, ClusterAWSRegion, ClusterOutputDir, ClusterFormat, ClusterExtendedTable, ServerId, ClusterProject, ClusterIgnoreUnreachable,
 	},
 	Status: {
 		Url, XrayUrl, user, password, accessToken, ServerId, scanProjectKey, StatusOutput, InsecureTls,
@@ -440,6 +441,7 @@ var flagsMap = map[string]components.Flag{
 	ClusterAPIServer:             components.NewStringFlag(ClusterAPIServer, "Single cluster only: the real https API server URL to probe, when the kubeconfig points at a proxy. Cannot be used with --all-contexts. Default: the server of the kubeconfig."),
 	ClusterEKSCluster:            components.NewStringFlag(ClusterEKSCluster, "Single cluster only: the EKS cluster name for the encryption key lookup. Cannot be used with --all-contexts. Default: auto-detected."),
 	ClusterAWSRegion:             components.NewStringFlag(ClusterAWSRegion, "Single cluster only: the AWS region for the EKS encryption key lookup. Cannot be used with --all-contexts. Default: auto-detected."),
+	ClusterProject:               components.NewStringFlag(Project, "JFrog project key. Required when the access token is scoped to a project: the Xray version and entitlement checks and the CBOM uploads are made in that project."),
 	ClusterIgnoreUnreachable:     components.NewBoolFlag(ClusterIgnoreUnreachable, "Do not fail the command when a cluster is unreachable."),
 	ClusterExtendedTable:         components.NewBoolFlag(ExtendedTable, "Add the posture and classical risk counts, the asset types and the not-measured detail to the table. Ignored if provided 'format' is not 'table'."),
 	ClusterFormat:                components.NewStringFlag(OutputFormat, "Defines the output format of the command. Acceptable values are: table, json. With json, stdout holds exactly one JSON document.", components.WithStrDefaultValue("table")),
