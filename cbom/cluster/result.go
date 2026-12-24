@@ -47,9 +47,9 @@ type ClusterResult struct {
 	// with reason "invalid-output" and never uploaded.
 	InvalidOutput string
 	NotMeasured   []NotMeasuredEntry
-	// PostureCounts is nil when the scanner gave none, or gave a malformed value, or the status is not ok/empty.
+	// PostureCounts is nil when the scanner gave none or the status is not ok/empty.
 	PostureCounts *PostureCounts
-	// ClassicalRiskCounts and AssetCounts follow the same rule as PostureCounts (nil when absent or malformed).
+	// ClassicalRiskCounts and AssetCounts follow the same rule as PostureCounts (nil when absent).
 	ClassicalRiskCounts *ClassicalRiskCounts
 	AssetCounts         *AssetCounts
 }
