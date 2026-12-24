@@ -29,6 +29,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const (
+	npmProdOnlyTestProdDep     = "npm://is-number:7.0.0"
+	npmProdOnlyTestDevDep      = "npm://left-pad:1.3.0"
+	npmProdOnlyTestOptionalDep = "npm://ms:2.1.3"
+	npmProdOnlyTestPeerDep     = "npm://escape-string-regexp:4.0.0"
+)
+
 // With no credentials, curation sets npm_config_registry to the repo and restores its previous value afterwards.
 func TestConfigNpmResolutionServerAnonymousCuration(t *testing.T) {
 	testCases := []struct {
@@ -1733,12 +1740,12 @@ func TestBuildDependencyTreeProdOnlyDepTypes(t *testing.T) {
 	_, uniqueDeps, err := BuildDependencyTree(*params.SetNpmScope("prodOnly"))
 	require.NoError(t, err)
 
-	assert.NotContains(t, uniqueDeps, "npm://left-pad:1.3.0")
-	assert.Contains(t, uniqueDeps, "npm://is-number:7.0.0")
-	assert.Contains(t, uniqueDeps, "npm://ms:2.1.3")
+	assert.NotContains(t, uniqueDeps, npmProdOnlyTestDevDep)
+	assert.Contains(t, uniqueDeps, npmProdOnlyTestProdDep)
+	assert.Contains(t, uniqueDeps, npmProdOnlyTestOptionalDep)
 	if npmVersion.AtLeast(omitDevMinNpmVersion) {
-		assert.Contains(t, uniqueDeps, "npm://escape-string-regexp:4.0.0")
+		assert.Contains(t, uniqueDeps, npmProdOnlyTestPeerDep)
 	} else {
-		assert.NotContains(t, uniqueDeps, "npm://escape-string-regexp:4.0.0")
+		assert.NotContains(t, uniqueDeps, npmProdOnlyTestPeerDep)
 	}
 }
