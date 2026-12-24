@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
-	"github.com/jfrog/jfrog-cli-security/cbom"
 	"github.com/jfrog/jfrog-cli-security/commands/cluster"
+	"github.com/jfrog/jfrog-cli-security/jas"
 	"github.com/jfrog/jfrog-client-go/xsc/services"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -59,13 +59,13 @@ func runStub(args []string) int {
 	return 110
 }
 
-// stubRunner runs the real cbom.AnalyzerManagerRunner against the test binary acting as the Analyzer Manager.
+// stubRunner runs the real jas.AnalyzerManagerRunner against the test binary acting as the Analyzer Manager.
 type stubRunner struct {
-	runner  *cbom.AnalyzerManagerRunner
+	runner  *jas.AnalyzerManagerRunner
 	fixture string
 }
 
-func (s stubRunner) Run(ctx context.Context, req cbom.RunRequest) (int, error) {
+func (s stubRunner) Run(ctx context.Context, req jas.AnalyzerManagerRunRequest) (int, error) {
 	req.Args = append(append([]string{}, req.Args...), stubFixturePrefix+s.fixture)
 	return s.runner.Run(ctx, req)
 }
@@ -90,7 +90,7 @@ func TestEndToEndWithAnalyzerManagerStub(t *testing.T) {
 	outDir := t.TempDir()
 	uploader := cluster.NewXrayUploader(&config.ServerDetails{Url: "https://platform.example.com/", XrayUrl: srv.URL + "/"}, "")
 	cmd := cluster.NewScanCommand(&cluster.Params{Cbom: true, Format: cluster.FormatJSON, OutputDir: outDir}).
-		SetRunner(stubRunner{runner: &cbom.AnalyzerManagerRunner{AnalyzerManagerPath: exe, Output: &progress, InterruptGracePeriod: 5 * time.Second}, fixture: filepath.Join("..", "..", "tests", "testdata", "cluster-scan", "real-shape")}).
+		SetRunner(stubRunner{runner: &jas.AnalyzerManagerRunner{AnalyzerManagerPath: exe, Output: &progress, InterruptGracePeriod: 5 * time.Second}, fixture: filepath.Join("..", "..", "tests", "testdata", "cluster-scan", "real-shape")}).
 		SetUploader(uploader).
 		SetPrepare(func(context.Context) error { return nil }).
 		SetStdout(&stdout)
@@ -129,7 +129,7 @@ func TestEndToEndAnalyzerManagerNotEntitledIsHardError(t *testing.T) {
 // exitRunner reports Analyzer Manager exit code 31 (not entitled), which must never be success.
 type exitRunner struct{}
 
-func (exitRunner) Run(context.Context, cbom.RunRequest) (int, error) {
+func (exitRunner) Run(context.Context, jas.AnalyzerManagerRunRequest) (int, error) {
 	return 31, nil
 }
 

@@ -13,7 +13,7 @@ import (
 	"syscall"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
-	"github.com/jfrog/jfrog-cli-security/cbom"
+	"github.com/jfrog/jfrog-cli-security/jas"
 	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
 	ioUtils "github.com/jfrog/jfrog-client-go/utils/io"
@@ -21,10 +21,18 @@ import (
 	"github.com/jfrog/jfrog-client-go/utils/log"
 )
 
+// Runner runs the Analyzer Manager command of the cluster scanner and returns its raw exit code.
+// The error is non-nil only when the process could not be started or waited for; a non-zero exit code is not an error.
+// Stdout and stderr of the scanner must go to the CLI logger (stderr), stdin must be closed.
+// On ctx cancellation the runner waits (bounded) for the process, then returns its exit code.
+type Runner interface {
+	Run(ctx context.Context, req jas.AnalyzerManagerRunRequest) (exitCode int, err error)
+}
+
 // ScanCommand is "jf cluster scan --cbom".
 type ScanCommand struct {
 	params   *Params
-	runner   cbom.Runner
+	runner   Runner
 	reader   scanner.SummaryReader
 	uploader Uploader
 	// prepare checks the prerequisites and downloads the Analyzer Manager; a field so tests can replace the network calls.
@@ -38,7 +46,7 @@ func NewScanCommand(params *Params) *ScanCommand {
 	return &ScanCommand{params: params}
 }
 
-func (c *ScanCommand) SetRunner(r cbom.Runner) *ScanCommand                  { c.runner = r; return c }
+func (c *ScanCommand) SetRunner(r Runner) *ScanCommand                       { c.runner = r; return c }
 func (c *ScanCommand) SetSummaryReader(r scanner.SummaryReader) *ScanCommand { c.reader = r; return c }
 func (c *ScanCommand) SetUploader(u Uploader) *ScanCommand                   { c.uploader = u; return c }
 
@@ -160,7 +168,7 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *scan
 		stop()
 	}()
 	log.Info("Scanning clusters...")
-	exitCode, runErr := c.runner.Run(scanCtx, cbom.RunRequest{Args: c.params.scannerOptions().Args(outputDir), ServerDetails: c.serverDetails})
+	exitCode, runErr := c.runner.Run(scanCtx, jas.AnalyzerManagerRunRequest{Args: c.params.scannerOptions().Args(outputDir), ServerDetails: c.serverDetails})
 	interrupted = scanCtx.Err() != nil
 	// A second interrupt during the uploads stops the CLI (stop is idempotent).
 	stop()
@@ -168,7 +176,7 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *scan
 		return nil, false, runErr
 	}
 	if !interrupted {
-		scannerRan, classifyErr := cbom.ClassifyExitCode(exitCode)
+		scannerRan, classifyErr := jas.ClassifyCbomExitCode(exitCode, "cluster scan")
 		if classifyErr != nil {
 			return nil, false, classifyErr
 		}

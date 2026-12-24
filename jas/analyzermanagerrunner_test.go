@@ -1,4 +1,4 @@
-package cbom
+package jas
 
 import (
 	"bytes"
@@ -15,7 +15,7 @@ import (
 
 	"github.com/jfrog/gofrog/version"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
-	"github.com/jfrog/jfrog-cli-security/jas"
+	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -147,10 +147,10 @@ func TestRunnerExitCodes(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run("exit "+strconv.Itoa(tc.code), func(t *testing.T) {
 			runner, _ := newStubRunner(t)
-			code, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "exit:" + strconv.Itoa(tc.code)}})
+			code, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "exit:" + strconv.Itoa(tc.code)}})
 			require.NoError(t, err, "a non-zero exit code is not a runner error")
 			assert.Equal(t, tc.code, code)
-			ran, classifyErr := ClassifyExitCode(code)
+			ran, classifyErr := ClassifyCbomExitCode(code, "cluster scan")
 			assert.Equal(t, tc.scannerRan, ran)
 			if tc.errContains == "" {
 				assert.NoError(t, classifyErr)
@@ -163,7 +163,7 @@ func TestRunnerExitCodes(t *testing.T) {
 }
 
 func TestClassifyNotEntitledIsNeverSuccess(t *testing.T) {
-	ran, err := ClassifyExitCode(jas.NotEntitledExitCode)
+	ran, err := ClassifyCbomExitCode(NotEntitledExitCode, "cluster scan")
 	assert.False(t, ran)
 	assert.Error(t, err)
 }
@@ -194,7 +194,7 @@ func TestRunnerEnvArgvAndStdin(t *testing.T) {
 	dumpFile := filepath.Join(t.TempDir(), "dump.txt")
 	// The credentials the scanner does not need must not reach it: password is set next to a token.
 	serverDetails := &config.ServerDetails{Url: "https://platform.example/", XrayUrl: "https://platform.example/xray/", AccessToken: "token-needed", Password: canary, User: "user-" + canary}
-	code, err := runner.Run(context.Background(), RunRequest{
+	code, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{
 		Args:          []string{amCommand, "--output-dir=/out", stubModePrefix + "dump:" + dumpFile},
 		ServerDetails: serverDetails,
 	})
@@ -244,12 +244,12 @@ func TestRunnerArgvLoggedAtDebugOnly(t *testing.T) {
 	args := []string{amCommand, "--output-dir=/secret-looking-dir", stubModePrefix + "exit:0"}
 
 	log.SetLogger(log.NewLogger(log.INFO, &logBuf))
-	_, err := runner.Run(context.Background(), RunRequest{Args: args})
+	_, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: args})
 	require.NoError(t, err)
 	assert.NotContains(t, logBuf.String(), "secret-looking-dir")
 
 	log.SetLogger(log.NewLogger(log.DEBUG, &logBuf))
-	_, err = runner.Run(context.Background(), RunRequest{Args: args})
+	_, err = runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: args})
 	require.NoError(t, err)
 	assert.Contains(t, logBuf.String(), "secret-looking-dir")
 }
@@ -263,7 +263,7 @@ func TestRunnerStreamsOutputLive(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		code, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "progress:" + release}})
+		code, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "progress:" + release}})
 		done <- result{code, err}
 	}()
 	// The scanner is still running (waiting for the release file) while its output is already visible.
@@ -294,7 +294,7 @@ func TestRunnerInterrupt(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		code, err := runner.Run(ctx, RunRequest{Args: []string{amCommand, stubModePrefix + "interrupt:" + marker}})
+		code, err := runner.Run(ctx, AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "interrupt:" + marker}})
 		done <- result{code, err}
 	}()
 	require.Eventually(t, func() bool { _, err := os.Stat(marker + ".started"); return err == nil }, 10*time.Second, 20*time.Millisecond)
@@ -318,7 +318,7 @@ func TestRunnerInterruptBoundedWait(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := runner.Run(ctx, RunRequest{Args: []string{amCommand, stubModePrefix + "ignore-interrupt:" + marker}})
+		_, err := runner.Run(ctx, AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "ignore-interrupt:" + marker}})
 		done <- err
 	}()
 	require.Eventually(t, func() bool { _, err := os.Stat(marker + ".started"); return err == nil }, 10*time.Second, 20*time.Millisecond)
@@ -333,48 +333,45 @@ func TestRunnerInterruptBoundedWait(t *testing.T) {
 
 func TestRunnerStartFailure(t *testing.T) {
 	runner := &AnalyzerManagerRunner{AnalyzerManagerPath: filepath.Join(t.TempDir(), "missing"), Output: &bytes.Buffer{}}
-	_, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand}})
+	_, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand}})
 	assert.Error(t, err)
 }
 
-func TestCheckAnalyzerManagerVersion(t *testing.T) {
+func TestCheckCbomAnalyzerManagerVersion(t *testing.T) {
 	// An empty pin means "not pinned": the default version is selected.
-	t.Setenv(jas.JfrogCliAnalyzerManagerVersionEnvVariable, "")
-	defaultVersion := jas.GetAnalyzerManagerVersion()
+	t.Setenv(JfrogCliAnalyzerManagerVersionEnvVariable, "")
+	defaultVersion := GetAnalyzerManagerVersion()
 	testCases := []struct {
 		version string
 		wantErr bool
 	}{
 		{version: "1.60.0", wantErr: true},
-		{version: defaultVersion, wantErr: !version.NewVersion(defaultVersion).AtLeast(MinAnalyzerManagerVersion)},
-		{version: MinAnalyzerManagerVersion},
+		{version: defaultVersion, wantErr: !version.NewVersion(defaultVersion).AtLeast(MinCbomAnalyzerManagerVersion)},
+		{version: MinCbomAnalyzerManagerVersion},
 		{version: "99.0.0"},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.version, func(t *testing.T) {
-			err := CheckAnalyzerManagerVersion(tc.version)
+			err := CheckCbomAnalyzerManagerVersion(tc.version)
 			if !tc.wantErr {
 				assert.NoError(t, err)
 				return
 			}
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), MinAnalyzerManagerVersion)
+			assert.Contains(t, err.Error(), MinCbomAnalyzerManagerVersion)
 		})
 	}
 }
 
 func TestAnalyzerManagerVersionUsesPin(t *testing.T) {
-	t.Setenv(jas.JfrogCliAnalyzerManagerVersionEnvVariable, "99.1.0")
-	assert.NoError(t, CheckAnalyzerManagerVersion(jas.GetAnalyzerManagerVersion()))
-	t.Setenv(jas.JfrogCliAnalyzerManagerVersionEnvVariable, "")
+	t.Setenv(JfrogCliAnalyzerManagerVersionEnvVariable, "99.1.0")
+	assert.NoError(t, CheckCbomAnalyzerManagerVersion(GetAnalyzerManagerVersion()))
+	t.Setenv(JfrogCliAnalyzerManagerVersionEnvVariable, "")
 }
-
-// Compile-time check that the runner satisfies the Runner contract.
-var _ Runner = (*AnalyzerManagerRunner)(nil)
 
 func TestRunnerSanitizesChildOutput(t *testing.T) {
 	runner, out := newStubRunner(t)
-	code, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "hostile"}})
+	code, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "hostile"}})
 	require.NoError(t, err)
 	assert.Equal(t, 0, code)
 	got := out.String()
@@ -391,11 +388,11 @@ func TestRunnerSanitizesChildOutput(t *testing.T) {
 
 func TestRunnerTruncatesLongOutputLine(t *testing.T) {
 	runner, out := newStubRunner(t)
-	_, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "longline"}})
+	_, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "longline"}})
 	require.NoError(t, err)
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	require.Len(t, lines, 2)
-	assert.LessOrEqual(t, len(lines[0]), maxOutputLineLength+len("..."))
+	assert.LessOrEqual(t, len(lines[0]), utils.MaxOutputLineLength+len("..."))
 	assert.True(t, strings.HasSuffix(lines[0], "..."))
 	assert.Equal(t, "next", lines[1])
 }
@@ -413,7 +410,7 @@ func TestRunnerWithoutOutputLogsSanitisedLinesThroughTheLogger(t *testing.T) {
 	logs := captureLogger(t, log.DEBUG)
 	runner, _ := newStubRunner(t)
 	runner.Output = nil
-	code, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "hostile"}})
+	code, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "hostile"}})
 	require.NoError(t, err)
 	assert.Equal(t, 0, code)
 	got := logs.String()
@@ -438,13 +435,13 @@ func TestRunnerRoutesScannerOutputToDebugOnly(t *testing.T) {
 	runner, _ := newStubRunner(t)
 	runner.Output = nil
 	logs := captureLogger(t, log.INFO)
-	_, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "routing"}})
+	_, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "routing"}})
 	require.NoError(t, err)
 	assert.NotContains(t, logs.String(), "[3/12]", "scanner progress is hidden at Info")
 	assert.NotContains(t, logs.String(), "report-line")
 
 	logs = captureLogger(t, log.DEBUG)
-	_, err = runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "routing"}})
+	_, err = runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "routing"}})
 	require.NoError(t, err)
 	assert.Contains(t, logs.String(), "[Debug] report-line")
 	assert.Contains(t, logs.String(), "[Debug] [3/12] prod-eu: scanning")
@@ -455,12 +452,12 @@ func TestRunnerLoggerDropsEmptyLinesAndRespectsLogLevel(t *testing.T) {
 	logs := captureLogger(t, log.ERROR)
 	runner, _ := newStubRunner(t)
 	runner.Output = nil
-	_, err := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "blank"}})
+	_, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "blank"}})
 	require.NoError(t, err)
 	assert.NotContains(t, logs.String(), "scanner-line", "scanner lines are hidden at the ERROR level")
 
 	logs = captureLogger(t, log.DEBUG)
-	_, err = runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "blank"}})
+	_, err = runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "blank"}})
 	require.NoError(t, err)
 	var lines []string
 	for _, l := range strings.Split(strings.TrimRight(logs.String(), "\n"), "\n") {
@@ -481,7 +478,7 @@ func TestRunnerDefaultOutputDoesNotWriteToStdout(t *testing.T) {
 	os.Stdout = w
 	runner, _ := newStubRunner(t)
 	runner.Output = nil
-	_, runErr := runner.Run(context.Background(), RunRequest{Args: []string{amCommand, stubModePrefix + "hostile"}})
+	_, runErr := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "hostile"}})
 	os.Stdout = origStdout
 	require.NoError(t, w.Close())
 	data, readErr := io.ReadAll(r)

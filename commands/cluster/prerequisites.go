@@ -4,7 +4,6 @@ import (
 	"context"
 
 	securityxray "github.com/jfrog/jfrog-cli-core/v2/utils/xray"
-	"github.com/jfrog/jfrog-cli-security/cbom"
 	"github.com/jfrog/jfrog-cli-security/jas"
 	clientUtils "github.com/jfrog/jfrog-client-go/utils"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
@@ -29,7 +28,7 @@ func (c *ScanCommand) prepareScan(_ context.Context) error {
 		return err
 	}
 	// The remote repository is empty: the default Analyzer Manager location is used.
-	_, err = cbom.DownloadAnalyzerManager("", c.serverDetails)
+	_, err = jas.DownloadCbomAnalyzerManager("", c.serverDetails)
 	return err
 }
 
