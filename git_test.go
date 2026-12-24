@@ -136,10 +136,10 @@ func TestGitAuditSimpleJson(t *testing.T) {
 func TestGitAuditStaticScaSimpleJson(t *testing.T) {
 	// XRAY-136444 will be fixed in 3.141.7
 	integration.InitAuditNewScaTests(t, "3.141.7")
-	securityTestUtils.SkipTestIfDurationNotPassed(t, "01-10-2026", 60, "Bug in Xray Server, should be fixed at XRAY-138919")
+	securityTestUtils.SkipTestIfDurationNotPassed(t, "01-12-2026", 180, "Bug in Xray Server, should be fixed at XRAY-138919")
 	if coreutils.IsWindows() {
 		// On windows tests are failing due to the bug in Xray Server, should be fixed at XRAY-138079
-		securityTestUtils.SkipTestIfDurationNotPassed(t, "01-10-2026", 60, "Bug in Xray Server, should be fixed at XRAY-138079")
+		securityTestUtils.SkipTestIfDurationNotPassed(t, "01-12-2026", 180, "Bug in Xray Server, should be fixed at XRAY-138079")
 	}
 
 	xrayVersion := integration.GetAndValidateXrayVersion(t, securityUtils.StaticScanMinVersion)
@@ -314,8 +314,8 @@ func TestGitAuditJasSkipNotApplicableCvesViolations(t *testing.T) {
 		xrayVersion, xscVersion, "",
 		validations.ValidationParams{
 			Violations: &validations.ViolationCount{
-				ValidateScan:                &validations.ScanCount{Sca: 77, Sast: 5, Secrets: 4},
-				ValidateApplicabilityStatus: &validations.ApplicabilityStatusCount{NotApplicable: 65, NotCovered: 10, MissingContext: 2, Inactive: 1},
+				ValidateScan:                &validations.ScanCount{Sca: 79, Sast: 5, Secrets: 4},
+				ValidateApplicabilityStatus: &validations.ApplicabilityStatusCount{NotApplicable: 65, NotCovered: 12, MissingContext: 2, Inactive: 1},
 			},
 			ExactResultsMatch: true,
 		},
@@ -349,8 +349,8 @@ func TestGitAuditJasSkipNotApplicableCvesViolations(t *testing.T) {
 		xrayVersion, xscVersion, "",
 		validations.ValidationParams{
 			Violations: &validations.ViolationCount{
-				ValidateScan:                &validations.ScanCount{Sca: 12, Sast: 5, Secrets: 4},
-				ValidateApplicabilityStatus: &validations.ApplicabilityStatusCount{NotCovered: 10, MissingContext: 2, Inactive: 1},
+				ValidateScan:                &validations.ScanCount{Sca: 14, Sast: 5, Secrets: 4},
+				ValidateApplicabilityStatus: &validations.ApplicabilityStatusCount{NotCovered: 12, MissingContext: 2, Inactive: 1},
 			},
 			ExactResultsMatch: true,
 		},

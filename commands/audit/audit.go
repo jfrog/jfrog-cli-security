@@ -1159,11 +1159,6 @@ func processScanResults(params *AuditParams, cmdResults *results.SecurityCommand
 			return cmdResults.AddGeneralError(fmt.Errorf("failed to upload scan results to Artifactory: %s", err.Error()), false)
 		}
 		cmdResults.SetUploadedArtifactPath(path.Join(params.GetRtResultRepositoryWithProjectKey(), uploadPath))
-		if uiRoute, err := getScanResultsUiRoute(params, uploadPath); err != nil {
-			log.Warn(fmt.Sprintf("failed to get scan results UI route: %s", err.Error()))
-		} else if uiRoute != "" {
-			cmdResults.SetResultsPlatformUrl(uiRoute)
-		}
 	}
 	// Violations fetching
 	if cmdResults.HasViolationContext() {
@@ -1172,6 +1167,15 @@ func processScanResults(params *AuditParams, cmdResults *results.SecurityCommand
 		}
 		if err = fetchViolations(uploadPath, cmdResults, params); err != nil {
 			cmdResults.AddGeneralError(fmt.Errorf("failed to get violations: %s", err.Error()), cmdResults.AllowPartialResults)
+		}
+	}
+	if uploadPath != "" {
+		// Must run after the scan completed: Xray creates the git record the route resolves only when it persists the upload.
+		// Fetching violations already waited for the scan, otherwise wait for it here.
+		if uiRoute, err := getScanResultsUiRoute(params, uploadPath, !cmdResults.HasViolationContext()); err != nil {
+			log.Warn(fmt.Sprintf("failed to get scan results UI route: %s", err.Error()))
+		} else if uiRoute != "" {
+			cmdResults.SetResultsPlatformUrl(uiRoute)
 		}
 	}
 	return cmdResults
@@ -1189,7 +1193,7 @@ func uploadCdxResults(auditParams *AuditParams, cmdResults *results.SecurityComm
 	return
 }
 
-func getScanResultsUiRoute(auditParams *AuditParams, uploadPath string) (string, error) {
+func getScanResultsUiRoute(auditParams *AuditParams, uploadPath string, waitForScanCompletion bool) (string, error) {
 	if auditParams.GitContext() == nil {
 		return "", nil
 	}
@@ -1201,8 +1205,10 @@ func getScanResultsUiRoute(auditParams *AuditParams, uploadPath string) (string,
 	if err != nil {
 		return "", fmt.Errorf("failed to create Xray service manager: %s", err.Error())
 	}
-	if err = artifact.WaitForArtifactScanStatus(xrayManager, auditParams.GetRtResultRepositoryWithProjectKey(), uploadPath, artifact.ScanStarted()); err != nil {
-		return "", fmt.Errorf("failed to wait for artifact scan status: %s", err.Error())
+	if waitForScanCompletion {
+		if err = artifact.WaitForArtifactScanStatus(xrayManager, auditParams.GetRtResultRepositoryWithProjectKey(), uploadPath, artifact.OverallCompletion()); err != nil {
+			return "", fmt.Errorf("failed to wait for artifact scan status: %s", err.Error())
+		}
 	}
 	return xsc.GetScanResultsUiRoute(&xsc.ScanResultsUiRouteParams{
 		XrayVersion:            auditParams.GetXrayVersion(),

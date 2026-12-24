@@ -27,7 +27,7 @@ const (
 	ApplicabilityFeatureId                    = "contextual_analysis"
 	TransitiveContextualAnalysisFeatureId     = "transitive_contextual_analysis"
 	AnalyzerManagerZipName                    = "analyzerManager.zip"
-	defaultAnalyzerManagerVersion             = "1.67.0"
+	defaultAnalyzerManagerVersion             = "1.69.0"
 	firstEncryptedAnalyzerManagerVersion      = "1.61.0"
 	lastUnencryptedAnalyzerManagerVersion     = "1.60.0"
 	analyzerManagerDownloadPath               = "xsc-gen-exe-analyzer-manager-local/v1"
@@ -227,6 +227,9 @@ func DownloadAnalyzerManagerIfNeeded(remoteRepo string, serverDetails *config.Se
 		return "", err
 	}
 	analyzerManagerVersion := GetAnalyzerManagerVersion()
+	if utils.IsCachedWithoutVerification("Analyzer Manager", analyzerManagerVersion, filepath.Join(analyzerManagerDir, GetAnalyzerManagerExecutableName())) {
+		return analyzerManagerVersion, nil
+	}
 	if !version.NewVersion(analyzerManagerVersion).AtLeast(firstEncryptedAnalyzerManagerVersion) {
 		err = downloadAnalyzerManagerIfNeeded(analyzerManagerVersion, analyzerManagerDir, remoteRepo, serverDetails, threadId)
 	} else if err = DownloadEncryptedAnalyzerManagerIfNeeded(analyzerManagerVersion, analyzerManagerDir, remoteRepo, serverDetails, projectKey, threadId); err != nil && !isAnalyzerManagerVersionPinned() {

@@ -1966,6 +1966,9 @@ func TestAudit_DiffScanFlow(t *testing.T) {
 	assert.NoError(t, securityTestUtils.PrepareAnalyzerManagerResource())
 	tempProjectPath, cleanUp := securityTestUtils.CreateTestProjectInTempDir(t, filepath.Join("..", "..", "tests", "testdata", "projects", "jas", "jas"))
 	defer cleanUp()
+	// This test runs a real 'pip install'. The shared fixture pins PyYAML==5.2, which has no wheel for modern Python versions and has to be built from source,
+	// which fails on Windows runners (MSVC env setup). Use a pure-Python-only requirement instead, since the exact dependencies do not matter for this test.
+	assert.NoError(t, os.WriteFile(filepath.Join(tempProjectPath, "requirements.txt"), []byte("Werkzeug==1.0.1\n"), 0600))
 
 	testCases := []struct {
 		name                  string
@@ -2333,7 +2336,7 @@ func TestProcessScanResultsSetsUploadedArtifactPath(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(services.UploadScanCdxResponse{Repository: "frogbot", Path: "git.example.com:8443/collection/repo/main/commits/source_code.cdx.json"})
+		require.NoError(t, json.NewEncoder(w).Encode(services.UploadScanCdxResponse{Repository: "frogbot", Path: "git.example.com:8443/collection/repo/main/commits/source_code.cdx.json"}))
 	}))
 	defer server.Close()
 	auditBasicParams := (&AuditBasicParams{}).
@@ -2348,4 +2351,53 @@ func TestProcessScanResultsSetsUploadedArtifactPath(t *testing.T) {
 
 	require.NoError(t, cmdResults.GetErrors())
 	assert.Equal(t, "frogbot/git.example.com:8443/collection/repo/main/commits/source_code.cdx.json", cmdResults.UploadedArtifactPath)
+}
+
+func newUiRouteAuditParams(serverDetails *config.ServerDetails) *AuditParams {
+	return NewAuditParams().
+		SetGraphBasicParams((&AuditBasicParams{}).SetServerDetails(serverDetails).SetXrayVersion(utils.XrayCdxUploadMinVersion)).
+		SetUploadCdxResults(true).
+		SetRtResultRepository("frogbot").
+		SetGitContext(&validations.TestMockGitInfo)
+}
+
+// Without a violation context, the UI route is requested only after the scan is done.
+// Xray creates the record of the upload while the scan is running: before that the route answers 404 "record not found".
+func TestProcessScanResultsSetsResultsPlatformUrlAfterScanDone(t *testing.T) {
+	mockServer, serverDetails, apiCallCounts := validations.XrayServer(t, validations.MockServerParams{
+		XrayVersion:   utils.XrayCdxUploadMinVersion,
+		CdxUploadRepo: "frogbot",
+		CdxUploadPath: "git.example.com/org/repo/main/commits/source_code.cdx.json",
+		// First poll: still scanning, second: done (one polling interval).
+		ArtifactStatuses:                   []string{"SCANNING", "DONE"},
+		ScanResultsUiRouteUrl:              validations.TestPlatformUrl + "ui/scans-list/git-repos-scans/repo",
+		ScanResultsUiRouteAfterStatusPolls: 2,
+	})
+	defer mockServer.Close()
+
+	cmdResults := processScanResults(newUiRouteAuditParams(serverDetails), results.NewCommandResults(utils.SourceCode))
+
+	require.NoError(t, cmdResults.GetErrors())
+	assert.Equal(t, validations.TestPlatformUrl+"ui/scans-list/git-repos-scans/repo", cmdResults.ResultsPlatformUrl)
+	assert.Equal(t, 2, (*apiCallCounts)[validations.ArtifactStatusAPI])
+	assert.Equal(t, 1, (*apiCallCounts)[validations.ScanResultsUiRouteAPI], "the route must be requested once, after the scan is done")
+}
+
+// The scan failed before Xray persisted the results: no URL and a single request, without waiting for a record that will not be created.
+func TestProcessScanResultsFailedScanSkipsResultsPlatformUrl(t *testing.T) {
+	mockServer, serverDetails, apiCallCounts := validations.XrayServer(t, validations.MockServerParams{
+		XrayVersion:                        utils.XrayCdxUploadMinVersion,
+		CdxUploadRepo:                      "frogbot",
+		CdxUploadPath:                      "git.example.com/org/repo/main/commits/source_code.cdx.json",
+		ArtifactStatuses:                   []string{"FAILED"},
+		ScanResultsUiRouteUrl:              validations.TestPlatformUrl + "ui/scans-list/git-repos-scans/repo",
+		ScanResultsUiRouteAfterStatusPolls: 2,
+	})
+	defer mockServer.Close()
+
+	cmdResults := processScanResults(newUiRouteAuditParams(serverDetails), results.NewCommandResults(utils.SourceCode))
+
+	require.NoError(t, cmdResults.GetErrors())
+	assert.Empty(t, cmdResults.ResultsPlatformUrl)
+	assert.Equal(t, 1, (*apiCallCounts)[validations.ScanResultsUiRouteAPI])
 }

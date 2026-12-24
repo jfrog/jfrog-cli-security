@@ -99,6 +99,19 @@ func TestConvertResults(t *testing.T) {
 	}
 }
 
+// A clean scan (violation context, zero violations) must still yield a SARIF run,
+// so consumers like GitHub Code Scanning can close previously reported alerts.
+func TestConvertToSarifCleanViolationScanKeepsRun(t *testing.T) {
+	cmdResults := results.NewCommandResults(utils.SourceCode)
+	cmdResults.ResultContext = results.ResultContext{GitRepoHttpsCloneUrl: "https://github.com/o/r.git"}
+	cmdResults.NewScanResults(results.ScanTarget{Target: t.TempDir()})
+	cmdResults.SetViolations(0, violationutils.Violations{})
+
+	report, err := NewCommandResultsConvertor(ResultConvertParams{HasViolationContext: cmdResults.HasViolationContext()}).ConvertToSarif(cmdResults)
+	assert.NoError(t, err)
+	assert.NotEmpty(t, report.Runs, "no SARIF runs for a clean scan with violation context")
+}
+
 func validateSimpleJsonConversion(t *testing.T, expectedResults formats.SimpleJsonResults, inputResults *results.SecurityCommandResults, convertor *CommandResultsConvertor, validationParams validations.ValidationParams) {
 	validationParams.Expected = expectedResults
 

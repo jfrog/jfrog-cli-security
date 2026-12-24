@@ -24,6 +24,7 @@ import (
 	"github.com/jfrog/jfrog-cli-security/sca/bom/buildinfo/technologies"
 	_go "github.com/jfrog/jfrog-cli-security/sca/bom/buildinfo/technologies/go"
 	"github.com/jfrog/jfrog-cli-security/sca/bom/buildinfo/technologies/java"
+	npmtech "github.com/jfrog/jfrog-cli-security/sca/bom/buildinfo/technologies/npm"
 	"github.com/jfrog/jfrog-cli-security/utils/formats"
 
 	"github.com/google/uuid"
@@ -213,6 +214,27 @@ func TestGetNameScopeAndVersion(t *testing.T) {
 			assert.Equal(t, tt.wantName, gotName, "getNpmNameScopeAndVersion() gotName = %v, want %v", gotName, tt.wantName)
 			assert.Equal(t, tt.wantScope, gotScope, "getNpmNameScopeAndVersion() gotScope = %v, want %v", gotScope, tt.wantScope)
 			assert.Equal(t, tt.wantVersion, gotVersion, "getNpmNameScopeAndVersion() gotVersion = %v, want %v", gotVersion, tt.wantVersion)
+		})
+	}
+}
+
+func TestGetNpmNameScopeAndVersionSkipsLocalDependency(t *testing.T) {
+	tests := []struct {
+		name        string
+		componentId string
+		wantName    string
+		wantVersion string
+	}{
+		{name: "unscoped local dependency", componentId: "npm://local-pkg:1.0.0" + npmtech.LocalDependencyMarker, wantName: "local-pkg", wantVersion: "1.0.0"},
+		{name: "scoped local dependency", componentId: "npm://@acme-internal/fetch-client:0.3.1" + npmtech.LocalDependencyMarker, wantName: "@acme-internal/fetch-client", wantVersion: "0.3.1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotUrls, gotName, _, gotVersion := getNpmNameScopeAndVersion(tt.componentId, "http://localhost:8000/artifactory", "npm", techutils.Npm.String())
+			// No download URL means fetchNodeStatus never sends the HEAD request that 404s for an unpublished package.
+			assert.Empty(t, gotUrls)
+			assert.Equal(t, tt.wantName, gotName)
+			assert.Equal(t, tt.wantVersion, gotVersion)
 		})
 	}
 }
@@ -1062,6 +1084,44 @@ func getTestCasesForDoCurationAudit() []testCase {
 			},
 		},
 		{
+			name:                   "npm tree - local dependencies are skipped, their published child is audited",
+			tech:                   techutils.Npm,
+			pathToProject:          filepath.Join("projects", "package-managers", "npm", "npm-local-deps"),
+			shouldIgnoreConfigFile: true,
+			expectedRequest: map[string]bool{
+				"/api/npm/npms/lightweight/-/lightweight-0.1.0.tgz": false,
+				"/api/npm/npms/underscore/-/underscore-1.13.6.tgz":  false,
+			},
+			requestToFail: map[string]bool{
+				"/api/npm/npms/underscore/-/underscore-1.13.6.tgz": false,
+				"/api/npm/npms/local-lib/-/local-lib-1.0.0.tgz":    false,
+				"/api/npm/npms/ws-member/-/ws-member-2.0.0.tgz":    false,
+			},
+			expectedResp: map[string]*CurationReport{
+				"npm_local_test:1.0.0": {packagesStatus: []*PackageStatus{
+					{
+						Action:            "blocked",
+						ParentVersion:     "1.0.0",
+						ParentName:        "local-lib",
+						BlockedPackageUrl: "/api/npm/npms/underscore/-/underscore-1.13.6.tgz",
+						PackageName:       "underscore",
+						PackageVersion:    "1.13.6",
+						BlockingReason:    "Policy violations",
+						PkgType:           "npm",
+						DepRelation:       "indirect",
+						Policy: []Policy{
+							{
+								Policy:    "pol1",
+								Condition: "cond1",
+							},
+						},
+					},
+				},
+					totalNumberOfPackages: 4,
+				},
+			},
+		},
+		{
 			// One HEAD probe 500s, the other 403s. The 500 is logged as a warning
 			// and the walk continues; expect a partial report containing only the
 			// confirmed-blocked package (underscore@1.13.6) plus the error.
@@ -1840,6 +1900,35 @@ func Test_doCurateAudit_ExplicitHuggingFaceRequiresHFEndpoint(t *testing.T) {
 	assert.Contains(t, err.Error(), "HF_ENDPOINT")
 }
 
+// Test_doCurateAudit_FailureDoesNotCarryRepoToNextWorkingDir: Run goes on to the next working dir after a failed audit, so the failed
+// dir's repo, server details and 'jf c' credential flag must not be left behind for the next Yarn dir to pick up.
+func Test_doCurateAudit_FailureDoesNotCarryRepoToNextWorkingDir(t *testing.T) {
+	cleanUpFlags := setCurationFlagsForTest(t)
+	defer cleanUpFlags()
+	mockServer, serverConfig := hfMockServer(t, map[string]bool{}, map[string]bool{}, "hf-repo")
+	defer mockServer.Close()
+	tempHomeDir, cleanUpHome := createHFTestHome(t, serverConfig)
+	defer cleanUpHome()
+	callbackHomeDir := clienttestutils.SetEnvWithCallbackAndAssert(t, coreutils.HomeDir, tempHomeDir)
+	defer callbackHomeDir()
+	t.Setenv("HF_ENDPOINT", "")
+
+	ca := NewCurationAuditCommand()
+	ca.SetServerDetails(serverConfig)
+	ca.SetIsCurationCmd(true)
+	ca.SetInsecureTls(true)
+	ca.SetHuggingFaceModel("org/model:main")
+	// State a previous Yarn dir would have left behind.
+	ca.yarnCredentialsFromFallback = true
+	ca.AuditParamsInterface = ca.SetDepsRepo("previous-dirs-repo")
+
+	require.Error(t, ca.doCurateAudit(map[string]*CurationReport{}))
+
+	assert.Nil(t, ca.PackageManagerConfig, "the failed dir's package manager config must be dropped")
+	assert.Empty(t, ca.DepsRepo(), "the failed dir's repo must be dropped")
+	assert.False(t, ca.yarnCredentialsFromFallback, "the 'jf c' credential flag must be dropped")
+}
+
 func Test_getNugetNameScopeAndVersion(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -2277,6 +2366,29 @@ func TestRunGeneratesAuditIdForHttpDetails(t *testing.T) {
 	require.NoError(t, err)
 	clientDetails := ca.createHttpClientDetails(rtAuth)
 	assert.Equal(t, ca.auditId, clientDetails.Headers[utils.CurationAuditIdHeader])
+}
+
+// Run records the directory it was started from, even though it changes into each working directory.
+func TestRunSetsInvocationDirWithMultipleWorkingDirs(t *testing.T) {
+	invocationDir := t.TempDir()
+	firstDir, secondDir := filepath.Join(invocationDir, "first"), filepath.Join(invocationDir, "second")
+	require.NoError(t, os.Mkdir(firstDir, 0o750))
+	require.NoError(t, os.Mkdir(secondDir, 0o750))
+	t.Chdir(invocationDir)
+	startDir, err := os.Getwd()
+	require.NoError(t, err)
+
+	ca := NewCurationAuditCommand().SetWorkingDirs([]string{firstDir, secondDir})
+	ca.SetSolutionFilePath(filepath.Join("..", "Parent.sln"))
+	require.NoError(t, ca.Run())
+
+	assert.Equal(t, startDir, ca.invocationDir)
+	params, err := ca.getBuildInfoParamsByTech(techutils.Nuget)
+	require.NoError(t, err)
+	assert.Equal(t, startDir, params.SolutionPathBaseDir)
+	currentDir, err := os.Getwd()
+	require.NoError(t, err)
+	assert.Equal(t, startDir, currentDir, "the working directory is restored after the run")
 }
 
 func TestCreateHttpClientDetails_AuditIdHeaderOmittedWhenEmpty(t *testing.T) {
@@ -4767,6 +4879,27 @@ func TestSetRepoFromYarnrcIgnoresAuditRegistry(t *testing.T) {
 
 	require.NoError(t, ca.setRepoFromYarnrc(fakeYarnRegistryExecutableForTest(t), projectDir))
 	require.NotNil(t, ca.PackageManagerConfig)
+}
+
+// TestSetRepoFromYarnrcOwnTokenInHomeFileSkipsFallback: a token in ~/.yarnrc.yml is the project's own token, so the 'jf c' credentials
+// are not used.
+func TestSetRepoFromYarnrcOwnTokenInHomeFileSkipsFallback(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	projectDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(homeDir, ".yarnrc.yml"), []byte("npmAuthToken: \"home-own-token\"\n"), 0644))
+	yarnrc := "npmRegistryServer: \"" + yarnGuardConfiguredRegistry + "\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".yarnrc.yml"), []byte(yarnrc), 0644))
+	ca := yarnGuardCommandForTest()
+
+	require.NoError(t, ca.setRepoFromYarnrc(fakeYarnRegistryExecutableForTest(t), projectDir))
+
+	require.NotNil(t, ca.PackageManagerConfig)
+	assert.False(t, ca.yarnCredentialsFromFallback, "the 'jf c' credentials must not be used when the project has its own token")
+	serverDetails, err := ca.PackageManagerConfig.ServerDetails()
+	require.NoError(t, err)
+	assert.Equal(t, "home-own-token", serverDetails.AccessToken, "the project's own token is used, not the 'jf c' one")
 }
 
 // fakeYarnV1ExecutableForTest returns a "yarn" script that always prints a V1 version,
@@ -8265,6 +8398,19 @@ func TestPackageStatusTableOmitsEmptyLinkColumn(t *testing.T) {
 	if got := tw.Render(); strings.Contains(got, "LINK") {
 		t.Errorf("PrepareTable(rows without links) has a link column:\n%s", got)
 	}
+}
+
+// The curation command changes into every scanned (--working-dirs) directory, so a relative --solution-path
+// can only be resolved against the directory the command was run from if it is handed down to the NuGet flow.
+func TestGetBuildInfoParamsByTechSolutionPath(t *testing.T) {
+	ca := NewCurationAuditCommand()
+	ca.SetSolutionFilePath(filepath.Join("..", "..", "MyApp.sln"))
+	ca.invocationDir = filepath.Join("repo", "src", "MyApp")
+
+	params, err := ca.getBuildInfoParamsByTech(techutils.Nuget)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join("..", "..", "MyApp.sln"), params.SolutionFilePath)
+	assert.Equal(t, filepath.Join("repo", "src", "MyApp"), params.SolutionPathBaseDir)
 }
 
 // Waiver offer for the npm debug-log report: only rows with a version-scoped tarball URL and the waiver marker are offered.

@@ -325,6 +325,7 @@ type CurationAuditCommand struct {
 	extractPoliciesRegex *regexp.Regexp
 	workingDirs          []string
 	OriginPath           string
+	invocationDir        string
 	parallelRequests     int
 	dockerImageName      string
 	huggingFaceModel     string
@@ -471,6 +472,7 @@ func (ca *CurationAuditCommand) Run() (err error) {
 	if err != nil {
 		return errorutils.CheckError(err)
 	}
+	ca.invocationDir = rootDir
 	if len(ca.workingDirs) > 0 {
 		defer func() {
 			if e := errorutils.CheckError(os.Chdir(rootDir)); err == nil {
@@ -887,18 +889,26 @@ func (ca *CurationAuditCommand) doCurateAudit(results map[string]*CurationReport
 			if techutils.Technology(tech) == techutils.HuggingFaceML && ca.HuggingFaceModel() == "" && len(techs) > 1 {
 				// HF auto-discovery is additive — config/connectivity failures must not abort other techs.
 				log.Warn(fmt.Sprintf("Hugging Face curation audit skipped: %v", err))
-				ca.setPackageManagerConfig(nil)
-				ca.AuditParamsInterface = ca.SetDepsRepo("")
+				ca.clearResolvedRepo()
 				continue
 			}
+			// Also on failure: Run goes on to the next working dir, which must not reuse this one's repo and credentials.
+			ca.clearResolvedRepo()
 			return err
 		}
 		// clear the package manager config to avoid using the same config for the next tech
-		ca.setPackageManagerConfig(nil)
-		ca.AuditParamsInterface = ca.SetDepsRepo("")
+		ca.clearResolvedRepo()
 
 	}
 	return nil
+}
+
+// clearResolvedRepo drops the repo, server details and credential-fallback flag resolved for one tech, so that the next tech
+// or working dir resolves its own.
+func (ca *CurationAuditCommand) clearResolvedRepo() {
+	ca.setPackageManagerConfig(nil)
+	ca.AuditParamsInterface = ca.SetDepsRepo("")
+	ca.yarnCredentialsFromFallback = false
 }
 
 // isWarningsOnlyReport is true for HF unresolved-reference placeholders that carry
@@ -1130,7 +1140,8 @@ func (ca *CurationAuditCommand) getBuildInfoParamsByTech(tech techutils.Technolo
 		HFWorkingDirectory: ca.OriginPath,
 		HFProjectName:      ca.hfProjectNameHint,
 		// NuGet params
-		SolutionFilePath: ca.SolutionFilePath(),
+		SolutionFilePath:    ca.SolutionFilePath(),
+		SolutionPathBaseDir: ca.invocationDir,
 		// Uv params
 		ScriptPath: ca.scriptPath,
 	}, err
@@ -3577,6 +3588,9 @@ func getGradleNameScopeAndVersion(id, artiUrl, repo string, node *xrayUtils.Grap
 // from which we extract the package name, version, and construct the Artifactory download URL.
 func getNpmNameScopeAndVersion(id, artiUrl, repo, tech string) (downloadUrl []string, name, scope, version string) {
 	id = strings.TrimPrefix(id, tech+"://")
+	// npm local packages (file: folders and tarballs, and workspace members) were never published - skip probing them.
+	isLocalDependency := strings.HasSuffix(id, npmtech.LocalDependencyMarker)
+	id = strings.TrimSuffix(id, npmtech.LocalDependencyMarker)
 
 	nameVersion := strings.Split(id, ":")
 	name = nameVersion[0]
@@ -3586,7 +3600,7 @@ func getNpmNameScopeAndVersion(id, artiUrl, repo, tech string) (downloadUrl []st
 	// Skip local workspace members — they have no remote artifact.
 	// Yarn V1: version ends in "-use.local". Yarn V2+: name ends with a
 	// 6-char hex hash and version is "0.0.0" (e.g. "admin-ui-428bae:0.0.0").
-	if strings.HasSuffix(version, "-use.local") || isYarnBerryWorkspaceMember(name, version) {
+	if isLocalDependency || strings.HasSuffix(version, "-use.local") || isYarnBerryWorkspaceMember(name, version) {
 		return nil, name, "", version
 	}
 	scopeSplit := strings.Split(name, "/")

@@ -414,3 +414,34 @@ func encryptAesCtr(t *testing.T, key, plaintext []byte) []byte {
 	cipher.NewCTR(block, iv).XORKeyStream(ciphertext, plaintext)
 	return slices.Concat(iv, ciphertext)
 }
+
+func TestIsCachedWithoutVerification(t *testing.T) {
+	executablePath := filepath.Join(t.TempDir(), "analyzerManager")
+	require.NoError(t, os.WriteFile(executablePath, []byte("binary"), 0600))
+	missingExecutablePath := filepath.Join(t.TempDir(), "analyzerManager")
+	testCases := []struct {
+		name           string
+		envValue       string
+		envSet         bool
+		executablePath string
+		expected       bool
+	}{
+		{name: "env unset", executablePath: executablePath, expected: false},
+		{name: "env empty", envSet: true, envValue: "", executablePath: executablePath, expected: false},
+		{name: "env set to false", envSet: true, envValue: "false", executablePath: executablePath, expected: false},
+		{name: "env invalid value", envSet: true, envValue: "yes", executablePath: executablePath, expected: false},
+		{name: "env set to true, cached", envSet: true, envValue: "true", executablePath: executablePath, expected: true},
+		{name: "env set to 1, cached", envSet: true, envValue: "1", executablePath: executablePath, expected: true},
+		{name: "env set, executable missing", envSet: true, envValue: "true", executablePath: missingExecutablePath, expected: false},
+		{name: "env set, no executable path", envSet: true, envValue: "true", executablePath: "", expected: false},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(jfrogCliSkipDependenciesChecksumVerificationEnvVariable, tc.envValue)
+			if !tc.envSet {
+				require.NoError(t, os.Unsetenv(jfrogCliSkipDependenciesChecksumVerificationEnvVariable))
+			}
+			assert.Equal(t, tc.expected, IsCachedWithoutVerification("test", "1.0.0", tc.executablePath))
+		})
+	}
+}
