@@ -21,7 +21,7 @@ const (
 
 // prepareScan checks entitlement and versions, then downloads the Analyzer Manager (never falling back to 1.60.0).
 func (c *ScanCommand) prepareScan(_ context.Context) error {
-	xrayManager, err := securityxray.CreateXrayServiceManager(c.serverDetails)
+	xrayManager, err := securityxray.CreateXrayServiceManager(c.serverDetails, securityxray.WithScopedProjectKey(c.params.Project))
 	if err != nil {
 		return err
 	}

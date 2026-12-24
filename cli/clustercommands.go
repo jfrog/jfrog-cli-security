@@ -47,6 +47,7 @@ func getClusterScanParams(c *components.Context) *cluster.Params {
 		Format:                c.GetStringFlagValue(flags.OutputFormat),
 		ExtendedTable:         c.GetBoolFlagValue(flags.ExtendedTable),
 		ServerId:              c.GetStringFlagValue(flags.ServerId),
+		Project:               c.GetStringFlagValue(flags.Project),
 		IgnoreUnreachable:     c.GetBoolFlagValue(flags.ClusterIgnoreUnreachable),
 		Args:                  c.Arguments,
 	}
@@ -74,5 +75,5 @@ func newClusterScanCommand(params *cluster.Params, serverDetails *config.ServerD
 		SetServerDetails(serverDetails).
 		SetRunner(cbom.NewRunner()).
 		SetSummaryReader(scanner.NewSummaryReader()).
-		SetUploader(cluster.NewXrayUploader(serverDetails))
+		SetUploader(cluster.NewXrayUploader(serverDetails, params.Project))
 }
