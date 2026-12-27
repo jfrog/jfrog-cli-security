@@ -332,7 +332,7 @@ func TestSolutionFilePathDisambiguatesMultipleSlnFiles(t *testing.T) {
 			params := technologies.BuildInfoBomGeneratorParams{
 				SolutionFilePath: filepath.Join(workDir, slnName),
 			}
-			err := runDotnetRestore(workDir, params, toolType, []string{})
+			err := runDotnetRestore(workDir, params, toolType, []string{"--disable-parallel"})
 			assert.NoError(t, err)
 		})
 	}
