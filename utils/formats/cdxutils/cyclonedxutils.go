@@ -183,6 +183,17 @@ func (idx *BOMIndex) GetComponentRelation(componentRef string) ComponentRelation
 	return TransitiveRelation
 }
 
+// HasNonRootParent reports whether the component is also pulled in by another dependency (a parent that is not a root),
+// meaning it is reachable through an indirect route in addition to any direct declaration.
+func (idx *BOMIndex) HasNonRootParent(componentRef string) bool {
+	for _, parent := range idx.parentsByChild[componentRef] {
+		if !idx.rootRefs.Exists(parent.BOMRef) {
+			return true
+		}
+	}
+	return false
+}
+
 func GetDirectDependencies(dependencies *[]cyclonedx.Dependency, ref string) []string {
 	depEntry := SearchDependencyEntry(dependencies, ref)
 	if depEntry == nil || depEntry.Dependencies == nil || len(*depEntry.Dependencies) == 0 {
