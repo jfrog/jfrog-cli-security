@@ -161,7 +161,7 @@ func getDependencies(params technologies.BuildInfoBomGeneratorParams, technology
 	}
 	log.Debug(fmt.Sprintf("Python (%s): created temp working dir at %s", technology, tempDirPath))
 	if cleanupTempDirOnInterrupt(technology, params.IsCurationCmd) {
-		stopInterruptCleanup := cleanupOnInterrupt(tempDirPath)
+		stopInterruptCleanup := cleanupOnInterrupt(technology, tempDirPath)
 		defer stopInterruptCleanup()
 	}
 
@@ -174,7 +174,7 @@ func getDependencies(params technologies.BuildInfoBomGeneratorParams, technology
 		err = errors.Join(
 			err,
 			errorutils.CheckError(os.Chdir(wd)),
-			fileutils.RemoveTempDir(tempDirPath),
+			removePythonTempDir(tempDirPath),
 		)
 	}()
 
@@ -248,6 +248,35 @@ func getDependencies(params technologies.BuildInfoBomGeneratorParams, technology
 	return
 }
 
+// removePythonTempDir removes jf's temp dir. If that fails, it makes the dir writable and retries,
+// as virtualenv's app-data (used when 'python -m venv' fails) has read-only folders.
+func removePythonTempDir(dir string) error {
+	if err := fileutils.RemoveTempDir(dir); err == nil {
+		return nil
+	}
+	makeTreeWritable(dir)
+	return fileutils.RemoveTempDir(dir)
+}
+
+// makeTreeWritable gives the owner write access to dir and everything in it.
+// os.Root keeps every change inside dir, also if an entry is replaced by a symlink during the walk.
+func makeTreeWritable(dir string) {
+	root, err := os.OpenRoot(dir) // #nosec G703 -- dir is the temp folder jf created, not user input
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	// Entries that can't be read are skipped: the removal that follows reports them.
+	_ = fs.WalkDir(root.FS(), ".", func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr == nil && entry.Type()&fs.ModeSymlink == 0 {
+			if info, infoErr := entry.Info(); infoErr == nil && info.Mode().Perm()&0o200 == 0 {
+				_ = root.Chmod(path, info.Mode().Perm()|0o200) // #nosec G302 -- adds owner write to jf's own temp files so they can be removed
+			}
+		}
+		return nil
+	})
+}
+
 // cleanupTempDirOnInterrupt tells if the temp dir (project copy, venv, pip temp files) is removed on Ctrl+C or SIGTERM.
 func cleanupTempDirOnInterrupt(technology techutils.Technology, isCurationCmd bool) bool {
 	return isCurationCmd && (technology == techutils.Poetry || technology == techutils.Pip)
@@ -309,6 +338,30 @@ func (info pypiReportInfo) graphKey() string {
 }
 
 var pkgResourcesUnsafeNameChars = regexp.MustCompile(`[^A-Za-z0-9.]+`)
+
+// keepOnlyTopLevelRequested drops a requested package that another resolved package requires, as pipdeptree did,
+// so a 'pip freeze' requirements file keeps its transitive packages under their parents.
+// Falls back to all requested packages when none is top-level.
+func keepOnlyTopLevelRequested(requested []string, graph map[string][]string) []string {
+	required := map[string]bool{}
+	for parent, children := range graph {
+		for _, child := range children {
+			if child != parent {
+				required[child] = true
+			}
+		}
+	}
+	var topLevel []string
+	for _, key := range requested {
+		if !required[key] {
+			topLevel = append(topLevel, key)
+		}
+	}
+	if len(topLevel) == 0 {
+		return requested
+	}
+	return topLevel
+}
 
 // buildPipDependencyGraphFromReport returns the dependency graph and the direct dependencies from the pip report.
 // For 'pip install .' (installedProject) the local project is the single root.
@@ -383,6 +436,9 @@ func buildPipDependencyGraphFromReport(report *pypiReport, installedProject bool
 			break
 		}
 		directDependencies = append(directDependencies, info.graphKey())
+	}
+	if !rootDetected {
+		directDependencies = keepOnlyTopLevelRequested(directDependencies, dependenciesGraph)
 	}
 
 	// Every resolved package must be audited, so an unreachable one is added as a direct dependency.
@@ -1567,12 +1623,12 @@ func poetryHttpBasicEnv(sourceName, username, password string) map[string]string
 }
 
 // cleanupOnInterrupt removes dir on Ctrl+C or SIGTERM, then lets the process terminate as usual. The returned stop function unregisters it.
-func cleanupOnInterrupt(dir string) (stop func()) {
+func cleanupOnInterrupt(technology techutils.Technology, dir string) (stop func()) {
 	signals := make(chan os.Signal, 1)
 	done := make(chan struct{})
 	var stopOnce sync.Once
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
-	go watchInterrupt(dir, signals, done, func() { signal.Stop(signals) }, terminateBySignal)
+	go watchInterrupt(technology, dir, signals, done, func() { signal.Stop(signals) }, terminateBySignal)
 	return func() {
 		stopOnce.Do(func() {
 			signal.Stop(signals)
@@ -1582,12 +1638,12 @@ func cleanupOnInterrupt(dir string) (stop func()) {
 }
 
 // watchInterrupt waits for a signal or done; on a signal it removes dir and calls terminate.
-func watchInterrupt(dir string, signals <-chan os.Signal, done <-chan struct{}, stopNotify func(), terminate func(os.Signal)) {
+func watchInterrupt(technology techutils.Technology, dir string, signals <-chan os.Signal, done <-chan struct{}, stopNotify func(), terminate func(os.Signal)) {
 	select {
 	case sig := <-signals:
 		stopNotify()
 		interruptReceived.Store(true)
-		log.Debug(fmt.Sprintf("Python: received %v, removing %s", sig, dir))
+		log.Debug(fmt.Sprintf("%s: received %v, removing %s", technology.ToFormal(), sig, dir))
 		killRunningCommands()
 		removeDirAfterInterrupt(dir)
 		terminate(sig)
@@ -1606,6 +1662,8 @@ func removeDirAfterInterrupt(dir string) {
 			if _, statErr := os.Stat(dir); os.IsNotExist(statErr) { // #nosec G703 -- same folder as above
 				return
 			}
+		} else {
+			makeTreeWritable(dir)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -3013,12 +3071,17 @@ func validateMinimumPipVersion(currentVersion string) error {
 
 // upgradePipVersion upgrades the temp venv's pip if it's older than CurationPipMinimumVersion, without using the pip cache.
 // It tries the curation URL first, then pip's default index (as before) if that fails or leaves pip older. It returns the pip version after the upgrade.
+// It skips the upgrade when the pip config would install it outside the venv; the scan works from pip 22.2.
 func upgradePipVersion(remoteUrl string, pipEnv []string) (pipVersion string, err error) {
 	if pipVersion, err = getPipVersion(); err != nil {
 		return
 	}
 	log.Debug("Current pip version in virtual env:", pipVersion)
 	if version.NewVersion(pipVersion).AtLeast(CurationPipMinimumVersion) {
+		return
+	}
+	if key := pipConfigInstallLocationKey(pipEnv); key != "" {
+		log.Debug(fmt.Sprintf("Skipping the pip upgrade: the pip configuration sets %q, so pip would be installed outside the virtual env", key))
 		return
 	}
 	upgradeArgs := []string{"-m", "pip", "install", "--upgrade", "pip", "--no-cache-dir"}
@@ -3030,6 +3093,39 @@ func upgradePipVersion(remoteUrl string, pipEnv []string) (pipVersion string, er
 		log.Debug(fmt.Sprintf("pip wasn't upgraded through the curation URL (version: %s, error: %v), trying pip's default index", pipVersion, err))
 	}
 	return runPipUpgrade(pipEnv, upgradeArgs)
+}
+
+// pip config keys that make 'pip install' write outside the venv, like their PIP_* env vars.
+var pipInstallLocationConfigKeys = []string{"target", "prefix", "root", "user"}
+
+// pipConfigInstallLocationKey returns the first pip config key (e.g. "install.target") that moves installs out of the venv, or "".
+func pipConfigInstallLocationKey(pipEnv []string) string {
+	output, err := executeCommandWithEnv(pipEnv, "python", "-m", "pip", "config", "list")
+	if err != nil {
+		log.Debug("Couldn't read the pip configuration:", err.Error())
+		return ""
+	}
+	return findPipInstallLocationKey(output)
+}
+
+// findPipInstallLocationKey reads 'pip config list' lines (section.key='value'); "user" counts only when it's not false.
+func findPipInstallLocationKey(configList string) string {
+	for _, line := range strings.Split(configList, "\n") {
+		key, value, found := strings.Cut(strings.TrimSpace(line), "=")
+		dot := strings.LastIndex(key, ".")
+		if !found || dot < 0 {
+			continue
+		}
+		name := strings.ToLower(key[dot+1:])
+		if !slices.Contains(pipInstallLocationConfigKeys, name) {
+			continue
+		}
+		if name == "user" && slices.Contains([]string{"false", "0", "no", "off"}, strings.ToLower(strings.Trim(value, `'"`))) {
+			continue
+		}
+		return key
+	}
+	return ""
 }
 
 // runPipUpgrade runs the pip upgrade and returns the pip version after it; pip can succeed without upgrading (e.g. no newer pip in the index).
@@ -3051,7 +3147,8 @@ func executeCommandWithEnv(extraEnv []string, executable string, args ...string)
 	}
 	installCmd := exec.Command(executable, args...)
 	if len(extraEnv) > 0 {
-		installCmd.Env = append(os.Environ(), extraEnv...)
+		// extraEnv is given only for curation, whose pip commands must stay in jf's temp venv.
+		installCmd.Env = append(withoutPipInstallLocationEnv(os.Environ()), extraEnv...)
 	}
 	maskedCmdString := coreutils.GetMaskedCommandString(installCmd)
 	log.Debug("Running", maskedCmdString)
@@ -3090,6 +3187,18 @@ func removeOldCurationPipCache() {
 	if err = os.RemoveAll(oldPipCacheDir); err != nil {
 		log.Debug("Failed to remove the old curation pip cache:", err.Error())
 	}
+}
+
+// pipInstallLocationEnvVars move pip installs out of the venv: e.g. with PIP_TARGET or PIP_PREFIX set,
+// 'pip install --upgrade pip' writes pip to the user's folder and removes it from the venv.
+var pipInstallLocationEnvVars = []string{"PIP_TARGET", "PIP_PREFIX", "PIP_ROOT", "PIP_USER"}
+
+// withoutPipInstallLocationEnv returns env without pipInstallLocationEnvVars.
+func withoutPipInstallLocationEnv(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(pipInstallLocationEnvVars, strings.ToUpper(name))
+	})
 }
 
 // getCurationPipEnv returns the env for curation pip runs: no pip cache, also in sub-processes pip starts

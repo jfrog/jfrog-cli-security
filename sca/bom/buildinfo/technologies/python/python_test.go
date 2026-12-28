@@ -3343,7 +3343,7 @@ func TestWatchInterruptRemovesDirectoryThenTerminates(t *testing.T) {
 	defer close(done)
 	notifyStopped := make(chan struct{})
 	terminated := make(chan os.Signal, 1)
-	go watchInterrupt(dir, signals, done, func() { close(notifyStopped) }, func(sig os.Signal) { terminated <- sig })
+	go watchInterrupt(techutils.Poetry, dir, signals, done, func() { close(notifyStopped) }, func(sig os.Signal) { terminated <- sig })
 
 	signals <- os.Interrupt // a fake signal: no real signal is ever sent to the test process
 
@@ -3368,7 +3368,7 @@ func TestWatchInterruptDoesNothingWhenStopped(t *testing.T) {
 	done := make(chan struct{})
 	finished := make(chan struct{})
 	go func() {
-		watchInterrupt(dir, signals, done, func() {}, func(os.Signal) { t.Error("must not terminate after being stopped") })
+		watchInterrupt(techutils.Poetry, dir, signals, done, func() {}, func(os.Signal) { t.Error("must not terminate after being stopped") })
 		close(finished)
 	}()
 	close(done)
@@ -3412,7 +3412,7 @@ func TestHelperIsolatePoetryCacheUntilKilled(t *testing.T) {
 		t.Skip("helper process of TestIsolatePoetryCacheInterruptedDuringSeedingIsRemoved")
 	}
 	t.Chdir(dir)
-	cleanupOnInterrupt(dir) // as getDependencies does for the temp project copy
+	cleanupOnInterrupt(techutils.Poetry, dir) // as getDependencies does for the temp project copy
 	_, seed, err := isolatePoetryCache(true)
 	require.NoError(t, err)
 	seed()
@@ -3422,7 +3422,7 @@ func TestHelperIsolatePoetryCacheUntilKilled(t *testing.T) {
 func TestCleanupOnInterruptStopLeavesDirectoryAlone(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "isolated")
 	writeTestFile(t, filepath.Join(dir, "entry"), "x")
-	stop := cleanupOnInterrupt(dir)
+	stop := cleanupOnInterrupt(techutils.Poetry, dir)
 	stop()
 	stop()
 	assert.FileExists(t, filepath.Join(dir, "entry"), "stopping the handler must not remove anything")
@@ -3523,7 +3523,7 @@ func TestWatchInterruptStopsListeningBeforeRemovingTheDirectory(t *testing.T) {
 	defer close(done)
 	existedWhenStopped := make(chan bool, 1)
 	terminated := make(chan struct{})
-	go watchInterrupt(dir, signals, done, func() { _, statErr := os.Stat(dir); existedWhenStopped <- statErr == nil }, func(os.Signal) { close(terminated) })
+	go watchInterrupt(techutils.Poetry, dir, signals, done, func() { _, statErr := os.Stat(dir); existedWhenStopped <- statErr == nil }, func(os.Signal) { close(terminated) })
 
 	signals <- os.Interrupt
 	<-terminated
@@ -3857,7 +3857,7 @@ func TestBuildPipDependencyGraphFromReport(t *testing.T) {
 
 	rootDetected, graph, direct := buildPipDependencyGraphFromReport(report, false)
 	assert.False(t, rootDetected)
-	assert.Equal(t, []string{"requests:2.31.0", "urllib3:1.26.4", "my-lib:1.0"}, direct)
+	assert.Equal(t, []string{"requests:2.31.0", "my-lib:1.0"}, direct, "urllib3 is requested but required by requests, so it stays under its parents")
 	assert.Equal(t, map[string][]string{
 		"requests:2.31.0":          {"charset-normalizer:3.4.0", "idna:3.10", "urllib3:1.26.4", "certifi:2024.8.30", "pysocks:1.7.1"},
 		"charset-normalizer:3.4.0": nil,
@@ -3918,6 +3918,29 @@ func TestBuildPipDependencyGraphFromReportSelfRequiringExtra(t *testing.T) {
 	for _, child := range root.Nodes[0].Nodes {
 		assert.NotEqual(t, PythonPackageTypeIdentifier+"dask:2024.8.0", child.Id, "dask isn't listed under itself")
 	}
+}
+
+func TestBuildPipDependencyGraphFromReportFrozenRequirements(t *testing.T) {
+	report := &pypiReport{Environment: testPipReportEnvironment, Install: []pypiReportInfo{
+		{Requested: true, MetaData: pypiMetaData{Name: "requests", Version: "2.31.0", RequiresDist: []string{"urllib3<3,>=1.21.1", "idna<4,>=2.5"}}},
+		{Requested: true, MetaData: pypiMetaData{Name: "urllib3", Version: "1.26.18"}},
+		{Requested: true, MetaData: pypiMetaData{Name: "idna", Version: "3.7"}},
+	}}
+	rootDetected, graph, direct := buildPipDependencyGraphFromReport(report, false)
+	assert.False(t, rootDetected)
+	assert.Equal(t, []string{"requests:2.31.0"}, direct)
+	assert.ElementsMatch(t, []string{"urllib3:1.26.18", "idna:3.7"}, graph["requests:2.31.0"])
+
+	cycle := &pypiReport{Environment: testPipReportEnvironment, Install: []pypiReportInfo{
+		{Requested: true, MetaData: pypiMetaData{Name: "a", Version: "1", RequiresDist: []string{"b"}}},
+		{Requested: true, MetaData: pypiMetaData{Name: "b", Version: "1", RequiresDist: []string{"a"}}},
+		{Requested: true, MetaData: pypiMetaData{Name: "c", Version: "1"}},
+	}}
+	_, _, direct = buildPipDependencyGraphFromReport(cycle, false)
+	assert.Equal(t, []string{"c:1", "a:1"}, direct)
+	onlyCycle := &pypiReport{Environment: testPipReportEnvironment, Install: cycle.Install[:2]}
+	_, _, direct = buildPipDependencyGraphFromReport(onlyCycle, false)
+	assert.Equal(t, []string{"a:1", "b:1"}, direct)
 }
 
 func TestPipGraphKeyMatchesPipdeptree(t *testing.T) {
@@ -4099,6 +4122,7 @@ func fakePipForUpgrade(t *testing.T, startVersion, viaCuration, viaDefaultIndex 
 	require.NoError(t, os.WriteFile(state, []byte(startVersion), 0o600))
 	writeFakeExecutable(t, dir, "python", `#!/bin/sh
 if [ "$3" = "--version" ]; then echo "pip $(cat "`+state+`") from /fake/pip (python 3.12)"; exit 0; fi
+if [ "$3" = "config" ]; then printf '%s\n' "$JF_TEST_PIP_CONFIG"; exit 0; fi
 if [ "$3" != "install" ]; then echo "Python 3.12.0"; exit 0; fi
 echo "args: $*" >> "`+record+`"
 echo "PIP_NO_CACHE_DIR=$PIP_NO_CACHE_DIR TMPDIR=$TMPDIR" >> "`+record+`"
@@ -4170,6 +4194,27 @@ func TestUpgradePipVersion(t *testing.T) {
 		assert.Equal(t, 2, strings.Count(readRecord(t, record), "args:"))
 	})
 
+	t.Run("pip config installs outside the venv: no upgrade", func(t *testing.T) {
+		for _, config := range []string{"install.target='/user/target'", "global.prefix='/user/prefix'", "install.root='/user/root'", "install.user='true'"} {
+			t.Setenv("JF_TEST_PIP_CONFIG", "global.timeout='60'\n"+config)
+			record := fakePipForUpgrade(t, "22.2", "26.3.1", "26.3.1")
+			pipVersion, err := upgradePipVersion(curationUrl, pipEnv)
+			require.NoError(t, err, config)
+			assert.Equal(t, "22.2", pipVersion, config)
+			assert.NoFileExists(t, record, "pip install must not run with %s", config)
+			assert.NoError(t, validateMinimumPipVersion(pipVersion), "pip 22.2 can still scan")
+		}
+	})
+
+	t.Run("pip config sets user=false: upgrades", func(t *testing.T) {
+		t.Setenv("JF_TEST_PIP_CONFIG", "install.user='false'")
+		record := fakePipForUpgrade(t, "22.0.4", "26.3.1", "26.3.1")
+		pipVersion, err := upgradePipVersion(curationUrl, pipEnv)
+		require.NoError(t, err)
+		assert.Equal(t, "26.3.1", pipVersion)
+		assert.Contains(t, readRecord(t, record), viaCurationArgs)
+	})
+
 	t.Run("no curation URL: one upgrade from the default index", func(t *testing.T) {
 		record := fakePipForUpgrade(t, "22.0.4", "fail", "22.0.4")
 		pipVersion, err := upgradePipVersion("", pipEnv)
@@ -4178,4 +4223,103 @@ func TestUpgradePipVersion(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(readRecord(t, record), "args:"))
 		assert.Error(t, validateMinimumPipVersion(pipVersion), "the scan then stops with a clear error")
 	})
+}
+
+func TestFindPipInstallLocationKey(t *testing.T) {
+	tests := []struct {
+		name, configList, expected string
+	}{
+		{"empty", "", ""},
+		{"unrelated keys", "global.timeout='60'\nglobal.index-url='https://index'\n:env:.config-file='/etc/pip.conf'", ""},
+		{"install target", "global.timeout='60'\ninstall.target='/user/target'", "install.target"},
+		{"global prefix", "global.prefix='/user/prefix'", "global.prefix"},
+		{"root", "install.root='/user/root'", "install.root"},
+		{"user true", "install.user='true'", "install.user"},
+		{"user yes", "global.user='yes'", "global.user"},
+		{"user false", "install.user='false'", ""},
+		{"user 0", "install.user='0'", ""},
+		{"similar names", "install.target-dir='x'\ninstall.no-user='true'", ""},
+		{"pip warnings around", "WARNING: something\ninstall.target='/t'\n", "install.target"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.expected, findPipInstallLocationKey(test.configList))
+		})
+	}
+}
+
+func TestPipConfigInstallLocationKeyWithRealPip(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the python shim is a shell script")
+	}
+	pythonPath, _ := pythonutils.GetPython3Executable(true)
+	writeFakeExecutable(t, t.TempDir(), "python", "#!/bin/sh\nexec \""+pythonPath+"\" \"$@\"\n", "")
+	pipConf := filepath.Join(t.TempDir(), "pip.conf")
+	t.Setenv("PIP_CONFIG_FILE", pipConf)
+	pipEnv := []string{"PIP_NO_CACHE_DIR=1"}
+
+	require.NoError(t, os.WriteFile(pipConf, []byte("[global]\ntimeout = 60\n"), 0o600))
+	assert.Empty(t, pipConfigInstallLocationKey(pipEnv))
+
+	require.NoError(t, os.WriteFile(pipConf, []byte("[global]\ntimeout = 60\n[install]\ntarget = "+t.TempDir()+"\n"), 0o600))
+	assert.Equal(t, "install.target", pipConfigInstallLocationKey(pipEnv))
+
+	t.Setenv("PIP_TARGET", t.TempDir())
+	require.NoError(t, os.WriteFile(pipConf, []byte("[global]\ntimeout = 60\n"), 0o600))
+	assert.Empty(t, pipConfigInstallLocationKey(pipEnv), "PIP_TARGET is removed from curation pip commands, so it doesn't count")
+}
+
+func TestRemovePythonTempDirWithReadOnlyFolders(t *testing.T) {
+	tempDir := t.TempDir()
+	dir := filepath.Join(tempDir, "jfrog.cli.temp")
+	readOnlyDir := filepath.Join(dir, "virtualenv-app-data", "wheel", "image", "pip")
+	require.NoError(t, os.MkdirAll(readOnlyDir, 0o700))
+	readOnlyFile := filepath.Join(readOnlyDir, "RECORD")
+	require.NoError(t, os.WriteFile(readOnlyFile, []byte("data"), 0o600))
+	require.NoError(t, os.Chmod(readOnlyFile, 0o400))
+	require.NoError(t, os.Chmod(readOnlyDir, 0o500))
+	outsideFile := filepath.Join(tempDir, "outside.txt")
+	require.NoError(t, os.WriteFile(outsideFile, []byte("data"), 0o600))
+	require.NoError(t, os.Chmod(outsideFile, 0o400))
+	if runtime.GOOS != "windows" {
+		require.NoError(t, os.Symlink(outsideFile, filepath.Join(dir, "link")))
+	}
+	t.Cleanup(func() { makeTreeWritable(tempDir) })
+
+	assert.NoError(t, removePythonTempDir(dir))
+	assert.NoDirExists(t, dir)
+	outsideInfo, err := os.Stat(outsideFile)
+	require.NoError(t, err)
+	assert.Zero(t, outsideInfo.Mode().Perm()&0o200, "files outside the temp dir aren't changed through links")
+}
+
+func TestRemoveDirAfterInterruptWithReadOnlyFolders(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "jfrog.cli.temp")
+	readOnlyDir := filepath.Join(dir, "virtualenv-app-data", "pip")
+	require.NoError(t, os.MkdirAll(readOnlyDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(readOnlyDir, "RECORD"), []byte("data"), 0o400))
+	require.NoError(t, os.Chmod(readOnlyDir, 0o500))
+	t.Cleanup(func() { makeTreeWritable(dir) })
+
+	removeDirAfterInterrupt(dir)
+	assert.NoDirExists(t, dir)
+}
+
+func TestWithoutPipInstallLocationEnv(t *testing.T) {
+	env := []string{"PATH=/bin", "PIP_TARGET=/user/target", "PIP_PREFIX=/user/prefix", "pip_root=/user/root", "PIP_USER=1", "PIP_INDEX_URL=https://index", "PIP_TARGETX=kept"}
+	assert.Equal(t, []string{"PATH=/bin", "PIP_INDEX_URL=https://index", "PIP_TARGETX=kept"}, withoutPipInstallLocationEnv(env))
+	assert.Len(t, env, 7, "the input isn't changed")
+}
+
+func TestExecuteCommandWithEnvDropsPipInstallLocation(t *testing.T) {
+	// With extra env (curation), the user's PIP_TARGET doesn't reach pip, so nothing is installed into the user's folder.
+	t.Setenv("PIP_TARGET", filepath.Join(t.TempDir(), "user-target"))
+	pythonPath, windowsPyArg := pythonutils.GetPython3Executable(true)
+	args := []string{"-c", "import os; print('target=' + os.environ.get('PIP_TARGET', '') + ' extra=' + os.environ.get('JF_TEST_EXTRA', ''))"}
+	if windowsPyArg != "" {
+		args = append([]string{windowsPyArg}, args...)
+	}
+	output, err := executeCommandWithEnv([]string{"JF_TEST_EXTRA=1"}, pythonPath, args...)
+	require.NoError(t, err)
+	assert.Equal(t, "target= extra=1", strings.TrimSpace(output))
 }
