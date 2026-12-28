@@ -836,6 +836,15 @@ func getTestCasesForDoCurationAudit() []testCase {
 			allowInsecureTls: true,
 		},
 		{
+			// The tree has a root but no packages: must report 0 packages, not crash.
+			name:          "python tree - no dependencies",
+			tech:          techutils.Pip,
+			pathToProject: filepath.Join("projects", "package-managers", "python", "pip", "pip-curation-empty"),
+			expectedResp: map[string]*CurationReport{
+				"pip-curation-empty": {},
+			},
+		},
+		{
 			name:          "python tree - one blocked package",
 			tech:          techutils.Pip,
 			pathToProject: filepath.Join("projects", "package-managers", "python", "pip", "pip-curation"),
