@@ -147,7 +147,7 @@ func TestRunTableSanitisesNotMeasuredSection(t *testing.T) {
 }
 
 func TestRunTableKeepsLongLinkIntactUnderLinks(t *testing.T) {
-	link := "https://platform.example.com/ui/scans-list/repositories/cli-scan-results/scan-descendants/" + strings.Repeat("a", 500) + "?page_type=cbom"
+	link := "https://platform.example.com/ui/scans-list/repositories/jf-cluster-scan/scan-descendants/" + strings.Repeat("a", 500) + "?page_type=cbom"
 	h := newHarness(t, okCluster("prod"))
 	require.NoError(t, h.run(context.Background(), &Params{Format: FormatTable}, linkUploader{link: link}))
 	out := h.stdout.String()
@@ -199,8 +199,8 @@ func goldenReport() (*Report, []string) {
 	return &Report{SchemaVersion: 1, Complete: true, OutputDir: "/tmp/jfrog.cli.temp.123", Clusters: []ClusterReport{
 			{Cluster: "prod-1", Context: "prod-1", Scan: ScanReport{Status: scanner.StatusOK, ReasonCode: "-", NotMeasured: []scanner.NotMeasuredEntry{}, PostureCounts: &scanner.PostureCounts{QuantumVulnerable: 13, Hybrid: 1},
 				ClassicalRiskCounts: &scanner.ClassicalRiskCounts{Weak: 2, Deprecated: 3, Acceptable: 9, Unknown: 0}, AssetCounts: &scanner.AssetCounts{Total: 14, Algorithm: 8, Certificate: 4, Protocol: 2}},
-				Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-", Repository: "cli-scan-results", Path: "jf-cluster-scan/prod-1-3fa9c1/prod-1-3fa9c1-20260101T101500Z.cdx.json",
-					Link: "https://platform.example.com/ui/scans-list/repositories/cli-scan-results/scan-descendants/prod-1-3fa9c1-20260101T101500Z.cdx.json?page_type=cbom"}},
+				Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-", Repository: "jf-cluster-scan", Path: "prod-1-3fa9c1/prod-1.cdx.json",
+					Link: "https://platform.example.com/ui/scans-list/repositories/jf-cluster-scan/scan-descendants/prod-1.cdx.json?page_type=cbom"}},
 			{Cluster: "quiet", Context: "quiet", Scan: ScanReport{Status: scanner.StatusEmpty, ReasonCode: "-", Partial: true, NotMeasured: []scanner.NotMeasuredEntry{{Area: "secrets", Reason: "permission-denied"}}, PostureCounts: &scanner.PostureCounts{}},
 				Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-"}},
 			{Cluster: "staging", Context: "staging", Scan: ScanReport{Status: scanner.StatusOK, ReasonCode: "-", Partial: true, NotMeasured: manyNotMeasured(), PostureCounts: &scanner.PostureCounts{QuantumSafe: 4, Unknown: 2}},
@@ -236,7 +236,7 @@ const goldenTable = `┌─────────┬────────�
 └─────────┴──────────────┴──────────┴───────────────────┴────────┴────────────────────┴──────┴──────────────┘
 
 Links:
-  prod-1: https://platform.example.com/ui/scans-list/repositories/cli-scan-results/scan-descendants/prod-1-3fa9c1-20260101T101500Z.cdx.json?page_type=cbom
+  prod-1: https://platform.example.com/ui/scans-list/repositories/jf-cluster-scan/scan-descendants/prod-1.cdx.json?page_type=cbom
 
 Total: 5 cluster(s): 3 scanned (1 partial), 1 scan failed, 1 unreachable; 2 uploaded, 1 upload failed.
 empty: reached but no crypto assets were found; check "Not measured" (--extended-table) before reading it as nothing there

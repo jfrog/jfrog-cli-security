@@ -34,11 +34,9 @@ const (
 	// ReasonScanNotOk is the upload reason code of a cluster that was not uploaded because its scan was not ok.
 	ReasonScanNotOk = "scan-not-ok"
 
-	// ResultsRepoName is the Artifactory repository the CBOMs are uploaded to (the Xray route accepts a fixed set of names).
-	ResultsRepoName = "cli-scan-results"
-	// UploadPathPrefix is the repo path prefix; a CBOM is stored under <prefix>/<cluster>-<hash>/<scanner file name>.
+	// ResultsRepoName is the Artifactory repository the CBOMs are uploaded to, at <cluster>-<hash>/<scanner file name>.
 	// The name has no timestamp, so a rerun replaces the cluster's previous artifact.
-	UploadPathPrefix = "jf-cluster-scan"
+	ResultsRepoName = "jf-cluster-scan"
 
 	cbomPageType = "cbom"
 )
@@ -123,7 +121,7 @@ func (u *XrayUploader) Upload(ctx context.Context, c scanner.ClusterResult) Uplo
 	segment := UploadSegment(c)
 	params := services.UploadScanCdxParams{
 		RepoName: ResultsRepoName,
-		RepoPath: UploadPathPrefix + "/" + segment,
+		RepoPath: segment,
 		FileName: c.File,
 		Bom:      string(bom),
 	}
