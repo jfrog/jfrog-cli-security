@@ -186,7 +186,7 @@ func (sjc *CmdResultsSimpleJsonConverter) ParseViolations(violationsScanResults 
 	// SCA Violations
 	for _, cveViolation := range violationsScanResults.Sca {
 		issueId := cveViolation.ViolationId
-		if cveViolation.CveVulnerability.ID != "" && len(results.CdxVulnToCveRows(cveViolation.CveVulnerability, nil)) == 0 {
+		if cveViolation.CveVulnerability.ID != "" && !strings.HasPrefix(cveViolation.CveVulnerability.BOMRef, "CVE-") {
 			issueId = cveViolation.CveVulnerability.ID
 		}
 		violation := sjc.createVulnerabilityOrViolationRowFromCdx(

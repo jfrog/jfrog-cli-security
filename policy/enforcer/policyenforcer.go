@@ -341,7 +341,7 @@ func locateBomVulnerabilityInfo(cmdResults *results.SecurityCommandResults, issu
 		}
 	}
 	if relevantVulnerability == nil {
-		log.Warn(fmt.Sprintf("Could not locate vulnerability with ID %s in the scan results", issueId))
+		log.Debug(fmt.Sprintf("Could not locate vulnerability with ID %s in the scan results", issueId))
 	}
 	return
 }
@@ -514,7 +514,7 @@ func convertToCveViolations(cmdResults *results.SecurityCommandResults, violatio
 			logComponentLessFallback(violation, unresolvedCount)
 			cveViolation := createCveViolation(cmdResults, "", issueId, violation, nil)
 			if cveViolation == nil {
-				log.Warn(fmt.Sprintf("CVE (%s) violation with no located affected components for violation ID %s", issueId, violation.Id))
+				log.Warn(fmt.Sprintf("Security violation (%s) with no located affected components for violation ID %s", issueId, violation.Id))
 				continue
 			}
 			cveViolations = append(cveViolations, *cveViolation)
@@ -523,7 +523,7 @@ func convertToCveViolations(cmdResults *results.SecurityCommandResults, violatio
 		for i := range resolved {
 			cveViolation := createCveViolation(cmdResults, resolved[i].xrayId, issueId, violation, &resolved[i])
 			if cveViolation == nil {
-				log.Warn(fmt.Sprintf("CVE (%s) violation for component (%s) with no located affected components for violation ID %s", issueId, resolved[i].xrayId, violation.Id))
+				log.Warn(fmt.Sprintf("Security violation (%s) for component (%s) with no located affected components for violation ID %s", issueId, resolved[i].xrayId, violation.Id))
 				continue
 			}
 			cveViolations = append(cveViolations, *cveViolation)
@@ -545,6 +545,7 @@ func getSecurityViolationIssueIds(violation services.XrayViolation) (issueIds []
 		log.Warn(fmt.Sprintf("Skipping security violation: no usable identifier (checked CVE IDs, issue ID) for violation ID %s", violation.Id))
 		return nil
 	}
+	log.Debug(fmt.Sprintf("Security violation ID %s has no CVE ID, using issue ID %s", violation.Id, violation.IssueId))
 	return []string{violation.IssueId}
 }
 
@@ -572,17 +573,14 @@ func createVulnerabilityFromViolation(issueId string, violation services.XrayVio
 	return vulnerability
 }
 
-func createCveViolation(cmdResults *results.SecurityCommandResults, impactedComponentXrayId, cveId string, violation services.XrayViolation, preResolved *bomResolvedComponent) *violationutils.CveViolation {
+func createCveViolation(cmdResults *results.SecurityCommandResults, impactedComponentXrayId, issueId string, violation services.XrayViolation, preResolved *bomResolvedComponent) *violationutils.CveViolation {
 	affectedComponent, scaViolation := convertToScaViolation(cmdResults, impactedComponentXrayId, violation, preResolved)
-	var vulnerability *cyclonedx.Vulnerability
-	var contextualAnalysis *formats.Applicability
-	if hasCveIds(violation) {
-		vulnerability, contextualAnalysis = locateBomVulnerabilityInfo(cmdResults, cveId, affectedComponent)
-	} else {
-		vulnerability = createVulnerabilityFromViolation(cveId, violation, affectedComponent)
+	vulnerability, contextualAnalysis := locateBomVulnerabilityInfo(cmdResults, issueId, affectedComponent)
+	if vulnerability == nil && !hasCveIds(violation) {
+		vulnerability = createVulnerabilityFromViolation(issueId, violation, affectedComponent)
 	}
 	if vulnerability == nil {
-		log.Warn(fmt.Sprintf("Skipping CVE violation with no located vulnerability for CVE ID %s, violation ID %s and infected component ID %s", cveId, violation.Id, impactedComponentXrayId))
+		log.Warn(fmt.Sprintf("Skipping security violation with no located vulnerability for issue ID %s, violation ID %s and infected component ID %s", issueId, violation.Id, impactedComponentXrayId))
 		return nil
 	}
 	var fixedVersions *[]cyclonedx.AffectedVersions

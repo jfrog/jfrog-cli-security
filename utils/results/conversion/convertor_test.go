@@ -3,7 +3,6 @@ package conversion
 import (
 	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/CycloneDX/cyclonedx-go"
@@ -12,6 +11,7 @@ import (
 	"github.com/jfrog/jfrog-cli-security/utils/formats/sarifutils"
 	"github.com/jfrog/jfrog-cli-security/utils/formats/violationutils"
 	"github.com/jfrog/jfrog-cli-security/utils/jasutils"
+	"github.com/jfrog/jfrog-cli-security/utils/results/conversion/sarifparser"
 	"github.com/jfrog/jfrog-cli-security/utils/severityutils"
 	"github.com/jfrog/jfrog-cli-security/utils/techutils"
 	"github.com/jfrog/jfrog-client-go/xray/services"
@@ -100,8 +100,6 @@ func TestConvertResults(t *testing.T) {
 	}
 }
 
-// A clean scan (violation context, zero violations) must still yield a SARIF run,
-// so consumers like GitHub Code Scanning can close previously reported alerts.
 func TestConvertToSarifCleanViolationScanKeepsRun(t *testing.T) {
 	cmdResults := results.NewCommandResults(utils.SourceCode)
 	cmdResults.ResultContext = results.ResultContext{GitRepoHttpsCloneUrl: "https://github.com/o/r.git"}
@@ -110,7 +108,15 @@ func TestConvertToSarifCleanViolationScanKeepsRun(t *testing.T) {
 
 	report, err := NewCommandResultsConvertor(ResultConvertParams{HasViolationContext: cmdResults.HasViolationContext()}).ConvertToSarif(cmdResults)
 	assert.NoError(t, err)
-	assert.NotEmpty(t, report.Runs, "no SARIF runs for a clean scan with violation context")
+	var violationsRun *sarif.Run
+	for _, run := range report.Runs {
+		if run.Tool.Driver.Name != nil && *run.Tool.Driver.Name == sarifparser.PolicyEnforcerToolName {
+			violationsRun = run
+		}
+	}
+	if assert.NotNil(t, violationsRun, "no violations SARIF run for a clean scan with violation context") {
+		assert.Empty(t, violationsRun.Results)
+	}
 }
 
 func validateSimpleJsonConversion(t *testing.T, expectedResults formats.SimpleJsonResults, inputResults *results.SecurityCommandResults, convertor *CommandResultsConvertor, validationParams validations.ValidationParams) {
@@ -864,13 +870,18 @@ func TestConvertNonCveSecurityViolation(t *testing.T) {
 
 	sarifReport, err := NewCommandResultsConvertor(params).ConvertToSarif(cmdResults)
 	assert.NoError(t, err)
-	foundRule := false
+	var ruleIds []string
 	for _, run := range sarifReport.Runs {
+		if run.Tool.Driver.Name == nil || *run.Tool.Driver.Name != sarifparser.PolicyEnforcerToolName {
+			continue
+		}
 		for _, result := range run.Results {
-			foundRule = foundRule || (result.RuleID != nil && strings.Contains(*result.RuleID, issueId))
+			if result.RuleID != nil {
+				ruleIds = append(ruleIds, *result.RuleID)
+			}
 		}
 	}
-	assert.True(t, foundRule, "SARIF report has no result for the non CVE violation")
+	assert.Equal(t, []string{issueId + "_zlibxjson_8.2"}, ruleIds)
 
 	summary, err := NewCommandResultsConvertor(params).ConvertToSummary(cmdResults)
 	assert.NoError(t, err)
