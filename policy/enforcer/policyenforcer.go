@@ -509,25 +509,21 @@ func convertToBasicViolation(violationType violationutils.ViolationIssueType, vi
 
 func convertToCveViolations(cmdResults *results.SecurityCommandResults, violation services.XrayViolation) (cveViolations []violationutils.CveViolation) {
 	resolved, unresolvedCount := resolveInfectedComponents(cmdResults, violation)
-	for _, cve := range violation.Cves {
-		if cve.Id == "" {
-			log.Warn(fmt.Sprintf("Skipping CVE violation with empty CVE ID for violation ID %s", violation.Id))
-			continue
-		}
+	for _, issueId := range getSecurityViolationIssueIds(violation) {
 		if len(resolved) == 0 {
 			logComponentLessFallback(violation, unresolvedCount)
-			cveViolation := createCveViolation(cmdResults, "", cve.Id, violation, nil)
+			cveViolation := createCveViolation(cmdResults, "", issueId, violation, nil)
 			if cveViolation == nil {
-				log.Warn(fmt.Sprintf("CVE (%s) violation with no located affected components for violation ID %s", cve.Id, violation.Id))
+				log.Warn(fmt.Sprintf("CVE (%s) violation with no located affected components for violation ID %s", issueId, violation.Id))
 				continue
 			}
 			cveViolations = append(cveViolations, *cveViolation)
 			continue
 		}
 		for i := range resolved {
-			cveViolation := createCveViolation(cmdResults, resolved[i].xrayId, cve.Id, violation, &resolved[i])
+			cveViolation := createCveViolation(cmdResults, resolved[i].xrayId, issueId, violation, &resolved[i])
 			if cveViolation == nil {
-				log.Warn(fmt.Sprintf("CVE (%s) violation for component (%s) with no located affected components for violation ID %s", cve.Id, resolved[i].xrayId, violation.Id))
+				log.Warn(fmt.Sprintf("CVE (%s) violation for component (%s) with no located affected components for violation ID %s", issueId, resolved[i].xrayId, violation.Id))
 				continue
 			}
 			cveViolations = append(cveViolations, *cveViolation)
@@ -536,9 +532,55 @@ func convertToCveViolations(cmdResults *results.SecurityCommandResults, violatio
 	return cveViolations
 }
 
+func getSecurityViolationIssueIds(violation services.XrayViolation) (issueIds []string) {
+	for _, cve := range violation.Cves {
+		if cve.Id != "" {
+			issueIds = append(issueIds, cve.Id)
+		}
+	}
+	if len(issueIds) > 0 {
+		return issueIds
+	}
+	if violation.IssueId == "" {
+		log.Warn(fmt.Sprintf("Skipping security violation: no usable identifier (checked CVE IDs, issue ID) for violation ID %s", violation.Id))
+		return nil
+	}
+	return []string{violation.IssueId}
+}
+
+func hasCveIds(violation services.XrayViolation) bool {
+	for _, cve := range violation.Cves {
+		if cve.Id != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func createVulnerabilityFromViolation(issueId string, violation services.XrayViolation, affectedComponent *cyclonedx.Component) *cyclonedx.Vulnerability {
+	vulnerability := &cyclonedx.Vulnerability{
+		ID:          issueId,
+		BOMRef:      issueId,
+		Description: violation.Summary,
+	}
+	if vulnerability.Description == "" {
+		vulnerability.Description = violation.Description
+	}
+	if affectedComponent != nil {
+		vulnerability.Affects = &[]cyclonedx.Affects{{Ref: affectedComponent.BOMRef}}
+	}
+	return vulnerability
+}
+
 func createCveViolation(cmdResults *results.SecurityCommandResults, impactedComponentXrayId, cveId string, violation services.XrayViolation, preResolved *bomResolvedComponent) *violationutils.CveViolation {
 	affectedComponent, scaViolation := convertToScaViolation(cmdResults, impactedComponentXrayId, violation, preResolved)
-	vulnerability, contextualAnalysis := locateBomVulnerabilityInfo(cmdResults, cveId, affectedComponent)
+	var vulnerability *cyclonedx.Vulnerability
+	var contextualAnalysis *formats.Applicability
+	if hasCveIds(violation) {
+		vulnerability, contextualAnalysis = locateBomVulnerabilityInfo(cmdResults, cveId, affectedComponent)
+	} else {
+		vulnerability = createVulnerabilityFromViolation(cveId, violation, affectedComponent)
+	}
 	if vulnerability == nil {
 		log.Warn(fmt.Sprintf("Skipping CVE violation with no located vulnerability for CVE ID %s, violation ID %s and infected component ID %s", cveId, violation.Id, impactedComponentXrayId))
 		return nil

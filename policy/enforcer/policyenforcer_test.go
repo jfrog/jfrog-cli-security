@@ -92,6 +92,51 @@ func TestConvertToCveViolations_skippedWhenBomHasAffectsButNoComponentId(t *test
 	assert.Empty(t, got, "BOM vulnerability has Affects but Xray sent no component ids — createCveViolation returns nil")
 }
 
+func TestConvertToCveViolations_fallsBackToIssueIdWhenNoCve(t *testing.T) {
+	issueId := "XRAY-MALICIOUS-1"
+	testCases := []struct {
+		name string
+		cves []services.CveDetails
+	}{
+		{name: "empty cve entry", cves: []services.CveDetails{{Id: ""}}},
+		{name: "no cve entries", cves: nil},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			bom := &cyclonedx.BOM{Components: &[]cyclonedx.Component{testGoBomComponent()}}
+			cmdResults := results.NewCommandResults(utils.SourceCode)
+			cmdResults.NewScanResults(results.ScanTarget{Target: "target"}).SetSbom(bom)
+
+			got := convertToCveViolations(cmdResults, services.XrayViolation{
+				Id:                   "malicious-1",
+				IssueId:              issueId,
+				Summary:              "Malicious package",
+				Type:                 xrayUtils.SecurityViolation,
+				Severity:             "Critical",
+				Cves:                 testCase.cves,
+				InfectedComponentIds: []string{testGoXrayId},
+			})
+			require.Len(t, got, 1)
+			assert.Equal(t, issueId, got[0].CveVulnerability.ID)
+			assert.Equal(t, "Malicious package", got[0].CveVulnerability.Description)
+			require.NotNil(t, got[0].ImpactedComponent)
+			assert.Equal(t, testGoComponentRef, got[0].ImpactedComponent.BOMRef)
+		})
+	}
+}
+
+func TestConvertToCveViolations_skippedWhenNoCveAndNoIssueId(t *testing.T) {
+	cmdResults := results.NewCommandResults(utils.SourceCode)
+	cmdResults.NewScanResults(results.ScanTarget{Target: "target"}).SetSbom(&cyclonedx.BOM{})
+
+	got := convertToCveViolations(cmdResults, services.XrayViolation{
+		Id:   "no-ids",
+		Type: xrayUtils.SecurityViolation,
+		Cves: []services.CveDetails{{Id: ""}},
+	})
+	assert.Empty(t, got)
+}
+
 func TestConvertToLicenseViolations_withoutImpactedComponent(t *testing.T) {
 	cmdResults := results.NewCommandResults(utils.SourceCode)
 	cmdResults.NewScanResults(results.ScanTarget{Target: "target"}).SetSbom(&cyclonedx.BOM{

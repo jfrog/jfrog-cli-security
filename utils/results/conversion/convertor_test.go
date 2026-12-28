@@ -3,6 +3,7 @@ package conversion
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/CycloneDX/cyclonedx-go"
@@ -823,4 +824,57 @@ func getDockerScanTestResults(unique bool) (*results.SecurityCommandResults, val
 		},
 	})
 	return cmdResults, expected
+}
+
+func TestConvertNonCveSecurityViolation(t *testing.T) {
+	issueId := "XRAY-642164"
+	component := cyclonedx.Component{
+		BOMRef:     "pkg:pypi/zlibxjson@8.2",
+		PackageURL: "pkg:pypi/zlibxjson@8.2",
+		Type:       cyclonedx.ComponentTypeLibrary,
+		Name:       "zlibxjson",
+		Version:    "8.2",
+	}
+	cmdResults := results.NewCommandResults(utils.SourceCode)
+	cmdResults.ResultContext = results.ResultContext{GitRepoHttpsCloneUrl: "https://github.com/o/r.git"}
+	cmdResults.NewScanResults(results.ScanTarget{Target: t.TempDir()}).SetSbom(&cyclonedx.BOM{Components: &[]cyclonedx.Component{component}})
+	cmdResults.SetViolations(0, violationutils.Violations{Sca: []violationutils.CveViolation{{
+		ScaViolation: violationutils.ScaViolation{
+			Violation: violationutils.Violation{
+				ViolationId:   "2134635593116241920",
+				ViolationType: violationutils.CveViolationType,
+				Severity:      severityutils.Critical,
+				Watch:         "malicious-watch",
+				Policies:      []violationutils.Policy{{PolicyName: "malicious-policy", Rule: "malicious"}},
+			},
+			ImpactedComponent: &component,
+			DirectComponents:  []formats.ComponentRow{{Name: "zlibxjson", Version: "8.2"}},
+		},
+		CveVulnerability: cyclonedx.Vulnerability{ID: issueId, BOMRef: issueId, Description: "Malicious package zlibxjson for Python"},
+	}}})
+	params := ResultConvertParams{HasViolationContext: true, IncludeVulnerabilities: false, SimplifiedOutput: true}
+
+	simpleJson, err := NewCommandResultsConvertor(params).ConvertToSimpleJson(cmdResults)
+	assert.NoError(t, err)
+	if assert.Len(t, simpleJson.SecurityViolations, 1) {
+		assert.Equal(t, issueId, simpleJson.SecurityViolations[0].IssueId)
+		assert.Empty(t, simpleJson.SecurityViolations[0].Cves)
+		assert.Equal(t, "zlibxjson", simpleJson.SecurityViolations[0].ImpactedDependencyName)
+	}
+
+	sarifReport, err := NewCommandResultsConvertor(params).ConvertToSarif(cmdResults)
+	assert.NoError(t, err)
+	foundRule := false
+	for _, run := range sarifReport.Runs {
+		for _, result := range run.Results {
+			foundRule = foundRule || (result.RuleID != nil && strings.Contains(*result.RuleID, issueId))
+		}
+	}
+	assert.True(t, foundRule, "SARIF report has no result for the non CVE violation")
+
+	summary, err := NewCommandResultsConvertor(params).ConvertToSummary(cmdResults)
+	assert.NoError(t, err)
+	if assert.Len(t, summary.Scans, 1) && assert.NotNil(t, summary.Scans[0].Violations) {
+		assert.Equal(t, 1, summary.Scans[0].Violations.GetTotal())
+	}
 }
