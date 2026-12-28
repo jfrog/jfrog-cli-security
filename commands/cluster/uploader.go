@@ -197,18 +197,18 @@ func classifyUploadError(err error) string {
 	} else if m := responseStatusPattern.FindStringSubmatch(err.Error()); m != nil {
 		status, _ = strconv.Atoi(m[1])
 	}
-	switch {
-	case status == 0:
+	switch status {
+	case 0:
 		return ReasonNetworkError
-	case status == http.StatusBadRequest:
+	case http.StatusBadRequest:
 		return ReasonRejected
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
+	case http.StatusUnauthorized, http.StatusForbidden:
 		return ReasonPermissionDenied
-	case status == http.StatusNotFound:
+	case http.StatusNotFound:
 		return ReasonXrayVersionUnsupported
-	case status == http.StatusRequestEntityTooLarge:
+	case http.StatusRequestEntityTooLarge:
 		return ReasonPayloadTooLarge
-	case status == http.StatusTooManyRequests:
+	case http.StatusTooManyRequests:
 		return ReasonRateLimited
 	}
 	return ReasonServerError

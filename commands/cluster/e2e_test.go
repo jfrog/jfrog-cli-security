@@ -51,8 +51,8 @@ func runStub(args []string) int {
 		return 98
 	}
 	for _, e := range entries {
-		data, err := os.ReadFile(filepath.Join(fixture, e.Name()))
-		if err != nil || os.WriteFile(filepath.Join(out, e.Name()), data, 0o600) != nil {
+		data, err := os.ReadFile(filepath.Join(fixture, e.Name()))                        // #nosec G703 -- test helper, temp paths only
+		if err != nil || os.WriteFile(filepath.Join(out, e.Name()), data, 0o600) != nil { // #nosec G703 -- test helper, temp paths only
 			return 97
 		}
 	}

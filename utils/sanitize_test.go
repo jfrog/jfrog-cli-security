@@ -16,7 +16,7 @@ func TestSanitize(t *testing.T) {
 		"osc bel":     {"a\x1b]0;title\x07b", "ab"},
 		"osc st":      {"a\x1b]8;;http://x\x1b\\b", "ab"},
 		"bare esc":    {"a\x1bb", "ab"},
-		"bidi":        {"a‮b⁦c‏d", "abcd"},
+		"bidi":        {"a\u202eb\u2066c\u200fd", "abcd"},
 		"format":      {"a\u200bb\ufeffc", "abc"},
 		"c1":          {"a\u009bb", "ab"},
 		"line sep":    {"a b", "ab"},

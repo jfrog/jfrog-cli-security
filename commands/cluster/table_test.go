@@ -120,14 +120,14 @@ func TestRunInvalidFormatIsRejectedBeforeAnyCall(t *testing.T) {
 
 func TestRunTableSanitisesHostileValues(t *testing.T) {
 	hostile := okCluster("evil")
-	hostile.context = "ev\x1b[31mil‮\n\x07-ctx"
+	hostile.context = "ev\x1b[31mil\u202e\n\x07-ctx"
 	hostile.reason = "r\x1b]0;title\x07eason"
 	hostile.status = scanner.StatusFailed
 	hostile.notMeasured = nil
 	h := newHarness(t, hostile)
 	require.Error(t, h.run(context.Background(), &Params{Format: FormatTable}, &countingUploader{}))
 	out := h.stdout.String()
-	for _, bad := range []string{"\x1b", "‮", "\x07"} {
+	for _, bad := range []string{"\x1b", "\u202e", "\x07"} {
 		assert.NotContains(t, out, bad)
 	}
 	assert.Contains(t, out, "evil-ctx")
@@ -152,7 +152,7 @@ func TestRunTableKeepsLongLinkIntactUnderLinks(t *testing.T) {
 	require.NoError(t, h.run(context.Background(), &Params{Format: FormatTable}, linkUploader{link: link}))
 	out := h.stdout.String()
 	assert.Contains(t, out, "\n  ctx-prod: "+link+"\n", "the link is printed in full on its own line")
-	assert.NotContains(t, out[:strings.Index(out, "Links:")], "https://", "no link inside the table")
+	assert.NotContains(t, tableOf(t, out, "Links:"), "https://", "no link inside the table")
 	assert.NotContains(t, out, "LINK")
 	assert.NotContains(t, out, "\x1b")
 }
@@ -183,7 +183,7 @@ func TestRunTableCellsNeverContainJson(t *testing.T) {
 	out := h.stdout.String()
 	assert.NotContains(t, out, "{")
 	assert.NotContains(t, out, "\"area\"")
-	table := out[:strings.Index(out, "Not measured:")]
+	table := tableOf(t, out, "Not measured:")
 	assert.NotContains(t, table, "probe:")
 	assert.Less(t, strings.Index(out, "Not measured:"), strings.Index(out, "Links:"))
 }
@@ -295,4 +295,12 @@ func TestColumnWidthsFollowContentAndShrinkWidestFirst(t *testing.T) {
 	assert.Equal(t, wide[7], narrow[7])
 	// The default table has fewer columns.
 	assert.Less(t, len(columnWidths(rows, false, 1000)), len(wide))
+}
+
+// tableOf returns the part of out before marker.
+func tableOf(t *testing.T, out, marker string) string {
+	t.Helper()
+	before, _, found := strings.Cut(out, marker)
+	require.True(t, found, "%q not in output", marker)
+	return before
 }

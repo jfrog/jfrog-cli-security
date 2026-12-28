@@ -16,7 +16,7 @@ func waitForInterrupt(markerBase string) {
 	}
 	ch := make(chan os.Signal, 1)
 	signal.Notify(ch, os.Interrupt)
-	_ = os.WriteFile(markerBase+".started", nil, 0o600)
+	_ = os.WriteFile(markerBase+".started", nil, 0o600) // #nosec G703 -- test helper, temp paths only
 	select {
 	case <-ch:
 	case <-time.After(20 * time.Second):
@@ -30,6 +30,6 @@ func ignoreInterruptAndSleep(markerBase string) {
 		return
 	}
 	signal.Ignore(os.Interrupt)
-	_ = os.WriteFile(markerBase+".started", nil, 0o600)
+	_ = os.WriteFile(markerBase+".started", nil, 0o600) // #nosec G703 -- test helper, temp paths only
 	time.Sleep(30 * time.Second)
 }

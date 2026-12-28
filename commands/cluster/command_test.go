@@ -58,7 +58,7 @@ func newXrayMock(t *testing.T) *xrayMock {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(services.UploadScanCdxResponse{Repository: p.RepoName, Path: p.RepoPath + "/" + p.FileName})
+		assert.NoError(t, json.NewEncoder(w).Encode(services.UploadScanCdxResponse{Repository: p.RepoName, Path: p.RepoPath + "/" + p.FileName}))
 	}))
 	t.Cleanup(m.srv.Close)
 	t.Setenv("JFROG_CLI_HOME_DIR", t.TempDir())
@@ -417,14 +417,14 @@ func TestRunInterruptUploadsFinishedClusters(t *testing.T) {
 
 func TestRunHostileClusterNameIsSanitised(t *testing.T) {
 	hostile := okCluster("evil")
-	hostile.name = "ev\x1b[31mil‮\n\x07-cluster"
+	hostile.name = "ev\x1b[31mil\u202e\n\x07-cluster"
 	hostile.reason = "r\x1b]0;title\x07eason"
 	h := newHarness(t, hostile)
 	xray := newXrayMock(t)
 	require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader(t)))
 	for _, out := range []string{h.stdout.String(), h.stderr.String()} {
 		assert.NotContains(t, out, "\x1b")
-		assert.NotContains(t, out, "‮")
+		assert.NotContains(t, out, "\u202e")
 		assert.NotContains(t, out, "\x07")
 	}
 	r := h.report(t)
@@ -473,7 +473,9 @@ func TestUploadReasonCodes(t *testing.T) {
 		{"500", status(500), ReasonServerError, 0},
 		{"timeout", nil, ReasonNetworkError, 0},
 		{"dropped connection", func(_ int, _ services.UploadScanCdxParams, w http.ResponseWriter) bool {
-			conn, _, err := w.(http.Hijacker).Hijack()
+			hijacker, ok := w.(http.Hijacker)
+			require.True(t, ok)
+			conn, _, err := hijacker.Hijack()
 			require.NoError(t, err)
 			_ = conn.Close()
 			return true

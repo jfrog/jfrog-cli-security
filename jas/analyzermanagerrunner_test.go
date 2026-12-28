@@ -57,7 +57,7 @@ func runAnalyzerManagerStub(args []string) int {
 		stdinBuf := make([]byte, 1)
 		n, err := os.Stdin.Read(stdinBuf)
 		content := strings.Join(os.Environ(), "\n") + "\n--stdin--\n" + strconv.Itoa(n) + ":" + strconv.FormatBool(err != nil) + "\n--args--\n" + strings.Join(args, "\n")
-		if writeErr := os.WriteFile(param, []byte(content), 0o600); writeErr != nil {
+		if writeErr := os.WriteFile(param, []byte(content), 0o600); writeErr != nil { // #nosec G703 -- test helper, temp paths only
 			return 99
 		}
 		return 0
@@ -81,9 +81,9 @@ func runAnalyzerManagerStub(args []string) int {
 		// Prints progress, then waits for the file named by param to appear, then exits 110.
 		_, _ = os.Stderr.WriteString("progress-line-stderr\n")
 		_, _ = os.Stdout.WriteString("progress-line-stdout\n")
-		_ = os.WriteFile(param+".started", nil, 0o600)
+		_ = os.WriteFile(param+".started", nil, 0o600) // #nosec G703 -- test helper, temp paths only
 		for i := 0; i < 500; i++ {
-			if _, err := os.Stat(param); err == nil {
+			if _, err := os.Stat(param); err == nil { // #nosec G703 -- test helper, temp paths only
 				return 110
 			}
 			time.Sleep(10 * time.Millisecond)
@@ -414,7 +414,7 @@ func TestRunnerWithoutOutputLogsSanitisedLinesThroughTheLogger(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, code)
 	got := logs.String()
-	for _, bad := range []string{"\x1b", "\x07", "\r", "‮"} {
+	for _, bad := range []string{"\x1b", "\x07", "\r", "\u202e"} {
 		assert.NotContains(t, got, bad)
 	}
 	var scannerLines []string

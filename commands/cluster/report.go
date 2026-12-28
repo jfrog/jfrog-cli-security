@@ -236,7 +236,6 @@ func availableTableWidth() int {
 // shortened, widest column first, until the whole table (cells, padding and borders) fits in total.
 func columnWidths(rows []clusterTableRow, extended bool, total int) []int {
 	rowType := reflect.TypeOf(clusterTableRow{})
-	var fields []int
 	var widths []int
 	for i := 0; i < rowType.NumField(); i++ {
 		field := rowType.Field(i)
@@ -244,7 +243,6 @@ func columnWidths(rows []clusterTableRow, extended bool, total int) []int {
 		if !ok || (!extended && field.Tag.Get("extended") == "true") {
 			continue
 		}
-		fields = append(fields, i)
 		width := utf8.RuneCountInString(name)
 		for _, row := range rows {
 			for _, line := range strings.Split(reflect.ValueOf(row).Field(i).String(), "\n") {
