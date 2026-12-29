@@ -25,6 +25,7 @@ import (
 	"github.com/jfrog/jfrog-cli-security/utils/formats"
 	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
 	"github.com/jfrog/jfrog-cli-security/utils/results"
+	ioUtils "github.com/jfrog/jfrog-client-go/utils/io"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/jfrog/jfrog-client-go/xsc/services"
 	"github.com/stretchr/testify/assert"
@@ -838,4 +839,25 @@ func TestUploadIsScopedToTheProject(t *testing.T) {
 		assert.Equal(t, []string{project}, m.projects)
 		m.mu.Unlock()
 	}
+}
+
+// headlineRecorder is a progress manager that only records the headline messages.
+type headlineRecorder struct {
+	ioUtils.ProgressMgr
+	headlines []string
+}
+
+func (r *headlineRecorder) SetHeadlineMsg(msg string) { r.headlines = append(r.headlines, msg) }
+
+func TestRunShowsThePhasesOnTheProgressBar(t *testing.T) {
+	xray := newXrayMock(t)
+	h := newHarness(t, okCluster("prod"))
+	recorder := &headlineRecorder{}
+	captureStdout(t, func() {
+		cmd := NewScanCommand(&Params{Cbom: true, Format: string(format.SimpleJson), OutputDir: h.outputDir}).
+			SetRunner(h.runner).SetUploader(xray.uploader()).SetPrepare(h.prereqs.Prepare)
+		cmd.SetProgress(recorder)
+		require.NoError(t, cmd.RunWithContext(context.Background()))
+	})
+	assert.Equal(t, []string{"Scanning clusters...", "Uploading the CBOM to the platform..."}, recorder.headlines)
 }

@@ -38,6 +38,7 @@ type ScanCommand struct {
 	runner   Runner
 	reader   scanner.SummaryReader
 	uploader Uploader
+	progress ioUtils.ProgressMgr
 	// prepare checks the prerequisites and downloads the Analyzer Manager; a field so tests can replace the network calls.
 	prepare func(ctx context.Context) error
 	// serverDetails are handed to the runner. The results are printed on stdout (table, or one JSON document with --format simple-json); everything else goes to the logger (stderr).
@@ -101,8 +102,14 @@ func (c *ScanCommand) ServerDetails() (*config.ServerDetails, error) { return c.
 
 func (c *ScanCommand) CommandName() string { return "cluster_scan" }
 
-// SetProgress does nothing: the bar is only a spinner, the per-cluster progress is in the log.
-func (c *ScanCommand) SetProgress(ioUtils.ProgressMgr) {}
+// SetProgress keeps the progress bar (nil when it is off, e.g. in CI): it shows the phase as its headline, the per-cluster progress is in the log.
+func (c *ScanCommand) SetProgress(progress ioUtils.ProgressMgr) { c.progress = progress }
+
+func (c *ScanCommand) setHeadline(msg string) {
+	if c.progress != nil {
+		c.progress.SetHeadlineMsg(msg)
+	}
+}
 
 func (c *ScanCommand) Run() error { return c.RunWithContext(context.Background()) }
 
@@ -167,6 +174,7 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *scan
 		stop()
 	}()
 	log.Info("Scanning clusters...")
+	c.setHeadline("Scanning clusters...")
 	exitCode, runErr := c.runner.Run(scanCtx, jas.AnalyzerManagerRunRequest{Args: c.params.scannerOptions().Args(outputDir), ServerDetails: c.serverDetails})
 	interrupted = scanCtx.Err() != nil
 	// A second interrupt during the uploads stops the CLI (stop is idempotent).
@@ -223,6 +231,7 @@ func (c *ScanCommand) buildResults(ctx context.Context, summary *scanner.Summary
 		switch {
 		case scanner.HasCbom(cl.Status) && cl.InvalidOutput == "":
 			log.Info(fmt.Sprintf("Uploading the CBOM of cluster %s...", name))
+			c.setHeadline("Uploading the CBOM to the platform...")
 			res := c.uploader.Upload(uploadCtx, cl)
 			if res.Uploaded {
 				cbom.Upload = &results.CbomUpload{Status: results.CbomUploadUploaded, Repository: res.Repo, Path: res.Path, Link: res.Link}
