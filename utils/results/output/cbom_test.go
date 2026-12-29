@@ -2,6 +2,7 @@ package output
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jfrog/jfrog-cli-core/v2/common/format"
@@ -118,4 +119,26 @@ func TestCbomTableHintsAreConditional(t *testing.T) {
 
 	ok.Targets[0].CbomResults.Posture.Status = results.CbomStatusEmpty
 	assert.Contains(t, printCbomResults(t, ok), "empty: reached")
+}
+
+func TestCbomExtendedTableGroupsEachVerdictWithItsCounts(t *testing.T) {
+	out := captureCbomStdout(t, func() {
+		require.NoError(t, NewResultsWriter(goldenCbomResults()).SetOutputFormat(format.Table).SetPrintExtendedTable(true).PrintScanResults())
+	})
+	header := ""
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "TARGET") {
+			header = line
+			break
+		}
+	}
+	require.NotEmpty(t, header)
+	last := -1
+	for _, col := range []string{"ASSETS", "ALGORITHMS", "CERTIFICATES", "PROTOCOLS", "WORST QUANTUM POSTURE", "VULNERABLE", "HYBRID", "SAFE", "UNKNOWN",
+		"WORST CLASSICAL RISK", "WEAK", "DEPRECATED", "ACCEPTABLE", "RISK UNKNOWN", "NOT MEASURED AREAS*"} {
+		idx := strings.Index(header, col)
+		require.GreaterOrEqual(t, idx, 0, col)
+		assert.Greater(t, idx, last, "%s comes after the previous column", col)
+		last = idx
+	}
 }

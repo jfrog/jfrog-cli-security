@@ -47,12 +47,13 @@ type CbomSummaryTableRow struct {
 	Certificates string `col-name:"Certificates" extended:"true"`
 	Protocols    string `col-name:"Protocols" extended:"true"`
 	// Posture and Risk are the worst-case verdicts of the posture and classical risk counts, with the number of assets in that bucket.
+	// Each verdict is followed by its own counts (extended only).
 	Posture     string `col-name:"Worst quantum posture"`
-	Risk        string `col-name:"Worst classical risk"`
 	Vulnerable  string `col-name:"Vulnerable" extended:"true"`
 	Hybrid      string `col-name:"Hybrid" extended:"true"`
 	Safe        string `col-name:"Safe" extended:"true"`
 	Unknown     string `col-name:"Unknown" extended:"true"`
+	Risk        string `col-name:"Worst classical risk"`
 	Weak        string `col-name:"Weak" extended:"true"`
 	Deprecated  string `col-name:"Deprecated" extended:"true"`
 	Acceptable  string `col-name:"Acceptable" extended:"true"`
