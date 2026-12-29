@@ -845,7 +845,10 @@ func TestUploadIsScopedToTheProject(t *testing.T) {
 type headlineRecorder struct {
 	ioUtils.ProgressMgr
 	headlines []string
+	quit      bool
 }
+
+func (r *headlineRecorder) Quit() error { r.quit = true; return nil }
 
 func (r *headlineRecorder) SetHeadlineMsg(msg string) { r.headlines = append(r.headlines, msg) }
 
@@ -860,4 +863,5 @@ func TestRunShowsThePhasesOnTheProgressBar(t *testing.T) {
 		require.NoError(t, cmd.RunWithContext(context.Background()))
 	})
 	assert.Equal(t, []string{"Scanning clusters...", "Uploading the CBOM to the platform..."}, recorder.headlines)
+	assert.True(t, recorder.quit, "the bar is stopped before the results are printed")
 }

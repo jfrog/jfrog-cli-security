@@ -147,6 +147,12 @@ func (c *ScanCommand) RunWithContext(ctx context.Context) error {
 	// stdout holds only the results: the directory and the hostnames note go to stderr.
 	log.Info(fmt.Sprintf("Output directory: %s", utils.SanitizeText(outputDir, utils.MaxPrintedTextRunes)))
 	log.Info("The files in the output directory contain cluster hostnames and addresses; handle them accordingly.")
+	// The bar is stopped before the results are printed: output written while it is live is redrawn over.
+	if c.progress != nil {
+		if err = c.progress.Quit(); err != nil {
+			return errorutils.CheckError(err)
+		}
+	}
 	if err = output.NewResultsWriter(cmdResults).
 		SetOutputFormat(outputFormat(c.params.Format)).
 		SetPrintExtendedTable(c.params.ExtendedTable).
