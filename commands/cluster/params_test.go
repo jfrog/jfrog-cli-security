@@ -44,9 +44,10 @@ func TestParamsValidate(t *testing.T) {
 		{name: "bad include regex", params: Params{Cbom: true, AllContexts: true, Include: []string{"ok", "(unclosed"}}, wantErr: `"(unclosed"`},
 		{name: "bad exclude regex", params: Params{Cbom: true, AllContexts: true, Exclude: []string{"[a-"}}, wantErr: `"[a-"`},
 		{name: "format table", params: Params{Cbom: true, Format: "table"}},
-		{name: "format json", params: Params{Cbom: true, Format: "json"}},
+		{name: "format simple-json", params: Params{Cbom: true, Format: "simple-json"}},
+		{name: "format json is not offered", params: Params{Cbom: true, Format: "json"}, wantErr: "table, simple-json"},
 		{name: "format unknown", params: Params{Cbom: true, Format: "xml"}, wantErr: "--format"},
-		{name: "format wrong case", params: Params{Cbom: true, Format: "JSON"}, wantErr: "table, json"},
+		{name: "format wrong case", params: Params{Cbom: true, Format: "JSON"}, wantErr: "table, simple-json"},
 		{name: "positional argument", params: Params{Cbom: true, Args: []string{"x"}}, wantErr: "unexpected argument"},
 	}
 	for _, tt := range tests {
@@ -63,7 +64,7 @@ func TestParamsValidate(t *testing.T) {
 }
 
 func TestFormatIsNotForwardedToTheScanner(t *testing.T) {
-	args := (&Params{Cbom: true, Format: FormatJSON, ExtendedTable: true}).scannerOptions().Args("/out")
+	args := (&Params{Cbom: true, Format: "simple-json", ExtendedTable: true}).scannerOptions().Args("/out")
 	assert.Equal(t, []string{"cluster-cbom", "--output-dir=/out"}, args)
 }
 

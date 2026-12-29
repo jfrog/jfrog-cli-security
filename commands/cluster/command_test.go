@@ -19,8 +19,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jfrog/jfrog-cli-core/v2/common/format"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-cli-security/jas"
+	"github.com/jfrog/jfrog-cli-security/utils/formats"
+	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
+	"github.com/jfrog/jfrog-cli-security/utils/results"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/jfrog/jfrog-client-go/xsc/services"
 	"github.com/stretchr/testify/assert"
@@ -172,6 +176,9 @@ func (c *countingUploader) Upload(_ context.Context, cl scanner.ClusterResult) U
 }
 
 type harness struct {
+	// keepFormat leaves an empty Params.Format empty (the default table) instead of choosing simple-json.
+	keepFormat     bool
+	t              *testing.T
 	stdout, stderr *bytes.Buffer
 	runner         *fakeRunner
 	prereqs        *fakePrereqs
@@ -187,27 +194,99 @@ func captureLogs(t *testing.T) *bytes.Buffer {
 }
 
 func newHarness(t *testing.T, clusters ...fakeCluster) *harness {
-	return &harness{stdout: &bytes.Buffer{}, stderr: captureLogs(t), prereqs: &fakePrereqs{}, runner: &fakeRunner{t: t, exitCode: 110, clusters: clusters}, outputDir: t.TempDir()}
+	return &harness{t: t, stdout: &bytes.Buffer{}, stderr: captureLogs(t), prereqs: &fakePrereqs{}, runner: &fakeRunner{t: t, exitCode: 110, clusters: clusters}, outputDir: t.TempDir()}
 }
 
 func (h *harness) run(ctx context.Context, params *Params, up Uploader) error {
 	params.Cbom = true
-	// The existing tests assert the JSON document; table tests set Format explicitly (see table_test.go).
-	if params.Format == "" {
-		params.Format = FormatJSON
+	// Most tests assert the JSON document; table tests set Format explicitly (see table_test.go).
+	if params.Format == "" && !h.keepFormat {
+		params.Format = string(format.SimpleJson)
 	}
 	if params.OutputDir == "" {
 		params.OutputDir = h.outputDir
 	}
-	return NewScanCommand(params).SetRunner(h.runner).SetUploader(up).SetPrepare(h.prereqs.Prepare).SetStdout(h.stdout).RunWithContext(ctx)
+	var runErr error
+	h.stdout.Reset()
+	h.stdout.WriteString(captureStdout(h.t, func() {
+		runErr = NewScanCommand(params).SetRunner(h.runner).SetUploader(up).SetPrepare(h.prereqs.Prepare).RunWithContext(ctx)
+	}))
+	return runErr
 }
 
+// captureStdout returns what f printed to os.Stdout (tables) and to the logger's output writer (everything else on stdout), in order.
+func captureStdout(t *testing.T, f func()) string {
+	t.Helper()
+	out, err := os.CreateTemp(t.TempDir(), "stdout")
+	require.NoError(t, err)
+	prevStdout := os.Stdout
+	os.Stdout = out
+	logger, ok := log.GetLogger().(*log.JfrogLogger)
+	require.True(t, ok)
+	logger.SetOutputWriter(out)
+	defer func() {
+		os.Stdout = prevStdout
+		logger.SetOutputWriter(nil)
+	}()
+	f()
+	require.NoError(t, out.Close())
+	data, err := os.ReadFile(out.Name())
+	require.NoError(t, err)
+	return string(data)
+}
+
+// Report is the simple-json output as the tests read it.
+type Report struct {
+	Complete bool
+	Clusters []ClusterReport
+}
+
+type ClusterReport struct {
+	Cluster string
+	Context string
+	Scan    ScanReport
+	Upload  UploadInfo
+}
+
+type ScanReport struct {
+	Status              string
+	ReasonCode          string
+	Partial             bool
+	NotMeasured         []cbomutils.NotMeasuredEntry
+	PostureCounts       *cbomutils.PostureCounts
+	ClassicalRiskCounts *cbomutils.ClassicalRiskCounts
+	AssetCounts         *cbomutils.AssetCounts
+}
+
+type UploadInfo struct {
+	Status     string
+	ReasonCode string
+	Repository string
+	Path       string
+	Link       string
+}
+
+const (
+	UploadStatusUploaded = results.CbomUploadUploaded
+	UploadStatusFailed   = results.CbomUploadFailed
+	UploadStatusSkipped  = results.CbomUploadSkipped
+)
+
 func (h *harness) report(t *testing.T) *Report {
+	var doc formats.SimpleJsonResults
 	dec := json.NewDecoder(bytes.NewReader(h.stdout.Bytes()))
-	var r Report
-	require.NoError(t, dec.Decode(&r), "stdout: %q", h.stdout.String())
+	require.NoError(t, dec.Decode(&doc), "stdout: %q", h.stdout.String())
 	assert.False(t, dec.More(), "stdout must hold exactly one JSON document")
-	return &r
+	r := &Report{Complete: len(doc.Errors) == 0}
+	for _, row := range doc.Cbom {
+		cl := ClusterReport{Cluster: row.Name, Context: row.Target, Scan: ScanReport{Status: row.Status, ReasonCode: row.ReasonCode, Partial: row.Partial, NotMeasured: row.NotMeasured,
+			PostureCounts: row.PostureCounts, ClassicalRiskCounts: row.ClassicalRiskCounts, AssetCounts: row.AssetCounts}}
+		if row.Upload != nil {
+			cl.Upload = UploadInfo{Status: row.Upload.Status, ReasonCode: row.Upload.ReasonCode, Repository: row.Upload.Repository, Path: row.Upload.Path, Link: row.Upload.Link}
+		}
+		r.Clusters = append(r.Clusters, cl)
+	}
+	return r
 }
 
 // ---- tests ----
@@ -226,13 +305,11 @@ func TestRunOneClusterUploadsExactBytesAndPrintsOneJson(t *testing.T) {
 	assert.Equal(t, c.content, posts[0].Bom, "bytes are sent unmodified")
 
 	r := h.report(t)
-	assert.Equal(t, 1, r.SchemaVersion)
 	assert.True(t, r.Complete)
-	assert.Equal(t, h.outputDir, r.OutputDir)
 	require.Len(t, r.Clusters, 1)
 	assert.Equal(t, "ctx-prod", r.Clusters[0].Cluster)
 	assert.Equal(t, "ctx-prod", r.Clusters[0].Context)
-	assert.Equal(t, ScanReport{Status: scanner.StatusOK, ReasonCode: "-", NotMeasured: []scanner.NotMeasuredEntry{}}, r.Clusters[0].Scan)
+	assert.Equal(t, ScanReport{Status: scanner.StatusOK, NotMeasured: []scanner.NotMeasuredEntry{}}, r.Clusters[0].Scan)
 	up := r.Clusters[0].Upload
 	assert.Equal(t, UploadStatusUploaded, up.Status)
 	assert.Equal(t, ResultsRepoName, up.Repository)
@@ -625,7 +702,7 @@ func TestReportKeepsLongPathsIntact(t *testing.T) {
 	require.Greater(t, len([]rune(long)), 300)
 	require.NoError(t, h.run(context.Background(), &Params{OutputDir: long}, longPathUploader{path: strings.Repeat("p", 300)}))
 	r := h.report(t)
-	assert.Equal(t, long, r.OutputDir)
+	assert.Contains(t, h.stderr.String(), long)
 	assert.Equal(t, strings.Repeat("p", 300), r.Clusters[0].Upload.Path)
 }
 
@@ -733,7 +810,6 @@ func TestRunJsonOmitsPostureCountsWhenAbsent(t *testing.T) {
 	h := newHarness(t, okCluster("prod"))
 	require.NoError(t, h.run(context.Background(), &Params{}, &countingUploader{}))
 	assert.NotContains(t, h.stdout.String(), "postureCounts")
-	assert.Equal(t, 1, h.report(t).SchemaVersion)
 }
 
 func TestRunJsonPostureCountsKeys(t *testing.T) {
@@ -742,12 +818,10 @@ func TestRunJsonPostureCountsKeys(t *testing.T) {
 	h := newHarness(t, c)
 	require.NoError(t, h.run(context.Background(), &Params{}, &countingUploader{}))
 	var doc struct {
-		Clusters []struct {
-			Scan map[string]any `json:"scan"`
-		} `json:"clusters"`
+		Cbom []map[string]any `json:"cbom"`
 	}
 	require.NoError(t, json.Unmarshal(h.stdout.Bytes(), &doc))
-	assert.Equal(t, map[string]any{"quantum-safe": 1.0, "hybrid": 2.0, "quantum-vulnerable": 3.0, "unknown": 4.0}, doc.Clusters[0].Scan["postureCounts"])
+	assert.Equal(t, map[string]any{"quantum-safe": 1.0, "hybrid": 2.0, "quantum-vulnerable": 3.0, "unknown": 4.0}, doc.Cbom[0]["postureCounts"])
 }
 
 func TestSafePathSegmentOfHostileClusterName(t *testing.T) {

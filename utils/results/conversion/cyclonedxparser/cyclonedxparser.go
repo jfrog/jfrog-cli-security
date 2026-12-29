@@ -454,3 +454,8 @@ func (cdc *CmdResultsCycloneDxConverter) addXrayToolIfMissing() (service *cyclon
 func getRelativePath(location *sarif.Location, target results.ScanTarget) (relativePath string) {
 	return utils.GetRelativePath(sarifutils.GetLocationFileName(location), utils.ToURI(target.Target))
 }
+
+func (cdc *CmdResultsCycloneDxConverter) ParseCbom(_ *results.CbomScanResults) (err error) {
+	// Not supported in CycloneDX
+	return
+}

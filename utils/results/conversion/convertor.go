@@ -36,6 +36,8 @@ type ResultConvertParams struct {
 	IncludeLicenses bool
 	// Control if the output should include SBOM information (relevant only for Table)
 	IncludeSbom bool
+	// Control if the output should include CBOM (cryptographic bill of materials) information (Table and SimpleJson)
+	IncludeCbom bool
 	// Control and override converting command results as multi target results, if nil will be determined by the results.HasMultipleTargets()
 	IsMultipleRoots *bool
 	// The requested scans to be included in the results, if empty all scans will be included
@@ -69,6 +71,8 @@ type ResultsStreamFormatParser[T interface{}] interface {
 	ParseSbom(sbom *cyclonedx.BOM) error
 	ParseSbomLicenses(sbom *cyclonedx.BOM) error
 	ParseCVEs(enrichedSbom *cyclonedx.BOM, applicableScan ...[]*sarif.Run) error
+	// Parse the CBOM (cryptographic bill of materials) information of the current scan target
+	ParseCbom(cbom *results.CbomScanResults) error
 	// Parse JAS content to the current scan target
 	ParseSecrets(secrets ...[]*sarif.Run) error
 	ParseServices(services ...[]*sarif.Run) error
@@ -129,6 +133,11 @@ func parseCommandResults[T interface{}](params ResultConvertParams, parser Resul
 		}
 		if err = parseScaResults(params, parser, cmdResults.CmdType, targetScansResults); err != nil {
 			return
+		}
+		if params.IncludeCbom && targetScansResults.CbomResults != nil {
+			if err = parser.ParseCbom(targetScansResults.CbomResults); err != nil {
+				return
+			}
 		}
 		if !cmdResults.Entitlements.Jas {
 			continue

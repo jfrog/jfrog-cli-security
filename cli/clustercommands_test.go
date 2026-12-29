@@ -43,7 +43,7 @@ func TestClusterScanFlagValidation(t *testing.T) {
 		wantErr string
 	}{
 		{name: "unknown flag", args: []string{"--cbom", "--repo=my-repo"}, wantErr: "flag provided but not defined"},
-		{name: "unknown format value", args: []string{"--cbom", "--format=xml"}, wantErr: "table, json"},
+		{name: "unknown format value", args: []string{"--cbom", "--format=xml"}, wantErr: "table, simple-json"},
 		{name: "format value is case sensitive", args: []string{"--cbom", "--format=JSON"}, wantErr: "invalid value for --format"},
 		{name: "missing cbom", args: []string{}, wantErr: "--cbom"},
 		{name: "include without all-contexts", args: []string{"--cbom", "--include=prod"}, wantErr: "--all-contexts"},
@@ -117,5 +117,5 @@ func TestClusterScanFormatFlagIsParsed(t *testing.T) {
 		found = found || f.GetName() == "format"
 	}
 	assert.True(t, found, "--format is a flag of jf cluster scan")
-	assert.Contains(t, clusterScanDocs.GetAIDescription(), "--format json")
+	assert.Contains(t, clusterScanDocs.GetAIDescription(), "--format simple-json")
 }

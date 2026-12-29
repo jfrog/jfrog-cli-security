@@ -428,3 +428,8 @@ func (sc *CmdResultsSummaryConverter) parseScaViolations(violations violationuti
 	}
 	return
 }
+
+func (sc *CmdResultsSummaryConverter) ParseCbom(_ *results.CbomScanResults) (err error) {
+	// Not supported in the summary
+	return
+}

@@ -1,13 +1,17 @@
 package cluster
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
 	"strings"
 	"testing"
 
+	"github.com/jfrog/jfrog-cli-core/v2/common/format"
+	"github.com/jfrog/jfrog-cli-security/utils"
+	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
+	"github.com/jfrog/jfrog-cli-security/utils/results"
+	"github.com/jfrog/jfrog-cli-security/utils/results/output"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -52,14 +56,13 @@ func TestRunDefaultOutputIsATableNotJson(t *testing.T) {
 	h := newHarness(t, mixedClusters()...)
 	h.outputDir = t.TempDir()
 	// Format is not set: the default is the table.
-	params := &Params{Cbom: true, OutputDir: h.outputDir}
-	err := NewScanCommand(params).SetRunner(h.runner).SetUploader(linkUploader{link: "https://platform.example.com/ui/x?page_type=cbom"}).
-		SetPrepare(h.prereqs.Prepare).SetStdout(h.stdout).RunWithContext(context.Background())
+	h.keepFormat = true
+	err := h.run(context.Background(), &Params{}, linkUploader{link: "https://platform.example.com/ui/x?page_type=cbom"})
 	require.Error(t, err, "failed and unreachable clusters make the exit non-zero")
 
 	out := h.stdout.String()
 	assert.False(t, json.Valid(h.stdout.Bytes()), "the default output is not JSON")
-	for _, want := range []string{"ctx-prod", "ctx-staging", "ctx-dev", "ctx-dr", "CLUSTER", "SCAN", "UPLOAD", "REASON", "Links:",
+	for _, want := range []string{"ctx-prod", "ctx-staging", "ctx-dev", "ctx-dr", "TARGET", "SCAN", "UPLOAD", "REASON", "Links:",
 		"ok", "failed", "unreachable", "scan-error", "dial-timeout", "uploaded", "skipped",
 		"ok (partial)", "NOT MEASURED", "https://platform.example.com/ui/x?page_type=cbom", "Total"} {
 		assert.Contains(t, out, want)
@@ -78,14 +81,13 @@ func TestRunDefaultOutputIsATableNotJson(t *testing.T) {
 	assert.NotContains(t, out, "scan-not-ok", "a skipped-because-scan-not-ok upload shows no extra reason")
 	assert.NotContains(t, out, "failed (", "cells hold bare statuses; the reason is its own column")
 	assert.NotContains(t, out, "Uploading", "progress stays on stderr")
-	assert.NotContains(t, h.stderr.String(), "hostnames")
+	assert.Contains(t, h.stderr.String(), "hostnames")
 }
 
 func TestRunExtendedTableAddsNotMeasuredAndColumns(t *testing.T) {
 	h := newHarness(t, mixedClusters()...)
-	params := &Params{Cbom: true, ExtendedTable: true, OutputDir: t.TempDir()}
-	require.Error(t, NewScanCommand(params).SetRunner(h.runner).SetUploader(linkUploader{link: "https://platform.example.com/ui/x?page_type=cbom"}).
-		SetPrepare(h.prereqs.Prepare).SetStdout(h.stdout).RunWithContext(context.Background()))
+	h.keepFormat = true
+	require.Error(t, h.run(context.Background(), &Params{ExtendedTable: true}, linkUploader{link: "https://platform.example.com/ui/x?page_type=cbom"}))
 	out := h.stdout.String()
 	for _, want := range []string{"WEAK", "DEPRECATED", "ACCEPTABLE", "ALGORITHMS", "CERTIFICATES", "PROTOCOLS",
 		"Not measured:", "ctx-staging: 15 areas not measured", "    permission-denied: apiservices, kubelet-config", "    probe-failed: 5 TLS probes"} {
@@ -97,10 +99,8 @@ func TestRunExtendedTableAddsNotMeasuredAndColumns(t *testing.T) {
 
 func TestRunFormatJsonIsExactlyOneDocument(t *testing.T) {
 	h := newHarness(t, okCluster("prod"))
-	require.NoError(t, h.run(context.Background(), &Params{Format: FormatJSON}, &countingUploader{}))
-	r := h.report(t)
-	assert.Equal(t, 1, r.SchemaVersion)
-	assert.Equal(t, h.outputDir, r.OutputDir)
+	require.NoError(t, h.run(context.Background(), &Params{Format: "simple-json"}, &countingUploader{}))
+	h.report(t)
 	assert.NotContains(t, h.stdout.String(), "Total")
 	assert.Contains(t, h.stderr.String(), "hostnames")
 }
@@ -111,7 +111,7 @@ func TestRunInvalidFormatIsRejectedBeforeAnyCall(t *testing.T) {
 	err := h.run(context.Background(), &Params{Format: "xml"}, up)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "--format")
-	assert.Contains(t, err.Error(), "table, json")
+	assert.Contains(t, err.Error(), "table, simple-json")
 	assert.Zero(t, h.prereqs.prepared)
 	assert.Zero(t, h.runner.calls)
 	assert.Empty(t, up.names)
@@ -125,7 +125,7 @@ func TestRunTableSanitisesHostileValues(t *testing.T) {
 	hostile.status = scanner.StatusFailed
 	hostile.notMeasured = nil
 	h := newHarness(t, hostile)
-	require.Error(t, h.run(context.Background(), &Params{Format: FormatTable}, &countingUploader{}))
+	require.Error(t, h.run(context.Background(), &Params{Format: "table"}, &countingUploader{}))
 	out := h.stdout.String()
 	for _, bad := range []string{"\x1b", "\u202e", "\x07"} {
 		assert.NotContains(t, out, bad)
@@ -138,7 +138,7 @@ func TestRunTableSanitisesNotMeasuredSection(t *testing.T) {
 	c := okCluster("evil")
 	c.notMeasured = []scanner.NotMeasuredEntry{{Area: "ar\x1b[31mea\x07", Reason: "re\x1b]0;t\x07ason"}}
 	h := newHarness(t, c)
-	require.NoError(t, h.run(context.Background(), &Params{Format: FormatTable, ExtendedTable: true}, &countingUploader{}))
+	require.NoError(t, h.run(context.Background(), &Params{Format: "table", ExtendedTable: true}, &countingUploader{}))
 	out := h.stdout.String()
 	for _, bad := range []string{"\x1b", "\x07"} {
 		assert.NotContains(t, out, bad)
@@ -149,7 +149,7 @@ func TestRunTableSanitisesNotMeasuredSection(t *testing.T) {
 func TestRunTableKeepsLongLinkIntactUnderLinks(t *testing.T) {
 	link := "https://platform.example.com/ui/scans-list/repositories/jf-cluster-scan/scan-descendants/" + strings.Repeat("a", 500) + "?page_type=cbom"
 	h := newHarness(t, okCluster("prod"))
-	require.NoError(t, h.run(context.Background(), &Params{Format: FormatTable}, linkUploader{link: link}))
+	require.NoError(t, h.run(context.Background(), &Params{Format: "table"}, linkUploader{link: link}))
 	out := h.stdout.String()
 	assert.Contains(t, out, "\n  ctx-prod: "+link+"\n", "the link is printed in full on its own line")
 	assert.NotContains(t, tableOf(t, out, "Links:"), "https://", "no link inside the table")
@@ -159,27 +159,27 @@ func TestRunTableKeepsLongLinkIntactUnderLinks(t *testing.T) {
 
 func TestRunTableWithoutLinkShowsRepositoryAndPath(t *testing.T) {
 	h := newHarness(t, okCluster("prod"))
-	require.NoError(t, h.run(context.Background(), &Params{Format: FormatTable}, linkUploader{}))
+	require.NoError(t, h.run(context.Background(), &Params{Format: "table"}, linkUploader{}))
 	assert.Contains(t, h.stdout.String(), "Links:\n  ctx-prod: "+ResultsRepoName+"/p/prod.cdx.json\n")
 }
 
 func TestRunTableSeparatesLinksWithBlankLine(t *testing.T) {
 	h := newHarness(t, okCluster("prod"), okCluster("stage"))
-	require.NoError(t, h.run(context.Background(), &Params{Format: FormatTable}, linkUploader{}))
-	assert.Contains(t, h.stdout.String(), "\nLinks:\n  ctx-prod: "+ResultsRepoName+"/p/prod.cdx.json\n\n  ctx-stage: "+ResultsRepoName+"/p/stage.cdx.json\n\nTotal:")
+	require.NoError(t, h.run(context.Background(), &Params{Format: "table"}, linkUploader{}))
+	assert.Contains(t, h.stdout.String(), "\nLinks:\n  ctx-prod: "+ResultsRepoName+"/p/prod.cdx.json\n\n  ctx-stage: "+ResultsRepoName+"/p/stage.cdx.json\n")
 }
 
 func TestRunTableOmitsLinksWhenNothingToShow(t *testing.T) {
 	// A failed scan is not uploaded: no link and no repository/path.
 	h := newHarness(t, fakeCluster{context: "ctx-dev", name: "dev", status: scanner.StatusFailed, reason: "scan-error"})
-	require.Error(t, h.run(context.Background(), &Params{Format: FormatTable}, &countingUploader{}))
+	require.Error(t, h.run(context.Background(), &Params{Format: "table"}, &countingUploader{}))
 	assert.NotContains(t, h.stdout.String(), "Links:")
 	assert.NotContains(t, h.stdout.String(), "Not measured:")
 }
 
 func TestRunTableCellsNeverContainJson(t *testing.T) {
 	h := newHarness(t, mixedClusters()...)
-	require.Error(t, h.run(context.Background(), &Params{Format: FormatTable, ExtendedTable: true}, &countingUploader{}))
+	require.Error(t, h.run(context.Background(), &Params{Format: "table", ExtendedTable: true}, &countingUploader{}))
 	out := h.stdout.String()
 	assert.NotContains(t, out, "{")
 	assert.NotContains(t, out, "\"area\"")
@@ -190,43 +190,51 @@ func TestRunTableCellsNeverContainJson(t *testing.T) {
 
 func TestRunTableHasNoResultOrNoteLines(t *testing.T) {
 	h := newHarness(t, okCluster("prod"))
-	require.NoError(t, h.run(context.Background(), &Params{Format: FormatTable}, &countingUploader{}))
+	require.NoError(t, h.run(context.Background(), &Params{Format: "table"}, &countingUploader{}))
 	assert.NotContains(t, h.stdout.String(), "Result:")
 	assert.NotContains(t, h.stdout.String(), "hostnames")
 }
 
-func goldenReport() (*Report, []string) {
-	return &Report{SchemaVersion: 1, Complete: true, OutputDir: "/tmp/jfrog.cli.temp.123", Clusters: []ClusterReport{
-			{Cluster: "prod-1", Context: "prod-1", Scan: ScanReport{Status: scanner.StatusOK, ReasonCode: "-", NotMeasured: []scanner.NotMeasuredEntry{}, PostureCounts: &scanner.PostureCounts{QuantumVulnerable: 13, Hybrid: 1},
-				ClassicalRiskCounts: &scanner.ClassicalRiskCounts{Weak: 2, Deprecated: 3, Acceptable: 9, Unknown: 0}, AssetCounts: &scanner.AssetCounts{Total: 14, Algorithm: 8, Certificate: 4, Protocol: 2}},
-				Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-", Repository: "jf-cluster-scan", Path: "prod-1-3fa9c1/prod-1.cdx.json",
-					Link: "https://platform.example.com/ui/scans-list/repositories/jf-cluster-scan/scan-descendants/prod-1.cdx.json?page_type=cbom"}},
-			{Cluster: "quiet", Context: "quiet", Scan: ScanReport{Status: scanner.StatusEmpty, ReasonCode: "-", Partial: true, NotMeasured: []scanner.NotMeasuredEntry{{Area: "secrets", Reason: "permission-denied"}}, PostureCounts: &scanner.PostureCounts{}},
-				Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-"}},
-			{Cluster: "staging", Context: "staging", Scan: ScanReport{Status: scanner.StatusOK, ReasonCode: "-", Partial: true, NotMeasured: manyNotMeasured(), PostureCounts: &scanner.PostureCounts{QuantumSafe: 4, Unknown: 2}},
-				Upload: UploadInfo{Status: UploadStatusFailed, ReasonCode: "permission-denied"}},
-			{Cluster: "dev", Context: "dev", Scan: ScanReport{Status: scanner.StatusFailed, ReasonCode: "scan-error", NotMeasured: []scanner.NotMeasuredEntry{}},
-				Upload: UploadInfo{Status: UploadStatusSkipped, ReasonCode: ReasonScanNotOk}},
-			{Cluster: "dr", Context: "dr", Scan: ScanReport{Status: scanner.StatusUnreachable, ReasonCode: "dial-timeout", NotMeasured: []scanner.NotMeasuredEntry{}},
-				Upload: UploadInfo{Status: UploadStatusSkipped, ReasonCode: ReasonScanNotOk}},
-		}},
-		[]string{"staging: upload failed (permission-denied)", "dev: scan failed", "dr: cluster unreachable"}
+// goldenResults is an uploaded (with posture), an empty, a partial (upload failed), a failed and an unreachable cluster.
+func goldenResults() *results.SecurityCommandResults {
+	cmdResults := results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})
+	add := func(name string, cbom *results.CbomScanResults) {
+		cmdResults.NewScanResults(results.ScanTarget{Name: name, Target: name}).SetCbom(cbom)
+	}
+	add("prod-1", &results.CbomScanResults{Status: results.CbomStatusOk, PostureCounts: &cbomutils.PostureCounts{QuantumVulnerable: 13, Hybrid: 1},
+		ClassicalRiskCounts: &cbomutils.ClassicalRiskCounts{Weak: 2, Deprecated: 3, Acceptable: 9}, AssetCounts: &cbomutils.AssetCounts{Total: 14, Algorithm: 8, Certificate: 4, Protocol: 2},
+		Upload: &results.CbomUpload{Status: results.CbomUploadUploaded, Repository: "jf-cluster-scan", Path: "prod-1-3fa9c1/prod-1.cdx.json",
+			Link: "https://platform.example.com/ui/scans-list/repositories/jf-cluster-scan/scan-descendants/prod-1.cdx.json?page_type=cbom"}})
+	add("quiet", &results.CbomScanResults{Status: results.CbomStatusEmpty, NotMeasured: []cbomutils.NotMeasuredEntry{{Area: "secrets", Reason: "permission-denied"}}, PostureCounts: &cbomutils.PostureCounts{},
+		Upload: &results.CbomUpload{Status: results.CbomUploadUploaded}})
+	add("staging", &results.CbomScanResults{Status: results.CbomStatusOk, NotMeasured: manyNotMeasured(), PostureCounts: &cbomutils.PostureCounts{QuantumSafe: 4, Unknown: 2},
+		Upload: &results.CbomUpload{Status: results.CbomUploadFailed, ReasonCode: "permission-denied"}})
+	add("dev", &results.CbomScanResults{Status: results.CbomStatusFailed, ReasonCode: "scan-error", Upload: &results.CbomUpload{Status: results.CbomUploadSkipped, ReasonCode: ReasonScanNotOk}})
+	add("dr", &results.CbomScanResults{Status: results.CbomStatusUnreachable, ReasonCode: "dial-timeout", Upload: &results.CbomUpload{Status: results.CbomUploadSkipped, ReasonCode: ReasonScanNotOk}})
+	return cmdResults
+}
+
+// printResults prints cmdResults like the command does and returns what reached stdout.
+func printResults(t *testing.T, cmdResults *results.SecurityCommandResults, f format.OutputFormat, extended bool, notes ...string) string {
+	t.Helper()
+	return captureStdout(t, func() {
+		require.NoError(t, output.NewResultsWriter(cmdResults).SetOutputFormat(f).SetPrintExtendedTable(extended).SetTableNotes(notes).PrintScanResults())
+	})
 }
 
 func TestTableGoldenSample(t *testing.T) {
-	report, _ := goldenReport()
-	var buf bytes.Buffer
-	require.NoError(t, writeTableReport(&buf, report, false))
-	assert.Equal(t, goldenTable, buf.String())
+	assert.Equal(t, goldenTable, printResults(t, goldenResults(), format.Table, false))
 }
 
-// goldenTable is what a user sees for a mix of an uploaded (with posture), an empty, a partial (upload failed), a failed and an unreachable cluster.
-const goldenTable = `┌─────────┬──────────────┬──────────┬───────────────────┬────────┬────────────────────┬──────┬──────────────┐
-│ CLUSTER │ SCAN         │ UPLOAD   │ REASON            │ ASSETS │ POSTURE            │ RISK │ NOT MEASURED │
+// goldenTable is what a user sees for the goldenResults.
+const goldenTable = `
+Cryptographic Assets (CBOM)
+┌─────────┬──────────────┬──────────┬───────────────────┬────────┬────────────────────┬──────┬──────────────┐
+│ TARGET  │ SCAN         │ UPLOAD   │ REASON            │ ASSETS │ POSTURE            │ RISK │ NOT MEASURED │
 ├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼──────┼──────────────┤
-│ prod-1  │ ok           │ uploaded │ -                 │ 14     │ quantum-vulnerable │ weak │ 0            │
+│ prod-1  │ ok           │ uploaded │                   │ 14     │ quantum-vulnerable │ weak │ 0            │
 ├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼──────┼──────────────┤
-│ quiet   │ empty        │ uploaded │ -                 │ -      │ none               │ -    │ 1            │
+│ quiet   │ empty        │ uploaded │                   │ -      │ none               │ -    │ 1            │
 ├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼──────┼──────────────┤
 │ staging │ ok (partial) │ failed   │ permission-denied │ -      │ unknown            │ -    │ 15           │
 ├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼──────┼──────────────┤
@@ -238,27 +246,21 @@ const goldenTable = `┌─────────┬────────�
 Links:
   prod-1: https://platform.example.com/ui/scans-list/repositories/jf-cluster-scan/scan-descendants/prod-1.cdx.json?page_type=cbom
 
-Total: 5 cluster(s): 3 scanned (1 partial), 1 scan failed, 1 unreachable; 2 uploaded, 1 upload failed.
 empty: reached but no crypto assets were found; check "Not measured" (--extended-table) before reading it as nothing there
 `
 
-func TestTableFooterHintsAreConditional(t *testing.T) {
-	ok := ClusterReport{Cluster: "a", Scan: ScanReport{Status: scanner.StatusOK, ReasonCode: "-", NotMeasured: []scanner.NotMeasuredEntry{}}, Upload: UploadInfo{Status: UploadStatusUploaded, ReasonCode: "-"}}
-	var buf bytes.Buffer
-	require.NoError(t, writeTableReport(&buf, &Report{Complete: true, Clusters: []ClusterReport{ok}}, false))
-	out := buf.String()
-	assert.NotContains(t, out, "Posture totals:")
+func TestTableHintsAreConditional(t *testing.T) {
+	ok := results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})
+	ok.NewScanResults(results.ScanTarget{Name: "a"}).SetCbom(&results.CbomScanResults{Status: results.CbomStatusOk, Upload: &results.CbomUpload{Status: results.CbomUploadUploaded}})
+	out := printResults(t, ok, format.Table, false)
 	assert.NotContains(t, out, "empty: reached")
-	assert.Contains(t, out, "│ a       │ ok   │ uploaded │ -      │ -      │ -       │ -    │ 0            │", "absent counts render as dashes")
-	buf.Reset()
-	require.NoError(t, writeTableReport(&buf, &Report{Complete: true}, false))
-	assert.Contains(t, buf.String(), "No cluster was scanned.")
+	assert.Contains(t, out, "│ a      │ ok   │ uploaded │ -      │ -       │ -    │ 0            │", "absent counts render as dashes")
+	assert.NotContains(t, out, "REASON", "the reason column is hidden when no row has one")
 
-	empty := ok
-	empty.Scan.Status = scanner.StatusEmpty
-	buf.Reset()
-	require.NoError(t, writeTableReport(&buf, &Report{Complete: true, Clusters: []ClusterReport{empty}}, false))
-	assert.Contains(t, buf.String(), "empty: reached")
+	assert.Contains(t, printResults(t, results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true}), format.Table, false), "No target was scanned")
+
+	ok.Targets[0].CbomResults.Status = results.CbomStatusEmpty
+	assert.Contains(t, printResults(t, ok, format.Table, false), "empty: reached")
 }
 
 func TestSortedSummaryOrdersByStatusThenName(t *testing.T) {
@@ -273,28 +275,6 @@ func TestSortedSummaryOrdersByStatusThenName(t *testing.T) {
 	}
 	assert.Equal(t, []string{"m-failed", "a-unreach", "b-unreach", "a-ok", "z-ok", "a-empty"}, got)
 	assert.Equal(t, "z-ok", in.Clusters[0].ClusterName, "the input is not modified")
-}
-
-func TestScanReportJsonNotMeasuredIsAnArrayOfObjects(t *testing.T) {
-	data, err := json.Marshal(ScanReport{Status: scanner.StatusOK, ReasonCode: "-", Partial: true, NotMeasured: []scanner.NotMeasuredEntry{{Area: "crds", Reason: "permission-denied"}}})
-	require.NoError(t, err)
-	assert.JSONEq(t, `{"status":"ok","reasonCode":"-","partial":true,"notMeasured":[{"area":"crds","reason":"permission-denied"}]}`, string(data))
-}
-
-func TestColumnWidthsFollowContentAndShrinkWidestFirst(t *testing.T) {
-	rows := []clusterTableRow{{Cluster: "a-very-long-cluster-name-use1", Scan: "unreachable", Vulnerable: "1"}}
-	// Plenty of room: every column keeps its natural width (the header or the cell, whichever is longer).
-	wide := columnWidths(rows, true, 1000)
-	assert.Equal(t, len("a-very-long-cluster-name-use1"), wide[0])
-	assert.Equal(t, len("unreachable"), wide[1])
-	assert.Equal(t, len("VULNERABLE"), wide[7], "a short value must not make the header wrap")
-	// Not enough room: only the widest columns are shortened.
-	narrow := columnWidths(rows, true, 215)
-	assert.Less(t, narrow[0], wide[0])
-	assert.Equal(t, wide[1], narrow[1])
-	assert.Equal(t, wide[7], narrow[7])
-	// The default table has fewer columns.
-	assert.Less(t, len(columnWidths(rows, false, 1000)), len(wide))
 }
 
 // tableOf returns the part of out before marker.

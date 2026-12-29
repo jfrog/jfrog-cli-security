@@ -1259,3 +1259,8 @@ func getAnalyticsHiddenPixel(baseUrl string, resultOfSubScan utils.SubScanType) 
 		resultOfSubScan.String(),
 	)
 }
+
+func (sc *CmdResultsSarifConverter) ParseCbom(_ *results.CbomScanResults) (err error) {
+	// Not supported in Sarif
+	return
+}

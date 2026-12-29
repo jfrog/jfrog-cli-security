@@ -125,6 +125,7 @@ const (
 	Build       CommandType = "build"
 	Curation    CommandType = "curation"
 	SBOM        CommandType = "SBOM"
+	Cluster     CommandType = "cluster"
 )
 
 type CommandType string

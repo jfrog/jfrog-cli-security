@@ -39,6 +39,7 @@ func (tc *CmdResultsTableConverter) Get() (formats.ResultsTables, error) {
 	return formats.ResultsTables{
 		LicensesTable: formats.ConvertToLicenseTableRow(simpleJsonFormat.Licenses),
 		SbomTable:     tc.sbomRows,
+		CbomTable:     formats.ConvertToCbomTableRow(simpleJsonFormat.Cbom),
 
 		SecurityVulnerabilitiesTable:   formats.ConvertToScaVulnerabilityOrViolationTableRow(simpleJsonFormat.Vulnerabilities),
 		SecurityViolationsTable:        formats.ConvertToScaVulnerabilityOrViolationTableRow(simpleJsonFormat.SecurityViolations),
@@ -161,4 +162,8 @@ func sortSbom(components []formats.SbomTableRow) {
 		// First order by direct components
 		return components[i].RelationPriority > components[j].RelationPriority
 	})
+}
+
+func (tc *CmdResultsTableConverter) ParseCbom(cbom *results.CbomScanResults) (err error) {
+	return tc.simpleJsonConvertor.ParseCbom(cbom)
 }

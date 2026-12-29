@@ -3,6 +3,7 @@ package cluster
 import (
 	"strings"
 
+	"github.com/jfrog/jfrog-cli-core/v2/common/format"
 	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
 	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
@@ -35,7 +36,7 @@ type Params struct {
 	// Project is the JFrog project key for a project-scoped access token; it is not forwarded to the scanner.
 	Project           string
 	IgnoreUnreachable bool
-	// Format is the stdout format: FormatTable (default when empty) or FormatJSON. It is not forwarded to the Analyzer Manager.
+	// Format is the stdout format: table (default when empty) or simple-json. It is not forwarded to the Analyzer Manager.
 	Format string
 	// ExtendedTable adds the classical risk, the asset types and the not-measured detail to the table output.
 	ExtendedTable bool
@@ -65,9 +66,9 @@ func (p *Params) Validate() error {
 		return err
 	}
 	switch p.Format {
-	case "", FormatTable, FormatJSON:
+	case "", string(format.Table), string(format.SimpleJson):
 	default:
-		return errorutils.CheckErrorf("invalid value for --%s: %q, acceptable values are: %s, %s", FormatFlag, utils.Sanitize(p.Format), FormatTable, FormatJSON)
+		return errorutils.CheckErrorf("invalid value for --%s: %q, acceptable values are: %s, %s", FormatFlag, utils.Sanitize(p.Format), format.Table, format.SimpleJson)
 	}
 	return nil
 }

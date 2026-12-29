@@ -444,7 +444,7 @@ var flagsMap = map[string]components.Flag{
 	ClusterProject:               components.NewStringFlag(Project, "JFrog project key. Required when the access token is scoped to a project: the Xray version and entitlement checks and the CBOM uploads are made in that project."),
 	ClusterIgnoreUnreachable:     components.NewBoolFlag(ClusterIgnoreUnreachable, "Do not fail the command when a cluster is unreachable."),
 	ClusterExtendedTable:         components.NewBoolFlag(ExtendedTable, "Add the posture and classical risk counts, the asset types and the not-measured detail to the table. Ignored if provided 'format' is not 'table'."),
-	ClusterFormat:                components.NewStringFlag(OutputFormat, "Defines the output format of the command. Acceptable values are: table, json. With json, stdout holds exactly one JSON document.", components.WithStrDefaultValue("table")),
+	ClusterFormat:                components.NewStringFlag(OutputFormat, "Defines the output format of the command. Acceptable values are: table, simple-json. With simple-json, stdout holds exactly one JSON document.", components.WithStrDefaultValue("table")),
 	ClusterOutputDir:             components.NewStringFlag(OutputDir, "Directory for the CBOM files and summary.json. Default: a new temporary directory. The directory is kept and holds cluster host names."),
 	GitThreads:                   components.NewStringFlag(Threads, "Number of parallel threads for scanning repositories.", components.WithIntDefaultValue(contributors.DefaultThreads)),
 }

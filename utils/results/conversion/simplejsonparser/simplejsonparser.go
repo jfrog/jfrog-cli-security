@@ -8,6 +8,7 @@ import (
 	"github.com/CycloneDX/cyclonedx-go"
 	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-cli-security/utils/formats"
+	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
 	"github.com/jfrog/jfrog-cli-security/utils/formats/cdxutils"
 	"github.com/jfrog/jfrog-cli-security/utils/formats/sarifutils"
 	"github.com/jfrog/jfrog-cli-security/utils/formats/violationutils"
@@ -793,4 +794,41 @@ func normalizeCdxComponentName(compName, compType string) string {
 		return strings.ReplaceAll(compName, "/", ":")
 	}
 	return compName
+}
+
+func (sjc *CmdResultsSimpleJsonConverter) ParseCbom(cbom *results.CbomScanResults) (err error) {
+	if sjc.current == nil {
+		return results.ErrResetConvertor
+	}
+	if cbom == nil {
+		return
+	}
+	// The values come from a scanner: sanitise them for printing here, so every output format is safe.
+	row := formats.CbomRow{
+		Name:       utils.Sanitize(sjc.currentTarget.Name),
+		Target:     utils.Sanitize(sjc.currentTarget.Target),
+		Status:     utils.Sanitize(cbom.Status),
+		ReasonCode: utils.Sanitize(cbom.ReasonCode),
+	}
+	if cbom.HasCbom() {
+		row.Partial = len(cbom.NotMeasured) > 0
+		row.NotMeasured = make([]cbomutils.NotMeasuredEntry, 0, len(cbom.NotMeasured))
+		for _, entry := range cbom.NotMeasured {
+			row.NotMeasured = append(row.NotMeasured, cbomutils.NotMeasuredEntry{Area: utils.Sanitize(entry.Area), Reason: utils.Sanitize(entry.Reason)})
+		}
+		row.PostureCounts, row.ClassicalRiskCounts, row.AssetCounts = cbom.PostureCounts, cbom.ClassicalRiskCounts, cbom.AssetCounts
+	} else {
+		row.NotMeasured = []cbomutils.NotMeasuredEntry{}
+	}
+	if cbom.Upload != nil {
+		row.Upload = &formats.CbomUploadRow{
+			Status:     utils.Sanitize(cbom.Upload.Status),
+			ReasonCode: utils.Sanitize(cbom.Upload.ReasonCode),
+			Repository: utils.Sanitize(cbom.Upload.Repository),
+			Path:       utils.SanitizeText(cbom.Upload.Path, utils.MaxPrintedTextRunes),
+			Link:       utils.SanitizeText(cbom.Upload.Link, utils.MaxPrintedTextRunes),
+		}
+	}
+	sjc.current.Cbom = append(sjc.current.Cbom, row)
+	return
 }

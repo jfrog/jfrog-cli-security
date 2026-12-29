@@ -9,6 +9,8 @@ type ResultsTables struct {
 	LicensesTable []licenseTableRow
 	// SBOM (Software Bill of Materials)
 	SbomTable []SbomTableRow
+	// CBOM (Cryptographic Bill of Materials)
+	CbomTable []CbomTableRow
 	// Sca tables
 	SecurityVulnerabilitiesTable   []scaVulnerabilityOrViolationTableRow
 	SecurityViolationsTable        []scaVulnerabilityOrViolationTableRow

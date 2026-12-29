@@ -165,6 +165,7 @@ func (rw *ResultsWriter) createResultsConvertor(pretty bool) *conversion.Command
 		IsMultipleRoots:        rw.isMultipleRoots,
 		IncludeLicenses:        rw.commandResults.IncludesLicenses(),
 		IncludeSbom:            rw.commandResults.IncludesSbom(),
+		IncludeCbom:            rw.commandResults.IncludesCbom(),
 		IncludeVulnerabilities: rw.commandResults.IncludesVulnerabilities(),
 		HasViolationContext:    rw.showViolations || rw.commandResults.HasViolationContext(),
 		RequestedScans:         rw.subScansPerformed,
@@ -265,6 +266,9 @@ func (rw *ResultsWriter) printTables() (err error) {
 	}
 	printMessages(rw.messages)
 	if err = rw.printScaTablesIfNeeded(tableContent); err != nil {
+		return
+	}
+	if err = rw.printCbomIfNeeded(tableContent); err != nil {
 		return
 	}
 	if err = rw.printJasTablesIfNeeded(tableContent, utils.SecretsScan, jasutils.Secrets); err != nil {

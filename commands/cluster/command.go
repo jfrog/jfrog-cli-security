@@ -2,9 +2,9 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
-	"io"
 	"os"
 	"os/signal"
 	"runtime"
@@ -12,9 +12,12 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/jfrog/jfrog-cli-core/v2/common/format"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-cli-security/jas"
 	"github.com/jfrog/jfrog-cli-security/utils"
+	"github.com/jfrog/jfrog-cli-security/utils/results"
+	"github.com/jfrog/jfrog-cli-security/utils/results/output"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
 	ioUtils "github.com/jfrog/jfrog-client-go/utils/io"
 	"github.com/jfrog/jfrog-client-go/utils/io/fileutils"
@@ -37,9 +40,8 @@ type ScanCommand struct {
 	uploader Uploader
 	// prepare checks the prerequisites and downloads the Analyzer Manager; a field so tests can replace the network calls.
 	prepare func(ctx context.Context) error
-	// serverDetails are handed to the runner. stdout receives the summary (table, or one JSON document with --format json); everything else goes to the logger (stderr).
+	// serverDetails are handed to the runner. The results are printed on stdout (table, or one JSON document with --format simple-json); everything else goes to the logger (stderr).
 	serverDetails *config.ServerDetails
-	stdout        io.Writer
 }
 
 func NewScanCommand(params *Params) *ScanCommand {
@@ -59,7 +61,6 @@ func (c *ScanCommand) SetServerDetails(s *config.ServerDetails) *ScanCommand {
 	c.serverDetails = s
 	return c
 }
-func (c *ScanCommand) SetStdout(w io.Writer) *ScanCommand { c.stdout = w; return c }
 
 // ResolveOutputDir returns the directory the scanner writes to. When the user gave none, a CLI temp dir is created
 // so the CLI always knows where summary.json is. The directory is never deleted: it holds the CBOM files.
@@ -106,7 +107,7 @@ func (c *ScanCommand) SetProgress(ioUtils.ProgressMgr) {}
 func (c *ScanCommand) Run() error { return c.RunWithContext(context.Background()) }
 
 // RunWithContext validates the flags, checks the prerequisites, runs the scanner, uploads every ok cluster and prints a summary
-// on stdout: a table (default) or, with --format json, one JSON document. The returned error carries the exit code decision: nil iff every selected cluster was scanned and uploaded.
+// on stdout: a table (default) or, with --format simple-json, one JSON document. The returned error carries the exit code decision: nil iff every selected cluster was scanned and uploaded.
 func (c *ScanCommand) RunWithContext(ctx context.Context) error {
 	// Validation happens first, so a bad command line never reaches the network or the Analyzer Manager.
 	if err := c.params.Validate(); err != nil {
@@ -117,9 +118,6 @@ func (c *ScanCommand) RunWithContext(ctx context.Context) error {
 	}
 	if c.reader == nil {
 		c.reader = scanner.NewSummaryReader()
-	}
-	if c.stdout == nil {
-		c.stdout = os.Stdout
 	}
 	if c.prepare == nil {
 		c.prepare = c.prepareScan
@@ -135,18 +133,19 @@ func (c *ScanCommand) RunWithContext(ctx context.Context) error {
 	summary, interrupted, err := c.scan(ctx, outputDir)
 	if err != nil {
 		// The directory may hold the scanner's partial output; tell the user where it is.
-		log.Info(fmt.Sprintf("Output directory: %s", utils.Sanitize(outputDir)))
+		log.Info(fmt.Sprintf("Output directory: %s", utils.SanitizeText(outputDir, utils.MaxPrintedTextRunes)))
 		return err
 	}
-	report, failures := c.uploadAndReport(ctx, summary, outputDir, interrupted)
-	if c.params.Format == FormatJSON {
-		if err = writeReport(c.stdout, report); err != nil {
-			return errorutils.CheckError(err)
-		}
-		// stdout holds only the JSON document: the directory is in it, the hostnames note goes to stderr.
-		log.Info(fmt.Sprintf("Output directory: %s", utils.Sanitize(outputDir)))
-		log.Info("The files in the output directory contain cluster hostnames and addresses; handle them accordingly.")
-	} else if err = writeTableReport(c.stdout, report, c.params.ExtendedTable); err != nil {
+	cmdResults, notes, failures := c.buildResults(ctx, summary, interrupted)
+	// stdout holds only the results: the directory and the hostnames note go to stderr.
+	log.Info(fmt.Sprintf("Output directory: %s", utils.SanitizeText(outputDir, utils.MaxPrintedTextRunes)))
+	log.Info("The files in the output directory contain cluster hostnames and addresses; handle them accordingly.")
+	if err = output.NewResultsWriter(cmdResults).
+		SetOutputFormat(outputFormat(c.params.Format)).
+		SetPrintExtendedTable(c.params.ExtendedTable).
+		SetIsMultipleRootProject(true).
+		SetTableNotes(notes).
+		PrintScanResults(); err != nil {
 		return errorutils.CheckError(err)
 	}
 	if len(failures) > 0 {
@@ -199,11 +198,13 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *scan
 	return summary, interrupted, nil
 }
 
-func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *scanner.Summary, outputDir string, interrupted bool) (*Report, []string) {
+// buildResults uploads the CBOM of every scanned cluster and returns the results to print, the lines of the table notes and
+// the reasons the command fails. A cluster is a scan target; its scan and upload outcome is the target's CBOM result.
+func (c *ScanCommand) buildResults(ctx context.Context, summary *scanner.Summary, interrupted bool) (cmdResults *results.SecurityCommandResults, notes, failures []string) {
 	summary = sortedSummary(summary)
-	report := &Report{SchemaVersion: ReportSchemaVersion, Complete: summary.Complete && !interrupted, OutputDir: utils.SanitizeText(outputDir, utils.MaxPrintedTextRunes), Clusters: []ClusterReport{}}
-	var failures []string
+	cmdResults = results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})
 	fail := func(name, what string) { failures = append(failures, fmt.Sprintf("%s: %s", name, what)) }
+	complete := summary.Complete && !interrupted
 	if interrupted {
 		failures = append(failures, "the scan was interrupted")
 	} else if !summary.Complete {
@@ -212,20 +213,24 @@ func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *scanner.Summ
 	if len(summary.Clusters) == 0 {
 		failures = append(failures, "no cluster was scanned")
 	}
+	var scanned, partial, scanFailed, unreachable, uploaded, uploadFailed int
 	// Uploads of finished clusters continue after an interrupt.
 	uploadCtx := context.WithoutCancel(ctx)
 	for _, cl := range summary.Clusters {
 		name := scanner.ClusterIdentity(cl)
-		entry := ClusterReport{Cluster: name, Context: cl.Context, Scan: scanReport(cl), Upload: UploadInfo{Status: UploadStatusSkipped, ReasonCode: ReasonScanNotOk}}
+		cbom := cbomResults(cl)
+		cbom.Upload = &results.CbomUpload{Status: results.CbomUploadSkipped, ReasonCode: ReasonScanNotOk}
 		switch {
 		case scanner.HasCbom(cl.Status) && cl.InvalidOutput == "":
 			log.Info(fmt.Sprintf("Uploading the CBOM of cluster %s...", name))
 			res := c.uploader.Upload(uploadCtx, cl)
 			if res.Uploaded {
-				entry.Upload = UploadInfo{Status: UploadStatusUploaded, ReasonCode: noReason, Repository: res.Repo, Path: res.Path, Link: res.Link}
+				cbom.Upload = &results.CbomUpload{Status: results.CbomUploadUploaded, Repository: res.Repo, Path: res.Path, Link: res.Link}
+				uploaded++
 				log.Info(fmt.Sprintf("Cluster %s uploaded: %s", name, utils.SanitizeText(res.Path, utils.MaxPrintedTextRunes)))
 			} else {
-				entry.Upload = UploadInfo{Status: UploadStatusFailed, ReasonCode: utils.Sanitize(res.ReasonCode)}
+				cbom.Upload = &results.CbomUpload{Status: results.CbomUploadFailed, ReasonCode: utils.Sanitize(res.ReasonCode)}
+				uploadFailed++
 				fail(name, "upload failed ("+utils.Sanitize(res.ReasonCode)+")")
 			}
 		case scanner.HasCbom(cl.Status):
@@ -238,26 +243,37 @@ func (c *ScanCommand) uploadAndReport(ctx context.Context, summary *scanner.Summ
 		default:
 			fail(name, "scan failed")
 		}
-		report.Clusters = append(report.Clusters, entry)
+		switch cbom.Status {
+		case results.CbomStatusOk, results.CbomStatusEmpty:
+			scanned++
+			if cbom.Status == results.CbomStatusOk && len(cbom.NotMeasured) > 0 {
+				partial++
+			}
+		case results.CbomStatusUnreachable:
+			unreachable++
+		default:
+			scanFailed++
+		}
+		cmdResults.NewScanResults(results.ScanTarget{Name: name, Target: cl.Context}).SetCbom(cbom)
 	}
-	return report, failures
+	notes = append(notes, fmt.Sprintf("Total: %d cluster(s): %d scanned (%d partial), %d scan failed, %d unreachable; %d uploaded, %d upload failed.",
+		len(summary.Clusters), scanned, partial, scanFailed, unreachable, uploaded, uploadFailed))
+	if !complete {
+		notes = append(notes, "The scan did not finish: the list above may be incomplete.")
+		cmdResults.AddGeneralError(errors.New("the scan did not finish: the list of clusters may be incomplete"), false)
+	}
+	return
 }
 
-func scanReport(cl scanner.ClusterResult) ScanReport {
-	r := ScanReport{Status: cl.Status, ReasonCode: cl.ReasonCode, NotMeasured: []scanner.NotMeasuredEntry{}}
+// cbomResults maps a scanned cluster to the CBOM result of its target. A cluster whose file failed validation is a failed scan.
+func cbomResults(cl scanner.ClusterResult) *results.CbomScanResults {
+	r := &results.CbomScanResults{Status: cl.Status, ReasonCode: cl.ReasonCode}
 	if scanner.HasCbom(cl.Status) && cl.InvalidOutput != "" {
 		r.Status, r.ReasonCode = scanner.StatusFailed, scanner.InvalidOutputReason
 	}
-	if r.ReasonCode == "" {
-		r.ReasonCode = noReason
-	}
 	if scanner.HasCbom(cl.Status) && cl.InvalidOutput == "" {
-		if len(cl.NotMeasured) > 0 {
-			r.Partial, r.NotMeasured = true, cl.NotMeasured
-		}
-		r.PostureCounts = cl.PostureCounts
-		r.ClassicalRiskCounts = cl.ClassicalRiskCounts
-		r.AssetCounts = cl.AssetCounts
+		r.NotMeasured = cl.NotMeasured
+		r.PostureCounts, r.ClassicalRiskCounts, r.AssetCounts = cl.PostureCounts, cl.ClassicalRiskCounts, cl.AssetCounts
 	}
 	return r
 }
@@ -287,4 +303,12 @@ func sortedSummary(summary *scanner.Summary) *scanner.Summary {
 		return a.Context < b.Context
 	})
 	return &sorted
+}
+
+// outputFormat is the requested stdout format; the table when none was given.
+func outputFormat(value string) format.OutputFormat {
+	if value == "" {
+		return format.Table
+	}
+	return format.OutputFormat(value)
 }

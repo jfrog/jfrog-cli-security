@@ -119,6 +119,8 @@ type ResultContext struct {
 	IncludeLicenses bool `json:"include_licenses"`
 	// If requested, the results will include sbom
 	IncludeSbom bool `json:"include_sbom,omitempty"`
+	// If requested, the results will include the CBOM (cryptographic bill of materials) information
+	IncludeCbom bool `json:"include_cbom,omitempty"`
 	// If requested, the results will include snippet detection
 	IncludeSnippetDetection bool `json:"include_snippet_detection,omitempty"`
 	// The active watches defined on the project_key and git_repository values above that were fetched from the platform
@@ -245,8 +247,10 @@ func shouldUpdateStatus(currentStatus, newStatus *int) bool {
 type TargetResults struct {
 	ScanTarget
 	// All scan results for the target
-	ScaResults    *ScaScanResults  `json:"sca_scans,omitempty"`
-	JasResults    *JasScansResults `json:"jas_scans,omitempty"`
+	ScaResults *ScaScanResults  `json:"sca_scans,omitempty"`
+	JasResults *JasScansResults `json:"jas_scans,omitempty"`
+	// CBOM (cryptographic bill of materials) information of the target
+	CbomResults   *CbomScanResults `json:"cbom_scans,omitempty"`
 	ResultsStatus ResultsStatus    `json:"status,omitempty"`
 	// Errors that occurred during the scans
 	TargetErrors []SkippableError `json:"errors,omitempty"`
@@ -624,6 +628,10 @@ func (r *SecurityCommandResults) IncludesLicenses() bool {
 }
 
 // Is the result includes sbom
+func (r *SecurityCommandResults) IncludesCbom() bool {
+	return r.ResultContext.IncludeCbom
+}
+
 func (r *SecurityCommandResults) IncludesSbom() bool {
 	return r.ResultContext.IncludeSbom
 }
@@ -881,7 +889,7 @@ func (sr *TargetResults) HasInformation() bool {
 	if sr.ScaResults != nil && sr.ScaResults.HasInformation() {
 		return true
 	}
-	return false
+	return sr.CbomResults != nil
 }
 
 func (sr *TargetResults) HasFindings() bool {
