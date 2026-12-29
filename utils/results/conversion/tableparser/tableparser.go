@@ -164,6 +164,6 @@ func sortSbom(components []formats.SbomTableRow) {
 	})
 }
 
-func (tc *CmdResultsTableConverter) ParseCryptoPosture(cbom *results.CbomScanResults) (err error) {
-	return tc.simpleJsonConvertor.ParseCryptoPosture(cbom)
+func (tc *CmdResultsTableConverter) ParseCryptoPosture(posture *results.CryptoPosture) (err error) {
+	return tc.simpleJsonConvertor.ParseCryptoPosture(posture)
 }

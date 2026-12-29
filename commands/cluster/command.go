@@ -232,7 +232,7 @@ func (c *ScanCommand) buildResults(ctx context.Context, summary *scanner.Summary
 	uploadCtx := context.WithoutCancel(ctx)
 	for _, cl := range summary.Clusters {
 		name := scanner.ClusterIdentity(cl)
-		cbom := cbomResults(cl)
+		cbom := cryptoPosture(cl)
 		cbom.Upload = &results.CbomUpload{Status: results.CbomUploadSkipped, ReasonCode: ReasonScanNotOk}
 		switch {
 		case scanner.HasCbom(cl.Status) && cl.InvalidOutput == "":
@@ -269,7 +269,7 @@ func (c *ScanCommand) buildResults(ctx context.Context, summary *scanner.Summary
 		default:
 			scanFailed++
 		}
-		cmdResults.NewScanResults(results.ScanTarget{Name: name, Target: cl.Context}).SetCbom(cbom)
+		cmdResults.NewScanResults(results.ScanTarget{Name: name, Target: cl.Context}).SetCbom(&results.CbomScanResults{Posture: cbom})
 	}
 	notes = append(notes, fmt.Sprintf("Total: %d cluster(s): %d scanned (%d partial), %d scan failed, %d unreachable; %d uploaded, %d upload failed.",
 		len(summary.Clusters), scanned, partial, scanFailed, unreachable, uploaded, uploadFailed))
@@ -280,9 +280,9 @@ func (c *ScanCommand) buildResults(ctx context.Context, summary *scanner.Summary
 	return
 }
 
-// cbomResults maps a scanned cluster to the CBOM result of its target. A cluster whose file failed validation is a failed scan.
-func cbomResults(cl scanner.ClusterResult) *results.CbomScanResults {
-	r := &results.CbomScanResults{Status: cl.Status, ReasonCode: cl.ReasonCode}
+// cryptoPosture maps a scanned cluster to the crypto posture of its target. A cluster whose file failed validation is a failed scan.
+func cryptoPosture(cl scanner.ClusterResult) *results.CryptoPosture {
+	r := &results.CryptoPosture{Status: cl.Status, ReasonCode: cl.ReasonCode}
 	if scanner.HasCbom(cl.Status) && cl.InvalidOutput != "" {
 		r.Status, r.ReasonCode = scanner.StatusFailed, scanner.InvalidOutputReason
 	}

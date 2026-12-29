@@ -35,10 +35,10 @@ func (rw *ResultsWriter) printCbomIfNeeded(tableContent formats.ResultsTables) e
 	var notMeasured, links []string
 	hasEmpty := false
 	for _, target := range rw.commandResults.Targets {
-		cbom := target.CbomResults
-		if cbom == nil {
+		if target.CbomResults == nil || target.CbomResults.Posture == nil {
 			continue
 		}
+		cbom := target.CbomResults.Posture
 		name := utils.Sanitize(target.Name)
 		if rw.printExtended && cbom.HasCbom() && len(cbom.NotMeasured) > 0 {
 			notMeasured = append(notMeasured, notMeasuredLines(name, cbom)...)
@@ -76,7 +76,7 @@ func cbomLinkLine(name string, upload *results.CbomUpload) string {
 
 // notMeasuredLines renders the not-measured detail of one target: a heading, then one line per reason (in order
 // of first appearance) with the comma separated areas; probe areas ("probe:...") are collapsed into a count per reason.
-func notMeasuredLines(name string, cbom *results.CbomScanResults) []string {
+func notMeasuredLines(name string, cbom *results.CryptoPosture) []string {
 	type group struct {
 		reason string
 		areas  []string

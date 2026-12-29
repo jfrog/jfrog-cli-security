@@ -796,7 +796,7 @@ func normalizeCdxComponentName(compName, compType string) string {
 	return compName
 }
 
-func (sjc *CmdResultsSimpleJsonConverter) ParseCryptoPosture(cbom *results.CbomScanResults) (err error) {
+func (sjc *CmdResultsSimpleJsonConverter) ParseCryptoPosture(cbom *results.CryptoPosture) (err error) {
 	if sjc.current == nil {
 		return results.ErrResetConvertor
 	}

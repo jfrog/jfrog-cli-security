@@ -198,19 +198,19 @@ func TestRunTableHasNoResultOrNoteLines(t *testing.T) {
 // goldenResults is an uploaded (with posture), an empty, a partial (upload failed), a failed and an unreachable cluster.
 func goldenResults() *results.SecurityCommandResults {
 	cmdResults := results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})
-	add := func(name string, cbom *results.CbomScanResults) {
-		cmdResults.NewScanResults(results.ScanTarget{Name: name, Target: name}).SetCbom(cbom)
+	add := func(name string, cbom *results.CryptoPosture) {
+		cmdResults.NewScanResults(results.ScanTarget{Name: name, Target: name}).SetCbom(&results.CbomScanResults{Posture: cbom})
 	}
-	add("prod-1", &results.CbomScanResults{Status: results.CbomStatusOk, PostureCounts: &cbomutils.PostureCounts{QuantumVulnerable: 13, Hybrid: 1},
+	add("prod-1", &results.CryptoPosture{Status: results.CbomStatusOk, PostureCounts: &cbomutils.PostureCounts{QuantumVulnerable: 13, Hybrid: 1},
 		ClassicalRiskCounts: &cbomutils.ClassicalRiskCounts{Weak: 2, Deprecated: 3, Acceptable: 9}, AssetCounts: &cbomutils.AssetCounts{Total: 14, Algorithm: 8, Certificate: 4, Protocol: 2},
 		Upload: &results.CbomUpload{Status: results.CbomUploadUploaded, Repository: "jf-cluster-scan", Path: "prod-1-3fa9c1/prod-1.cdx.json",
 			Link: "https://platform.example.com/ui/scans-list/repositories/jf-cluster-scan/scan-descendants/prod-1.cdx.json?page_type=cbom"}})
-	add("quiet", &results.CbomScanResults{Status: results.CbomStatusEmpty, NotMeasured: []cbomutils.NotMeasuredEntry{{Area: "secrets", Reason: "permission-denied"}}, PostureCounts: &cbomutils.PostureCounts{},
+	add("quiet", &results.CryptoPosture{Status: results.CbomStatusEmpty, NotMeasured: []cbomutils.NotMeasuredEntry{{Area: "secrets", Reason: "permission-denied"}}, PostureCounts: &cbomutils.PostureCounts{},
 		Upload: &results.CbomUpload{Status: results.CbomUploadUploaded}})
-	add("staging", &results.CbomScanResults{Status: results.CbomStatusOk, NotMeasured: manyNotMeasured(), PostureCounts: &cbomutils.PostureCounts{QuantumSafe: 4, Unknown: 2},
+	add("staging", &results.CryptoPosture{Status: results.CbomStatusOk, NotMeasured: manyNotMeasured(), PostureCounts: &cbomutils.PostureCounts{QuantumSafe: 4, Unknown: 2},
 		Upload: &results.CbomUpload{Status: results.CbomUploadFailed, ReasonCode: "permission-denied"}})
-	add("dev", &results.CbomScanResults{Status: results.CbomStatusFailed, ReasonCode: "scan-error", Upload: &results.CbomUpload{Status: results.CbomUploadSkipped, ReasonCode: ReasonScanNotOk}})
-	add("dr", &results.CbomScanResults{Status: results.CbomStatusUnreachable, ReasonCode: "dial-timeout", Upload: &results.CbomUpload{Status: results.CbomUploadSkipped, ReasonCode: ReasonScanNotOk}})
+	add("dev", &results.CryptoPosture{Status: results.CbomStatusFailed, ReasonCode: "scan-error", Upload: &results.CbomUpload{Status: results.CbomUploadSkipped, ReasonCode: ReasonScanNotOk}})
+	add("dr", &results.CryptoPosture{Status: results.CbomStatusUnreachable, ReasonCode: "dial-timeout", Upload: &results.CbomUpload{Status: results.CbomUploadSkipped, ReasonCode: ReasonScanNotOk}})
 	return cmdResults
 }
 
@@ -251,7 +251,7 @@ empty: reached but no crypto assets were found; check "Not measured" (--extended
 
 func TestTableHintsAreConditional(t *testing.T) {
 	ok := results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})
-	ok.NewScanResults(results.ScanTarget{Name: "a"}).SetCbom(&results.CbomScanResults{Status: results.CbomStatusOk, Upload: &results.CbomUpload{Status: results.CbomUploadUploaded}})
+	ok.NewScanResults(results.ScanTarget{Name: "a"}).SetCbom(&results.CbomScanResults{Posture: &results.CryptoPosture{Status: results.CbomStatusOk, Upload: &results.CbomUpload{Status: results.CbomUploadUploaded}}})
 	out := printResults(t, ok)
 	assert.NotContains(t, out, "empty: reached")
 	assert.Contains(t, out, "│ a      │ ok   │ uploaded │ -      │ -       │ -    │ 0            │", "absent counts render as dashes")
@@ -259,7 +259,7 @@ func TestTableHintsAreConditional(t *testing.T) {
 
 	assert.Contains(t, printResults(t, results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})), "No target was scanned")
 
-	ok.Targets[0].CbomResults.Status = results.CbomStatusEmpty
+	ok.Targets[0].CbomResults.Posture.Status = results.CbomStatusEmpty
 	assert.Contains(t, printResults(t, ok), "empty: reached")
 }
 
