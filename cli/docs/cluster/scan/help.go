@@ -17,7 +17,7 @@ When to use:
 - Build a quantum-readiness inventory of Kubernetes clusters.
 
 Prerequisites:
-- Configured JFrog Platform server (jf c add) with Xray and permission to upload to the jf-cluster-scan repository.
+- Configured JFrog Platform server (jf c add) with Xray, and an existing local generic repository named jf-cluster-scan that is indexed by Xray (the command fails if it does not exist; it does not create it).
 - A kubeconfig with read-only access to the clusters.
 - Entitlement to cluster CBOM scanning.
 

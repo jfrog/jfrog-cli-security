@@ -179,22 +179,6 @@ func allSuiteFlags() []*bool {
 	return []*bool{TestUnit, TestArtifactory, TestXray, TestXsc, TestAuditGeneral, TestAuditNewSca, TestAuditJas, TestAuditJavaScript, TestAuditJava, TestAuditCTypes, TestAuditGo, TestAuditPython, TestAuditCocoapods, TestAuditSwift, TestScan, TestDockerScan, TestCuration, TestEnrich, TestMaliciousScan, TestGit, TestRemediation, TestCluster}
 }
 
-// ClusterScannerEnvVar names the pqc-scanner binary the cluster tests run in place of the Analyzer Manager (local runs, no platform needed).
-const ClusterScannerEnvVar = "JFROG_CLI_TEST_CLUSTER_SCANNER"
-
-// IsLocalClusterRun reports a run of only the cluster suite with a local scanner binary: it needs no JFrog Platform.
-func IsLocalClusterRun() bool {
-	if TestCluster == nil || !*TestCluster || os.Getenv(ClusterScannerEnvVar) == "" {
-		return false
-	}
-	for _, f := range allSuiteFlags() {
-		if f != TestCluster && *f {
-			return false
-		}
-	}
-	return true
-}
-
 func isAtLeastOneFlagSet(flagPointers ...*bool) bool {
 	for _, flagPointer := range flagPointers {
 		if *flagPointer {

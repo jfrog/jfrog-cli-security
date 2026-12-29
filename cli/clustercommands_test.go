@@ -36,6 +36,14 @@ func runClusterApp(t *testing.T, args ...string) (requests int32, err error) {
 	return counter.hits.Load(), err
 }
 
+// The connection flags the integration suite (and any other command) passes must be defined.
+func TestClusterScanAcceptsConnectionFlags(t *testing.T) {
+	_, err := runClusterApp(t, "--url=http://localhost:1/", "--access-token=x", "--user=u", "--password=p", "--xray-url=http://localhost:1/xray/", "--insecure-tls", "--cbom", "--format=xml")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "flag provided but not defined")
+	assert.Contains(t, err.Error(), "table, simple-json", "parsing got past the flags to the validation")
+}
+
 func TestClusterScanFlagValidation(t *testing.T) {
 	tests := []struct {
 		name    string

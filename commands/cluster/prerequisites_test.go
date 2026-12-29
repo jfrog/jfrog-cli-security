@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -18,4 +19,17 @@ func TestCheckClusterScanPrerequisites(t *testing.T) {
 	err = checkClusterScanPrerequisites("3.155.0", no)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not entitled")
+}
+
+func TestCheckResultsRepository(t *testing.T) {
+	assert.NoError(t, checkResultsRepository(func() (bool, error) { return true, nil }))
+	err := checkResultsRepository(func() (bool, error) { return false, nil })
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), ResultsRepoName)
+	assert.Contains(t, err.Error(), "local generic repository")
+	assert.Contains(t, err.Error(), "indexed by Xray")
+	err = checkResultsRepository(func() (bool, error) { return false, errors.New("boom") })
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to check")
+	assert.Contains(t, err.Error(), "boom")
 }

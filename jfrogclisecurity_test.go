@@ -37,10 +37,6 @@ func setupIntegrationTests() (cleanUp func()) {
 	// General
 	configTests.InitTestFlags()
 	log.SetDefaultLogger()
-	if configTests.IsLocalClusterRun() {
-		// A local scanner run needs no platform: nothing to authenticate, create or clean.
-		return func() {}
-	}
 	// Init
 	integrationUtils.InitTestCliDetails(cli.GetJfrogCliSecurityApp())
 	integrationUtils.AuthenticateArtifactory()
