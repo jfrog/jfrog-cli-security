@@ -12,8 +12,10 @@ import (
 )
 
 const (
-	probeAreaPrefix = "probe:"
-	noReasonLabel   = "unspecified"
+	// notMeasuredFootnote explains the "Not measured areas*" column; printed right under the table.
+	notMeasuredFootnote = "* Not measured areas: parts of the target that could not be read or probed; --extended-table lists them."
+	probeAreaPrefix     = "probe:"
+	noReasonLabel       = "unspecified"
 	// emptyCbomHint explains the "empty" status; printed once when any target has it.
 	emptyCbomHint = `empty: reached but no crypto assets were found; check "Not measured" (--extended-table) before reading it as nothing there`
 )
@@ -31,6 +33,9 @@ func (rw *ResultsWriter) printCbomIfNeeded(tableContent formats.ResultsTables) e
 	}
 	if err := PrintCbomTable(tableContent, rw.printExtended); err != nil {
 		return err
+	}
+	if len(tableContent.CbomTable) > 0 {
+		log.Output(notMeasuredFootnote)
 	}
 	var notMeasured, links []string
 	hasEmpty := false

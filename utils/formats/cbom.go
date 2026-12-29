@@ -57,7 +57,7 @@ type CbomSummaryTableRow struct {
 	Deprecated  string `col-name:"Deprecated" extended:"true"`
 	Acceptable  string `col-name:"Acceptable" extended:"true"`
 	RiskUnknown string `col-name:"Risk unknown" extended:"true"`
-	NotMeasured string `col-name:"Not measured areas"`
+	NotMeasured string `col-name:"Not measured areas*"`
 }
 
 // ConvertToCbomSummaryTableRow converts the simple-json rows to table rows. The values are expected to be sanitised already.
