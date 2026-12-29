@@ -38,7 +38,7 @@ func TestClusterScanCbom(t *testing.T) {
 
 	t.Run("table", func(t *testing.T) {
 		output := runClusterScan(t, "--format=table", "--extended-table")
-		assert.Contains(t, output, "Cryptographic Assets (CBOM)")
+		assert.Contains(t, output, "Cryptographic Posture")
 		assert.Contains(t, output, clusterstub.ContextName)
 		assert.Contains(t, output, "uploaded")
 		assert.Contains(t, output, "POSTURE")

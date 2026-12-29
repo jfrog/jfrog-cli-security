@@ -228,7 +228,7 @@ func TestTableGoldenSample(t *testing.T) {
 
 // goldenTable is what a user sees for the goldenResults.
 const goldenTable = `
-Cryptographic Assets (CBOM)
+Cryptographic Posture
 ┌─────────┬──────────────┬──────────┬───────────────────┬────────┬────────────────────┬──────┬──────────────┐
 │ TARGET  │ SCAN         │ UPLOAD   │ REASON            │ ASSETS │ POSTURE            │ RISK │ NOT MEASURED │
 ├─────────┼──────────────┼──────────┼───────────────────┼────────┼────────────────────┼──────┼──────────────┤

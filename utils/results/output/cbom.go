@@ -22,7 +22,7 @@ const (
 func PrintCbomTable(tables formats.ResultsTables, printExtended bool) error {
 	// Space before the tables
 	log.Output()
-	return coreutils.PrintTable(tables.CbomTable, "Cryptographic Assets (CBOM)", "No target was scanned", printExtended)
+	return coreutils.PrintTable(tables.CbomTable, "Cryptographic Posture", "No target was scanned", printExtended)
 }
 
 func (rw *ResultsWriter) printCbomIfNeeded(tableContent formats.ResultsTables) error {
