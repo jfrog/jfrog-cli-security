@@ -1130,6 +1130,7 @@ func TestInstallPipenvDepsCurationNativeFromPipfile(t *testing.T) {
 	// pipenv isn't installed in the test env — but it must NOT error with the
 	// "pipenv-config" message; it must get past native detection).
 	fakeDir := t.TempDir()
+	t.Cleanup(func() { makeTreeWritable(fakeDir) })
 	testURL := "https://myuser:mytoken@myartifactory.jfrog.io/artifactory/api/pypi/my-pip-repo/simple" // #nosec G101 -- test fixture, not a real credential
 	pipfileContent := fmt.Sprintf(`[[source]]
 url = "%s"
@@ -2050,8 +2051,8 @@ func TestRunPipenvInstallFromRemoteRegistryNoLockFileSucceeds(t *testing.T) {
 	// though it downloads wheels to compute hashes.
 	fakeDir := t.TempDir()
 	writeFakeExecutable(t, fakeDir, "pipenv",
-		"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'pipenv, version 2025.0.0'; exit 0; fi\nexit 0\n",
-		"@echo off\nif \"%1\"==\"--version\" (echo pipenv, version 2025.0.0 & exit /b 0)\nexit /b 0\n",
+		"#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'pipenv, version 2025.0.0'; exit 0; fi\nif [ \"$1\" = \"lock\" ]; then echo '{}' > Pipfile.lock; fi\nexit 0\n",
+		"@echo off\nif \"%1\"==\"--version\" (echo pipenv, version 2025.0.0 & exit /b 0)\nif \"%1\"==\"lock\" (echo {}> Pipfile.lock)\nexit /b 0\n",
 	)
 	origPath := os.Getenv("PATH")
 	t.Setenv("PATH", fakeDir+string(os.PathListSeparator)+origPath)
@@ -2187,6 +2188,1066 @@ func TestProtectPipenvCurationEnvironment(t *testing.T) {
 	assert.Equal(t, "outside/Pipfile", os.Getenv("PIPENV_PIPFILE"))
 	assert.Equal(t, "1", os.Getenv("PIPENV_SKIP_LOCK"))
 	assert.Equal(t, "1", os.Getenv("PIPENV_IGNORE_PIPFILE"))
+}
+
+const (
+	testPipenvRepoURL     = "https://rt.example.com/artifactory/api/pypi/repo/simple"
+	testPipenvCurationURL = "https://user:secret@rt.example.com/artifactory/api/curation/audit/api/pypi/repo/simple" // #nosec G101 -- test fixture
+	testPipenvPassword    = "secret"                                                                                 // #nosec G101 -- test fixture
+)
+
+// testPipenvUserLock is a user's Pipfile.lock with index, git, local, Windows-only and dev packages.
+const testPipenvUserLock = `{
+    "_meta": {
+        "hash": {"sha256": "abc"},
+        "pipfile-spec": 6,
+        "requires": {"python_version": "3.13"},
+        "sources": [
+            {"name": "artifactory", "url": "https://rt.example.com/artifactory/api/pypi/repo/simple", "verify_ssl": true},
+            {"name": "internal", "url": "https://rt.example.com/artifactory/api/pypi/internal/simple", "verify_ssl": true}
+        ]
+    },
+    "default": {
+        "requests": {"hashes": ["sha256:aaa"], "index": "artifactory", "markers": "python_version >= '3.8'", "version": "==2.32.3"},
+        "colorama": {"hashes": ["sha256:bbb"], "index": "artifactory", "markers": "sys_platform == 'win32'", "version": "==0.4.6"},
+        "six": {"git": "https://github.com/benjaminp/six.git", "ref": "65486e4383f9f411da95937451205d3c7b61b9e1"},
+        "mylib": {"editable": true, "path": "./mylib"}
+    },
+    "develop": {
+        "requests": {"hashes": ["sha256:aaa"], "index": "artifactory", "markers": "python_version >= '3.8'", "version": "==2.32.3"},
+        "pytest": {"hashes": ["sha256:ccc"], "index": "internal", "version": "==8.3.4"}
+    }
+}`
+
+const testPipenvPipfile = `[[source]]
+name = "artifactory"
+url = "https://rt.example.com/artifactory/api/pypi/repo/simple"
+verify_ssl = true
+
+[packages]
+requests = "*"
+colorama = {version = "*", markers = "sys_platform == 'win32'"}
+six = {git = "https://github.com/benjaminp/six.git"}
+mylib = {path = "./mylib", editable = true}
+
+[dev-packages]
+pytest = "*"
+`
+
+func testCurationReportInfo(name, version, fileName string) pypiReportInfo {
+	return pypiReportInfo{
+		DownloadInfo: pypiDownloadInfo{Url: "https://rt.example.com/artifactory/api/curation/audit/api/pypi/repo/packages/" + fileName},
+		MetaData:     pypiMetaData{Name: name, Version: version},
+		Requested:    true,
+	}
+}
+
+func testPipenvReport(infos ...pypiReportInfo) pypiReport {
+	return pypiReport{Install: infos, Environment: testPipReportEnvironment}
+}
+
+func readTestLock(t *testing.T, content string) pipenvLock {
+	t.Helper()
+	lock := pipenvLock{}
+	require.NoError(t, json.Unmarshal([]byte(content), &lock))
+	return lock
+}
+
+func TestBuildPipenvCurationLocks(t *testing.T) {
+	indexLock, directLock := buildPipenvCurationLocks(readTestLock(t, testPipenvUserLock), testPipenvCurationURL, true)
+
+	for _, lock := range []pipenvLock{indexLock, directLock} {
+		meta := lock.section(pipenvLockMetaKey)
+		assert.Equal(t, []any{map[string]any{"name": pipenvCurationSourceName, "url": testPipenvCurationURL, "verify_ssl": true}}, meta["sources"],
+			"the temp lock must have the curation endpoint as its only source")
+		assert.Equal(t, map[string]any{"sha256": "abc"}, meta["hash"])
+		assert.Equal(t, map[string]any{"python_version": "3.13"}, meta["requires"])
+	}
+
+	assert.ElementsMatch(t, []string{"requests", "colorama"}, keysOf(indexLock.section("default")))
+	assert.ElementsMatch(t, []string{"requests", "pytest"}, keysOf(indexLock.section("develop")))
+	assert.ElementsMatch(t, []string{"six", "mylib"}, keysOf(directLock.section("default")))
+	assert.Empty(t, directLock.section("develop"))
+
+	for _, lock := range []pipenvLock{indexLock, directLock} {
+		for _, section := range pipenvLockSections {
+			for name, value := range lock.section(section.name) {
+				entry, ok := value.(map[string]any)
+				require.True(t, ok, "%s must be an object", name)
+				assert.NotContains(t, entry, "hashes", "%s must have no hashes", name)
+				assert.NotContains(t, entry, "index", "%s must have no index", name)
+			}
+		}
+	}
+	assert.Equal(t, map[string]any{"markers": "sys_platform == 'win32'", "version": "==0.4.6"}, indexLock.section("default")["colorama"])
+	assert.Equal(t, map[string]any{"git": "https://github.com/benjaminp/six.git", "ref": "65486e4383f9f411da95937451205d3c7b61b9e1"}, directLock.section("default")["six"])
+	assert.Equal(t, map[string]any{"editable": true, "path": "./mylib"}, directLock.section("default")["mylib"])
+}
+
+func TestPipenvCurationVerifySSL(t *testing.T) {
+	source := func(name, sourceURL, verifySSL string) string {
+		return fmt.Sprintf("[[source]]\nname = %q\nurl = %q\n%s\n", name, sourceURL, verifySSL)
+	}
+	const legacyURL = "https://legacy.example/simple"
+	otherRepoURL := strings.Replace(testPipenvCurationURL, "/repo/", "/other-repo/", 1)
+	require.NotEqual(t, testPipenvCurationURL, otherRepoURL)
+	const on, off = "verify_ssl = true", "verify_ssl = false"
+	for _, tc := range []struct {
+		name, pipfile string
+		expected      bool
+	}{
+		{name: "turned off", pipfile: source("rt", testPipenvCurationURL, off)},
+		{name: "turned on", pipfile: source("rt", testPipenvCurationURL, on), expected: true},
+		{name: "not set", pipfile: source("rt", testPipenvCurationURL, ""), expected: true},
+		{name: "an unused first source turns it off", pipfile: source("legacy", legacyURL, off) + source("rt", testPipenvCurationURL, on), expected: true},
+		{name: "an unused first source turns it on", pipfile: source("legacy", legacyURL, on) + source("rt", testPipenvCurationURL, off)},
+		{name: "the first of two curation sources turns it off", pipfile: source("a", testPipenvCurationURL, off) + source("b", testPipenvCurationURL, on)},
+		{name: "an unused source on the same host turns it off", pipfile: source("rt", testPipenvCurationURL, on) + source("other", otherRepoURL, off)},
+		{name: "the second of two curation sources turns it off", pipfile: source("a", testPipenvCurationURL, on) + source("b", testPipenvCurationURL, off)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pipfilePath := filepath.Join(t.TempDir(), pipfileFile)
+			require.NoError(t, os.WriteFile(pipfilePath, []byte(tc.pipfile), 0600))
+			verifySSL, err := pipenvCurationVerifySSL(pipfilePath, testPipenvCurationURL)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, verifySSL)
+		})
+	}
+}
+
+func TestPipenvCurationDryRunKeepsVerifySSL(t *testing.T) {
+	// The packages use the second source, so the first one's verify_ssl must not reach curation.
+	for _, verifySSL := range []bool{true, false} {
+		t.Run(fmt.Sprintf("verify_ssl %t", verifySSL), func(t *testing.T) {
+			stateDir := writeDryRunFakePipenv(t)
+			setupPipenvDryRunProject(t, stateDir, true)
+			sources := fmt.Sprintf(`[[source]]
+name = "legacy"
+url = "https://legacy.example/simple"
+verify_ssl = %t
+
+[[source]]
+name = "rt"
+url = "https://rt.example.com/artifactory/api/pypi/repo/simple"
+verify_ssl = %t
+`, !verifySSL, verifySSL)
+			require.NoError(t, os.WriteFile(pipfileFile, []byte(sources+"\n[packages]\nrequests = {version = \"*\", index = \"rt\"}\n"), 0600))
+			lock := fmt.Sprintf(`{"_meta": {"sources": [{"name": "legacy", "url": "https://legacy.example/simple", "verify_ssl": %t}, {"name": "rt", "url": "https://rt.example.com/artifactory/api/pypi/repo/simple", "verify_ssl": %t}]},
+"default": {"requests": {"index": "rt", "version": "==2.32.3"}}, "develop": {}}`, !verifySSL, verifySSL)
+			require.NoError(t, os.WriteFile(pipfileLockFile, []byte(lock), 0600))
+
+			require.NoError(t, runTestPipenvCuration(t))
+			synced := readTestLock(t, readStateFile(t, stateDir, "synced-lock-1.json"))
+			assert.Equal(t, []any{map[string]any{"name": pipenvCurationSourceName, "url": testPipenvCurationURL, "verify_ssl": verifySSL}},
+				synced.section(pipenvLockMetaKey)["sources"])
+		})
+	}
+}
+
+func keysOf(entries map[string]any) (keys []string) {
+	for key := range entries {
+		keys = append(keys, key)
+	}
+	return
+}
+
+func TestCheckPipenvReportCoversLock(t *testing.T) {
+	userLock := readTestLock(t, testPipenvUserLock)
+	requests := testCurationReportInfo("requests", "2.32.3", "requests-2.32.3-py3-none-any.whl")
+	pytest := testCurationReportInfo("pytest", "8.3.4", "pytest-8.3.4-py3-none-any.whl")
+
+	t.Run("all resolved, marker-excluded package skipped", func(t *testing.T) {
+		// colorama is Windows-only; six (git) and mylib (local) can have other names in the report.
+		report := testPipenvReport(requests, pytest)
+		assert.NoError(t, checkPipenvReportCoversLock(userLock, &report))
+	})
+
+	t.Run("missing index package fails", func(t *testing.T) {
+		report := testPipenvReport(requests)
+		err := checkPipenvReportCoversLock(userLock, &report)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "locked packages missing from the resolved dependencies: ")
+		assert.Contains(t, err.Error(), "pytest")
+	})
+
+	t.Run("marker that applies here is not skipped", func(t *testing.T) {
+		report := pypiReport{Install: []pypiReportInfo{pytest}, Environment: map[string]string{"python_version": "3.13", "sys_platform": "win32"}}
+		err := checkPipenvReportCoversLock(userLock, &report)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "colorama, requests")
+	})
+
+	t.Run("names are compared normalized", func(t *testing.T) {
+		lock := readTestLock(t, `{"default": {"typing_extensions": {"version": "==4.12.2"}}}`)
+		report := testPipenvReport(testCurationReportInfo("Typing-Extensions", "4.12.2", "typing_extensions-4.12.2-py3-none-any.whl"))
+		assert.NoError(t, checkPipenvReportCoversLock(lock, &report))
+	})
+}
+
+func TestMergePipReport(t *testing.T) {
+	requests := testCurationReportInfo("requests", "2.32.3", "requests-2.32.3-py3-none-any.whl")
+	pytest := testCurationReportInfo("pytest", "8.3.4", "pytest-8.3.4-py3-none-any.whl")
+	merged := &pypiReport{}
+	seen := map[string]bool{}
+	first, second := testPipenvReport(requests), testPipenvReport(requests, pytest)
+	mergePipReport(merged, &first, seen)
+	mergePipReport(merged, &second, seen)
+	assert.Equal(t, []pypiReportInfo{requests, pytest}, merged.Install)
+	assert.Equal(t, testPipReportEnvironment, merged.Environment)
+
+	dotted := testPipenvReport(testCurationReportInfo("ruamel.yaml", "0.18.6", "ruamel.yaml-0.18.6-py3-none-any.whl"))
+	mergePipReport(merged, &dotted, seen)
+	assert.Equal(t, "ruamel-yaml:0.18.6", merged.Install[2].graphKey(), "the key of its download URL")
+}
+
+func TestIsolatePipenvEnvironment(t *testing.T) {
+	workDir := t.TempDir()
+	t.Chdir(workDir)
+	t.Setenv("VIRTUAL_ENV", "/home/user/venv")
+	t.Setenv("PIPENV_ACTIVE", "1")
+	t.Setenv("PIPENV_QUIET", "1")
+	t.Setenv("PIP_TARGET", "/home/user/target")
+	t.Setenv("PIP_PREFIX", "/home/user/prefix")
+	t.Setenv("PIP_CONFIG_FILE", "/home/user/pip.conf")
+	t.Setenv("PIPENV_SKIP_LOCK", "1")
+	t.Setenv("PIPENV_DONT_LOAD_ENV", "0")
+	t.Setenv("PIPENV_DOTENV_LOCATION", "")
+	t.Setenv("PIPENV_CACHE_DIR", "/home/user/.cache/pipenv")
+	t.Setenv("WORKON_HOME", "/home/user/.virtualenvs")
+	t.Setenv("XDG_CACHE_HOME", "/home/user/.cache")
+	t.Setenv("PYTHONPYCACHEPREFIX", "/home/user/.pycache")
+	movesFilesOut := []string{"PIPENV_CUSTOM_VENV_NAME", "VIRTUALENV_APP_DATA", "PIP_SRC", "PIP_SRC_DIR"}
+	for _, name := range movesFilesOut {
+		t.Setenv(name, "/home/user/outside")
+	}
+
+	environment, err := pipenvCurationEnvironment(pipfileFile)
+	require.NoError(t, err)
+	environment, err = isolatePipenvEnvironment(environment)
+	require.NoError(t, err)
+	values := map[string][]string{}
+	for _, entry := range environment {
+		name, value, _ := strings.Cut(entry, "=")
+		values[strings.ToUpper(name)] = append(values[strings.ToUpper(name)], value)
+	}
+	// On macOS the temp dir is a symlink, so use the path filepath.Abs returns.
+	absWorkDir, err := filepath.Abs(".")
+	require.NoError(t, err)
+	for name, expected := range map[string]string{
+		"PIPENV_PIPFILE":            filepath.Join(absWorkDir, pipfileFile),
+		"WORKON_HOME":               filepath.Join(absWorkDir, pipenvVenvsDirName),
+		"PIPENV_IGNORE_VIRTUALENVS": "1",
+		"PIPENV_DONT_LOAD_ENV":      "1",
+		"PIPENV_CACHE_DIR":          filepath.Join(absWorkDir, pipenvCurationCacheDirName),
+		"XDG_CACHE_HOME":            filepath.Join(absWorkDir, pipenvCurationCacheDirName),
+		"PIP_NO_CACHE_DIR":          "1",
+		"PIP_CONFIG_FILE":           "/home/user/pip.conf", // kept, as before
+		"TMPDIR":                    filepath.Join(absWorkDir, curationPipTempDirName),
+		"PYTHONPYCACHEPREFIX":       filepath.Join(absWorkDir, pipenvCurationCacheDirName, "pycache"),
+	} {
+		assert.Equal(t, []string{expected}, values[name], name)
+	}
+	for _, name := range append(movesFilesOut, "VIRTUAL_ENV", "PIPENV_ACTIVE", "PIPENV_QUIET", "PIP_TARGET", "PIP_PREFIX", "PIPENV_SKIP_LOCK", "PIPENV_IGNORE_PIPFILE") {
+		assert.NotContains(t, values, name)
+	}
+}
+
+func TestLinkGitCache(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks on Windows needs extra permissions, and git has no login cache there")
+	}
+	userCacheDir := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", userCacheDir)
+	cacheDir := filepath.Join(t.TempDir(), "cache")
+	linkGitCache(cacheDir)
+	assert.NoDirExists(t, cacheDir, "nothing to link")
+
+	login := filepath.Join(userCacheDir, "git", "credential", "socket")
+	require.NoError(t, os.MkdirAll(filepath.Dir(login), 0700))
+	require.NoError(t, os.WriteFile(login, nil, 0600))
+	linkGitCache(cacheDir)
+	linkGitCache(cacheDir)
+	assert.FileExists(t, filepath.Join(cacheDir, "git", "credential", "socket"))
+
+	require.NoError(t, removePythonTempDir(cacheDir))
+	assert.NoDirExists(t, cacheDir)
+	assert.FileExists(t, login, "removing the temp dir keeps the user's git cache")
+}
+
+func TestPipenvUserPython(t *testing.T) {
+	newVenv := func(t *testing.T, dir string) (python string) {
+		python = filepath.Join(dir, "bin", "python")
+		if runtime.GOOS == "windows" {
+			python = filepath.Join(dir, "Scripts", "python.exe")
+		}
+		require.NoError(t, os.MkdirAll(filepath.Dir(python), 0700))
+		require.NoError(t, os.WriteFile(python, nil, 0600))
+		return
+	}
+	setup := func(t *testing.T) (projectDir, activeVenv, activePython string) {
+		for _, name := range []string{"VIRTUAL_ENV", "PIPENV_ACTIVE", "PIPENV_IGNORE_VIRTUALENVS", "PIPENV_DONT_LOAD_ENV", "PIPENV_DOTENV_LOCATION"} {
+			t.Setenv(name, "")
+		}
+		// No folder of pipenv venvs, so pipenv isn't asked.
+		t.Setenv("WORKON_HOME", filepath.Join(t.TempDir(), "missing"))
+		activeVenv = t.TempDir()
+		return t.TempDir(), activeVenv, newVenv(t, activeVenv)
+	}
+
+	t.Run("no venv", func(t *testing.T) {
+		projectDir, _, _ := setup(t)
+		assert.Empty(t, pipenvUserPython(projectDir))
+	})
+	t.Run("active venv, before the project's", func(t *testing.T) {
+		projectDir, activeVenv, activePython := setup(t)
+		newVenv(t, filepath.Join(projectDir, ".venv"))
+		t.Setenv("VIRTUAL_ENV", activeVenv)
+		assert.Equal(t, activePython, pipenvUserPython(projectDir))
+	})
+	for _, name := range []string{"PIPENV_ACTIVE", "PIPENV_IGNORE_VIRTUALENVS"} {
+		t.Run("active venv not used with "+name, func(t *testing.T) {
+			projectDir, activeVenv, activePython := setup(t)
+			t.Setenv("VIRTUAL_ENV", activeVenv)
+			t.Setenv(name, "1")
+			assert.Empty(t, pipenvUserPython(projectDir))
+			projectPython := newVenv(t, filepath.Join(projectDir, ".venv"))
+			assert.Equal(t, projectPython, pipenvUserPython(projectDir))
+			t.Setenv(name, "0")
+			assert.Equal(t, activePython, pipenvUserPython(projectDir))
+		})
+	}
+	t.Run(".venv file with a path", func(t *testing.T) {
+		projectDir, activeVenv, activePython := setup(t)
+		require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".venv"), []byte(activeVenv+"\n"), 0600))
+		assert.Equal(t, activePython, pipenvUserPython(projectDir))
+	})
+	t.Run(".venv file with a relative path", func(t *testing.T) {
+		projectDir, _, _ := setup(t)
+		python := newVenv(t, filepath.Join(projectDir, "envs", "dev"))
+		require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".venv"), []byte("envs/dev"), 0600))
+		assert.Equal(t, python, pipenvUserPython(projectDir))
+	})
+	t.Run(".venv file with a name", func(t *testing.T) {
+		projectDir, _, _ := setup(t)
+		require.NoError(t, os.WriteFile(filepath.Join(projectDir, ".venv"), []byte("dev"), 0600))
+		assert.Empty(t, pipenvUserPython(projectDir))
+	})
+	t.Run("venv created by pipenv", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("the fake pipenv is a shell script")
+		}
+		projectDir, managedVenv, managedPython := setup(t)
+		venvsHome := filepath.Join(t.TempDir(), "virtualenvs")
+		t.Setenv("WORKON_HOME", venvsHome)
+		callsFile := filepath.Join(t.TempDir(), "calls.txt")
+		t.Setenv("FAKE_PIPENV_CALLS", callsFile)
+		t.Setenv("FAKE_PIPENV_VENV", managedVenv)
+		t.Setenv("PIPENV_PIPFILE", "/home/user/other/Pipfile")
+		writeFakeExecutable(t, t.TempDir(), "pipenv", `#!/bin/sh
+echo "$* in $(basename "$PWD"), PIPENV_PIPFILE=$PIPENV_PIPFILE" >> "$FAKE_PIPENV_CALLS"
+echo "a warning" >&2
+[ -n "$FAKE_PIPENV_VENV" ] || exit 1
+echo "$FAKE_PIPENV_VENV"
+`, "")
+
+		assert.Empty(t, pipenvUserPython(projectDir))
+		assert.NoFileExists(t, callsFile, "pipenv would create the missing folder of its venvs")
+		assert.NoDirExists(t, venvsHome)
+
+		require.NoError(t, os.Mkdir(venvsHome, 0700))
+		assert.Equal(t, managedPython, pipenvUserPython(projectDir))
+		assert.Equal(t, "--venv in "+filepath.Base(projectDir)+", PIPENV_PIPFILE=\n", readStateFileAt(t, callsFile))
+
+		dotenvPath := filepath.Join(projectDir, ".env")
+		require.NoError(t, os.Remove(callsFile))
+		require.NoError(t, os.WriteFile(dotenvPath, []byte("WORKON_HOME="+venvsHome+"/missing\n"), 0600))
+		assert.Empty(t, pipenvUserPython(projectDir))
+		assert.NoFileExists(t, callsFile, "pipenv would create the missing folder .env names")
+		t.Setenv("WORKON_HOME", filepath.Join(venvsHome, "missing"))
+		require.NoError(t, os.WriteFile(dotenvPath, []byte("WORKON_HOME="+venvsHome+"\n"), 0600))
+		assert.Equal(t, managedPython, pipenvUserPython(projectDir), "the folder .env names exists")
+
+		t.Setenv("FAKE_PIPENV_VENV", "")
+		assert.Empty(t, pipenvUserPython(projectDir), "pipenv has no venv for the project")
+
+		projectPython := newVenv(t, filepath.Join(projectDir, ".venv"))
+		t.Setenv("FAKE_PIPENV_VENV", managedVenv)
+		assert.Equal(t, projectPython, pipenvUserPython(projectDir), "the project's .venv comes first")
+	})
+	t.Run("the environment is restored", func(t *testing.T) {
+		projectDir, activeVenv, activePython := setup(t)
+		t.Setenv("VIRTUAL_ENV", activeVenv)
+		t.Setenv(pipenvPythonEnv, "")
+		restore, err := keepPipenvUserPython(projectDir)
+		require.NoError(t, err)
+		assert.Equal(t, activePython, os.Getenv(pipenvPythonEnv), "it must win over the Pipfile's Python")
+		require.NoError(t, restore())
+		assert.Empty(t, os.Getenv(pipenvPythonEnv))
+	})
+	t.Run("PIPENV_PYTHON set by the user is kept", func(t *testing.T) {
+		projectDir, activeVenv, _ := setup(t)
+		t.Setenv("VIRTUAL_ENV", activeVenv)
+		t.Setenv(pipenvPythonEnv, "3.12")
+		restore, err := keepPipenvUserPython(projectDir)
+		require.NoError(t, err)
+		assert.Equal(t, "3.12", os.Getenv(pipenvPythonEnv))
+		require.NoError(t, restore())
+	})
+}
+
+func TestKeepPipenvUserPythonRelativePath(t *testing.T) {
+	fullPath := filepath.Join(t.TempDir(), "python")
+	for _, testCase := range []struct {
+		name, shell, dotenv, dotenvLocation string
+		inProject                           bool
+		expected                            string
+	}{
+		{name: "relative path in .env", dotenv: ".venv/bin/python", inProject: true, expected: ".venv/bin/python"},
+		{name: "relative path in the shell", shell: ".venv/bin/python", inProject: true, expected: ".venv/bin/python"},
+		{name: ".env before the shell", shell: fullPath, dotenv: "../venv/bin/python", inProject: true, expected: "../venv/bin/python"},
+		{name: "relative path in another .env file", dotenv: ".venv/bin/python", dotenvLocation: "config/my.env", inProject: true, expected: ".venv/bin/python"},
+		{name: "full path in .env before a relative one in the shell", shell: ".venv/bin/python", dotenv: fullPath, expected: fullPath},
+		{name: "version", dotenv: "3.12", expected: "3.12"},
+		{name: "name", shell: "python3.12", expected: "python3.12"},
+		{name: "home", dotenv: "~/venv/bin/python", expected: "~/venv/bin/python"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			projectDir, tempDir := t.TempDir(), t.TempDir()
+			for _, name := range []string{"VIRTUAL_ENV", "PIPENV_DONT_LOAD_ENV"} {
+				t.Setenv(name, "")
+			}
+			t.Setenv("WORKON_HOME", filepath.Join(t.TempDir(), "missing"))
+			t.Setenv("PIPENV_DOTENV_LOCATION", testCase.dotenvLocation)
+			t.Setenv(pipenvPythonEnv, testCase.shell)
+			t.Chdir(tempDir)
+			if testCase.dotenv != "" {
+				location := testCase.dotenvLocation
+				if location == "" {
+					location = ".env"
+				}
+				// The scan runs in the temp dir, which has a copy of the project.
+				for _, dir := range []string{projectDir, tempDir} {
+					require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, location)), 0700))
+					require.NoError(t, os.WriteFile(filepath.Join(dir, location), []byte("PIPENV_PYTHON='"+testCase.dotenv+"'\n"), 0600))
+				}
+			}
+			expected := testCase.expected
+			if testCase.inProject {
+				expected = filepath.Join(projectDir, expected)
+			}
+
+			restore, err := keepPipenvUserPython(projectDir)
+			require.NoError(t, err)
+			environment, err := isolatePipenvEnvironment(os.Environ())
+			require.NoError(t, err)
+			python := ""
+			for _, entry := range environment {
+				if value, ok := strings.CutPrefix(entry, pipenvPythonEnv+"="); ok {
+					python = value
+				}
+			}
+			assert.Equal(t, expected, python)
+			require.NoError(t, restore())
+			assert.Equal(t, testCase.shell, os.Getenv(pipenvPythonEnv))
+		})
+	}
+}
+
+func TestPipenvDryRunPipArgs(t *testing.T) {
+	t.Setenv("PIPENV_EXTRA_PIP_ARGS", "")
+	assert.Equal(t, "--dry-run --no-cache-dir --src=.jfrog-pipenv-src --ignore-installed --report r.json", pipenvDryRunPipArgs("r.json", os.Getenv))
+	t.Setenv("PIPENV_EXTRA_PIP_ARGS", "--cache-dir /home/user/cache")
+	assert.Equal(t, "--cache-dir /home/user/cache --dry-run --no-cache-dir --src=.jfrog-pipenv-src --ignore-installed --report r.json", pipenvDryRunPipArgs("r.json", os.Getenv),
+		"the last one wins, so nothing is cached")
+	t.Setenv("PIPENV_EXTRA_PIP_ARGS", "--src /home/user/src")
+	assert.Equal(t, "--src /home/user/src --dry-run --no-cache-dir --src=.jfrog-pipenv-src --ignore-installed --report r.json", pipenvDryRunPipArgs("r.json", os.Getenv),
+		"the last one wins, so git checkouts stay in the temp dir")
+	t.Setenv("PIPENV_EXTRA_PIP_ARGS", "--proxy http://proxy:3128")
+	assert.Equal(t, "--proxy http://proxy:3128 --dry-run --no-cache-dir --src=.jfrog-pipenv-src --ignore-installed --report r.json", pipenvDryRunPipArgs("r.json", os.Getenv))
+}
+
+func TestPipenvDryRunPipArgsFromDotenv(t *testing.T) {
+	for _, testCase := range []struct{ name, shell, dotenv, dontLoadEnv, expected string }{
+		{name: "only in .env", dotenv: "--proxy http://dotenv:3128", expected: "--proxy http://dotenv:3128 "},
+		{name: ".env before the shell", shell: "--proxy http://shell:3128", dotenv: "--proxy http://dotenv:3128", expected: "--proxy http://dotenv:3128 "},
+		{name: ".env turned off", shell: "--proxy http://shell:3128", dotenv: "--proxy http://dotenv:3128", dontLoadEnv: "1", expected: "--proxy http://shell:3128 "},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			stateDir := writeDryRunFakePipenv(t)
+			setupPipenvDryRunProject(t, stateDir, true)
+			t.Setenv("PIPENV_DOTENV_LOCATION", "")
+			t.Setenv("PIPENV_DONT_LOAD_ENV", testCase.dontLoadEnv)
+			t.Setenv("PIPENV_EXTRA_PIP_ARGS", testCase.shell)
+			require.NoError(t, os.WriteFile(".env", []byte("PIPENV_EXTRA_PIP_ARGS="+testCase.dotenv+"\n"), 0600))
+
+			require.NoError(t, runTestPipenvCuration(t))
+
+			syncs := 0
+			for _, call := range pipenvCalls(t, stateDir) {
+				if strings.HasPrefix(call, "sync ") {
+					syncs++
+					assert.Contains(t, call, "--extra-pip-args="+testCase.expected+"--dry-run ")
+				}
+			}
+			assert.Equal(t, 3, syncs)
+		})
+	}
+}
+
+func TestPipenvVenvsHome(t *testing.T) {
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	defaultHome := filepath.Join(home, ".local", "share", "virtualenvs")
+	dataHome := filepath.Join("/data", "virtualenvs")
+	if runtime.GOOS == "windows" {
+		defaultHome = filepath.Join(home, ".virtualenvs")
+		dataHome = defaultHome
+	}
+	t.Setenv("VENVS", "/venvs")
+	for _, testCase := range []struct{ workonHome, xdgDataHome, expected string }{
+		{expected: defaultHome},
+		{xdgDataHome: "/data", expected: dataHome},
+		{workonHome: "/venvs", xdgDataHome: "/data", expected: "/venvs"},
+		{workonHome: "~/venvs", expected: home + "/venvs"},
+		{workonHome: "$VENVS/mine", expected: "/venvs/mine"},
+	} {
+		t.Setenv("WORKON_HOME", testCase.workonHome)
+		t.Setenv("XDG_DATA_HOME", testCase.xdgDataHome)
+		assert.Equal(t, testCase.expected, pipenvVenvsHome(os.Getenv), testCase)
+	}
+}
+
+func TestParsePipenvDotenv(t *testing.T) {
+	t.Setenv("FROM_SHELL", "shell")
+	t.Setenv("BOTH", "shell")
+	unsetEnvForTest(t, "MISSING")
+	// The expected values are the ones pipenv itself reads.
+	for _, testCase := range []struct {
+		name, content string
+		expected      map[string]string
+	}{
+		{"empty", "", map[string]string{}},
+		{"hash and dollar", `A=ab#cd$1ef`, map[string]string{"A": "ab#cd$1ef"}},
+		{"hash and dollar in quotes", "A=\"ab #cd$1ef\"\nB='ab #cd$1ef'", map[string]string{"A": "ab #cd$1ef", "B": "ab #cd$1ef"}},
+		{"comments", "# note\nA=1 # note\n  B=2\t#note\nC= # note\nD=\"x\" # note\nE=#1", map[string]string{"A": "1", "B": "2", "C": "", "D": "x", "E": "#1"}},
+		{"spaces", "A = 1 2 \r\nB=\" x \"\r\nC=   \n'D'=4", map[string]string{"A": "1 2", "B": " x ", "C": "", "D": "4"}},
+		{"export", "export A=1\nexport=2", map[string]string{"A": "1", "export": "2"}},
+		{"several lines", "A=\"1\n2\"\nB=3", map[string]string{"A": "1\n2", "B": "3"}},
+		{"escapes", `A=a\nb` + "\n" + `B="a\nb\"\\"` + "\n" + `C='a\nb\''`, map[string]string{"A": `a\nb`, "B": "a\nb\"\\", "C": `a\nb'`}},
+		{"variables", "BOTH=dotenv\nA=${FROM_SHELL}-${BOTH}-${MISSING}-${MISSING:-default}-$BOTH", map[string]string{"BOTH": "dotenv", "A": "shell-dotenv--default-$BOTH"}},
+		{"last one wins", "A=1\nA=2", map[string]string{"A": "2"}},
+		{"invalid lines", "A\nB C=1\nD=\"open\nE='x' y\nF=1", map[string]string{"F": "1"}},
+		{"byte order mark", "\ufeffA=1", map[string]string{"A": "1"}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			assert.Equal(t, testCase.expected, parsePipenvDotenv(testCase.content))
+		})
+	}
+}
+
+func TestIsolatePipenvEnvironmentDotenv(t *testing.T) {
+	unsetEnvForTest(t, pythonPycachePrefixEnv)
+	t.Setenv("PIPENV_DONT_LOAD_ENV", "")
+	t.Setenv("PIPENV_DOTENV_LOCATION", "")
+	// The .env variables reach pipenv, but can't move its files out of the temp dir.
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile(".env", []byte("GIT_TOKEN=from#dotenv$1\nPIP_TARGET=/home/user/target\nWORKON_HOME=/home/user/.virtualenvs\n"+
+		"PIPENV_CACHE_DIR=/home/user/.cache/pipenv\nPIPENV_CUSTOM_VENV_NAME=../../venv\nTMPDIR=/home/user/tmp\nPIPENV_SKIP_LOCK=1\nPIPENV_QUIET=1\nPIPENV_PIPFILE=/home/user/Pipfile\n"), 0600))
+	t.Setenv("GIT_TOKEN", "from-shell")
+	absWorkDir, err := filepath.Abs(".")
+	require.NoError(t, err)
+
+	isolate := func() map[string]string {
+		environment, err := pipenvCurationEnvironment(pipfileFile)
+		require.NoError(t, err)
+		environment, err = isolatePipenvEnvironment(environment)
+		require.NoError(t, err)
+		values := map[string]string{}
+		for _, entry := range environment {
+			name, value, _ := strings.Cut(entry, "=")
+			values[name] = value
+		}
+		return values
+	}
+
+	values := isolate()
+	assert.Equal(t, "from#dotenv$1", values["GIT_TOKEN"], ".env wins over the shell, as in pipenv")
+	assert.Equal(t, filepath.Join(absWorkDir, pipfileFile), values["PIPENV_PIPFILE"])
+	assert.Equal(t, filepath.Join(absWorkDir, pipenvVenvsDirName), values["WORKON_HOME"])
+	assert.Equal(t, filepath.Join(absWorkDir, pipenvCurationCacheDirName), values["PIPENV_CACHE_DIR"])
+	assert.Equal(t, filepath.Join(absWorkDir, curationPipTempDirName), values["TMPDIR"])
+	assert.NotContains(t, values, "PIP_TARGET")
+	assert.NotContains(t, values, "PIPENV_SKIP_LOCK")
+	assert.NotContains(t, values, "PIPENV_CUSTOM_VENV_NAME")
+	assert.NotContains(t, values, "PIPENV_QUIET")
+	assert.NotContains(t, values, pythonPycachePrefixEnv, "only moved when the user set it")
+
+	t.Setenv("PIPENV_DONT_LOAD_ENV", "1")
+	assert.Equal(t, "from-shell", isolate()["GIT_TOKEN"], "the user turned .env off")
+}
+
+// writeDryRunFakePipenv puts a fake pipenv on PATH. It records its calls in stateDir,
+// and takes the results of 'verify', 'lock' and 'sync' from files there.
+func writeDryRunFakePipenv(t *testing.T) (stateDir string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake pipenv of the dry-run tests is a shell script")
+	}
+	stateDir = t.TempDir()
+	t.Setenv("FAKE_PIPENV_DIR", stateDir)
+	writeFakeExecutable(t, t.TempDir(), "pipenv", `#!/bin/sh
+D="$FAKE_PIPENV_DIR"
+echo "$*" >> "$D/calls.txt"
+case "$1" in
+  --version) echo 'pipenv, version 2023.7.4' ;;
+  verify)
+    [ -f "$D/lock-format-pylock" ] && [ -f pylock.toml ] && exit 0
+    exit "$(cat "$D/verify-exit" 2>/dev/null || echo 0)" ;;
+  lock)
+    cp Pipfile "$D/pipfile-at-lock"
+    [ -f "$D/lock-writes-pylock" ] && echo 'lock-version = "1.0"' > pylock.toml
+    [ -f "$D/relocked.json" ] && cp "$D/relocked.json" Pipfile.lock && echo 0 > "$D/verify-exit"
+    exit 0 ;;
+  sync)
+    n=$(grep -c '^sync' "$D/calls.txt")
+    cp Pipfile.lock "$D/synced-lock-$n.json"
+    for f in pylock*.toml; do [ -f "$f" ] && echo "$f" >> "$D/pylock-at-sync.txt"; done
+    env > "$D/env-$n.txt"
+    [ -f "$D/sync-error" ] && cat "$D/sync-error" && exit 1
+    for a in "$@"; do case "$a" in --extra-pip-args=*) report="${a##* --report }" ;; esac; done
+    if [ -f "$D/report-$n.json" ]; then cp "$D/report-$n.json" "$report"; fi ;;
+esac
+`, "")
+	return
+}
+
+func writeTestReport(t *testing.T, path string, report pypiReport) {
+	t.Helper()
+	content, err := json.Marshal(report)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, content, 0600))
+}
+
+// setupPipenvDryRunProject writes the project and a report for each sync: packages, dev-packages, git and local.
+func setupPipenvDryRunProject(t *testing.T, stateDir string, withLock bool) {
+	t.Helper()
+	t.Setenv("PIPENV_EXTRA_PIP_ARGS", "")
+	t.Setenv("PIPENV_DONT_LOAD_ENV", "")
+	t.Setenv("PIPENV_DOTENV_LOCATION", "")
+	t.Chdir(t.TempDir())
+	require.NoError(t, os.WriteFile(pipfileFile, []byte(testPipenvPipfile), 0600))
+	if withLock {
+		require.NoError(t, os.WriteFile(pipfileLockFile, []byte(testPipenvUserLock), 0600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(stateDir, "relocked.json"), []byte(testPipenvUserLock), 0600))
+	requests := testCurationReportInfo("requests", "2.32.3", "requests-2.32.3-py3-none-any.whl")
+	writeTestReport(t, filepath.Join(stateDir, "report-1.json"), testPipenvReport(requests))
+	writeTestReport(t, filepath.Join(stateDir, "report-2.json"), testPipenvReport(requests, testCurationReportInfo("pytest", "8.3.4", "pytest-8.3.4-py3-none-any.whl")))
+	writeTestReport(t, filepath.Join(stateDir, "report-3.json"), testPipenvReport(
+		pypiReportInfo{DownloadInfo: pypiDownloadInfo{Url: "git+https://github.com/benjaminp/six.git"}, MetaData: pypiMetaData{Name: "six", Version: "1.16.0"}, Requested: true},
+		pypiReportInfo{DownloadInfo: pypiDownloadInfo{Url: "file:///project/mylib", DirInfo: &struct{}{}}, MetaData: pypiMetaData{Name: "mylib", Version: "0.1.0"}, Requested: true},
+	))
+}
+
+func runTestPipenvCuration(t *testing.T) error {
+	t.Helper()
+	server := &config.ServerDetails{ArtifactoryUrl: "https://rt.example.com/artifactory/", User: "user", Password: testPipenvPassword}
+	return runPipenvInstallFromRemoteRegistry(server, "repo", true)
+}
+
+func readStateFile(t *testing.T, stateDir, name string) string {
+	t.Helper()
+	return readStateFileAt(t, filepath.Join(stateDir, name))
+}
+
+// pipenvCalls returns the pipenv calls, without 'pipenv --version'.
+func pipenvCalls(t *testing.T, stateDir string) (calls []string) {
+	for _, call := range strings.Split(strings.TrimSpace(readStateFile(t, stateDir, "calls.txt")), "\n") {
+		if call != "--version" {
+			calls = append(calls, call)
+		}
+	}
+	return
+}
+
+func TestPipenvCurationDryRunUpToDateLock(t *testing.T) {
+	stateDir := writeDryRunFakePipenv(t)
+	setupPipenvDryRunProject(t, stateDir, true)
+	t.Setenv("VIRTUAL_ENV", "/home/user/venv")
+	t.Setenv("PIP_TARGET", "/home/user/target")
+
+	require.NoError(t, runTestPipenvCuration(t))
+
+	assert.Equal(t, []string{
+		"verify",
+		"sync --categories packages --extra-pip-args=--dry-run --no-cache-dir --src=.jfrog-pipenv-src --ignore-installed --report jfrog-pipenv-report-0-default.json",
+		"sync --categories dev-packages --extra-pip-args=--dry-run --no-cache-dir --src=.jfrog-pipenv-src --ignore-installed --report jfrog-pipenv-report-0-develop.json",
+		"sync --categories packages --extra-pip-args=--dry-run --no-cache-dir --src=.jfrog-pipenv-src --ignore-installed --report jfrog-pipenv-report-1-default.json",
+	}, pipenvCalls(t, stateDir), "an up-to-date lock is not locked again")
+	assert.NotContains(t, readStateFile(t, stateDir, "calls.txt"), testPipenvPassword)
+
+	// The temp locks have only the curation source, and no hashes or index names.
+	indexLock := readTestLock(t, readStateFile(t, stateDir, "synced-lock-1.json"))
+	assert.Equal(t, []any{map[string]any{"name": pipenvCurationSourceName, "url": testPipenvCurationURL, "verify_ssl": true}},
+		indexLock.section(pipenvLockMetaKey)["sources"])
+	assert.ElementsMatch(t, []string{"requests", "colorama"}, keysOf(indexLock.section("default")))
+	assert.NotContains(t, readStateFile(t, stateDir, "synced-lock-1.json"), "hashes")
+	assert.NotContains(t, readStateFile(t, stateDir, "synced-lock-1.json"), `"index"`)
+	directLock := readTestLock(t, readStateFile(t, stateDir, "synced-lock-3.json"))
+	assert.ElementsMatch(t, []string{"six", "mylib"}, keysOf(directLock.section("default")))
+
+	// The user's venv and pip install location aren't passed to pipenv.
+	syncEnv := readStateFile(t, stateDir, "env-1.txt")
+	assert.Contains(t, syncEnv, "PIPENV_IGNORE_VIRTUALENVS=1")
+	assert.Contains(t, syncEnv, "PIPENV_DONT_LOAD_ENV=1")
+	assert.Contains(t, syncEnv, "PIP_NO_CACHE_DIR=1")
+	assert.NotContains(t, syncEnv, "VIRTUAL_ENV=")
+	assert.NotContains(t, syncEnv, "PIP_TARGET=")
+
+	// The merged report has each package once.
+	var merged pypiReport
+	require.NoError(t, json.Unmarshal([]byte(readStateFileAt(t, pythonReportFile)), &merged))
+	var names []string
+	for _, info := range merged.Install {
+		names = append(names, info.MetaData.Name)
+	}
+	assert.Equal(t, []string{"requests", "pytest", "six", "mylib"}, names)
+	assert.Equal(t, testPipReportEnvironment, merged.Environment)
+
+	_, graph, direct := buildPipDependencyGraphFromReport(&merged, false)
+	assert.Len(t, graph, 4)
+	assert.ElementsMatch(t, []string{"requests:2.32.3", "pytest:8.3.4", "six:1.16.0", "mylib:0.1.0"}, direct)
+
+	// The user's Pipfile.lock is restored.
+	packages, err := readPipfileLockPackages()
+	require.NoError(t, err)
+	assert.Len(t, packages, 3, "the index packages: requests, colorama and pytest")
+}
+
+func readStateFileAt(t *testing.T, path string) string {
+	t.Helper()
+	content, err := os.ReadFile(path) // #nosec G304 -- test file
+	require.NoError(t, err)
+	return string(content)
+}
+
+func TestPipenvCurationDryRunStaleLock(t *testing.T) {
+	stateDir := writeDryRunFakePipenv(t)
+	setupPipenvDryRunProject(t, stateDir, true)
+	require.NoError(t, os.WriteFile(filepath.Join(stateDir, "verify-exit"), []byte("1"), 0600))
+	relocked := strings.ReplaceAll(testPipenvUserLock, "2.32.3", "2.32.4")
+	require.NotEqual(t, testPipenvUserLock, relocked)
+	require.NoError(t, os.WriteFile(filepath.Join(stateDir, "relocked.json"), []byte(relocked), 0600))
+	requests := testCurationReportInfo("requests", "2.32.4", "requests-2.32.4-py3-none-any.whl")
+	writeTestReport(t, filepath.Join(stateDir, "report-1.json"), testPipenvReport(requests))
+	writeTestReport(t, filepath.Join(stateDir, "report-2.json"), testPipenvReport(requests, testCurationReportInfo("pytest", "8.3.4", "pytest-8.3.4-py3-none-any.whl")))
+
+	require.NoError(t, runTestPipenvCuration(t))
+
+	calls := pipenvCalls(t, stateDir)
+	require.GreaterOrEqual(t, len(calls), 2)
+	assert.Equal(t, []string{"verify", "lock"}, calls[:2], "a stale lock is verified, then locked again")
+	syncedLock := readStateFile(t, stateDir, "synced-lock-1.json")
+	assert.Contains(t, syncedLock, "==2.32.4", "the new lock is audited")
+	assert.NotContains(t, syncedLock, "==2.32.3", "the old lock isn't audited")
+	assert.Contains(t, readStateFileAt(t, pipfileLockFile), "==2.32.4", "the download URLs are found with the new lock")
+	assert.Contains(t, readStateFile(t, stateDir, "pipfile-at-lock"), "/api/curation/audit/api/pypi/repo/simple",
+		"the lock runs after the Pipfile source points at curation")
+	graph, direct, err := getPipenvCurationDependencies()
+	require.NoError(t, err)
+	assert.Contains(t, graph, "requests:2.32.4")
+	assert.NotContains(t, graph, "requests:2.32.3")
+	assert.Contains(t, direct, "requests:2.32.4")
+}
+
+func TestGetPipenvCurationDependenciesOrder(t *testing.T) {
+	t.Chdir(t.TempDir())
+	requests := testCurationReportInfo("requests", "2.19.1", "requests-2.19.1-py3-none-any.whl")
+	requests.Requested = true
+	requests.MetaData.RequiresDist = []string{"urllib3", "ruamel.yaml.clib", "chardet", "ruamel.yaml", "certifi"}
+	installed := []pypiReportInfo{requests}
+	for _, name := range requests.MetaData.RequiresDist {
+		installed = append(installed, testCurationReportInfo(name, "1.0", name+"-1.0-py3-none-any.whl"))
+	}
+	writeTestReport(t, pythonReportFile, testPipenvReport(installed...))
+
+	graph, direct, err := getPipenvCurationDependencies()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"requests:2.19.1"}, direct)
+	assert.Equal(t, []string{"certifi:1.0", "chardet:1.0", "ruamel.yaml:1.0", "ruamel.yaml.clib:1.0", "urllib3:1.0"}, graph["requests:2.19.1"],
+		"sorted by package name, as 'pipenv graph' does")
+}
+
+func TestPipenvCurationDryRunReadOnlyLock(t *testing.T) {
+	stateDir := writeDryRunFakePipenv(t)
+	setupPipenvDryRunProject(t, stateDir, true)
+	require.NoError(t, os.Chmod(pipfileLockFile, 0400))
+
+	require.NoError(t, runTestPipenvCuration(t))
+	assert.FileExists(t, pythonReportFile)
+}
+
+func TestPipenvCurationDryRunNoLock(t *testing.T) {
+	stateDir := writeDryRunFakePipenv(t)
+	setupPipenvDryRunProject(t, stateDir, false)
+
+	require.NoError(t, runTestPipenvCuration(t))
+
+	calls := pipenvCalls(t, stateDir)
+	require.NotEmpty(t, calls)
+	assert.Equal(t, "lock", calls[0], "with no lock there is nothing to verify")
+	assert.FileExists(t, pythonReportFile)
+}
+
+func TestPipenvCurationDryRunHiddenVersionInUpToDateLock(t *testing.T) {
+	// The lock isn't resolved again, so 'pipenv sync' is the first to fail on a version that curation hides.
+	stateDir := writeDryRunFakePipenv(t)
+	setupPipenvDryRunProject(t, stateDir, true)
+	require.NoError(t, os.WriteFile(filepath.Join(stateDir, "sync-error"), []byte(
+		"ERROR: Could not find a version that satisfies the requirement requests==2.32.3 (from versions: 2.31.0)\n"+
+			"ERROR: No matching distribution found for requests==2.32.3\n"), 0600))
+
+	var cvsErr *CvsBlockedError
+	require.ErrorAs(t, runTestPipenvCuration(t), &cvsErr)
+	require.Len(t, cvsErr.Packages, 1)
+	assert.Equal(t, "requests", cvsErr.Packages[0].Name)
+	assert.Equal(t, "2.32.3", cvsErr.Packages[0].Version)
+	calls := pipenvCalls(t, stateDir)
+	require.Len(t, calls, 2)
+	assert.Equal(t, "verify", calls[0])
+	assert.True(t, strings.HasPrefix(calls[1], "sync "), calls[1])
+}
+
+func TestPipenvCurationDryRunNoReportFails(t *testing.T) {
+	// pipenv can succeed without writing a report, e.g. on a dropped connection.
+	stateDir := writeDryRunFakePipenv(t)
+	setupPipenvDryRunProject(t, stateDir, true)
+	require.NoError(t, os.Remove(filepath.Join(stateDir, "report-2.json")))
+
+	err := runTestPipenvCuration(t)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "'pipenv sync' ended without a pip report")
+	assert.NoFileExists(t, pythonReportFile)
+}
+
+func TestPipenvCurationDryRunIgnoresOldReport(t *testing.T) {
+	// The project has a file with the report's name, and pipenv doesn't write a new one.
+	stateDir := writeDryRunFakePipenv(t)
+	setupPipenvDryRunProject(t, stateDir, true)
+	require.NoError(t, os.Rename(filepath.Join(stateDir, "report-1.json"), pipenvReportFilePrefix+"-0-default.json"))
+
+	err := runTestPipenvCuration(t)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "'pipenv sync' ended without a pip report")
+	assert.NoFileExists(t, pythonReportFile)
+}
+
+func TestPipenvCurationDryRunExcludedSection(t *testing.T) {
+	const windowsOnlyDev = `{
+    "default": {"requests": {"hashes": ["sha256:aaa"], "version": "==2.32.3"}},
+    "develop": {"pywin32": {"hashes": ["sha256:bbb"], "markers": "sys_platform == 'win32' and python_version >= '3.8'", "version": "==308"}}
+}`
+	const windowsOnlyGit = `{
+    "default": {"requests": {"hashes": ["sha256:aaa"], "version": "==2.32.3"}},
+    "develop": {"six": {"git": "https://github.com/benjaminp/six.git", "markers": "sys_platform == 'win32'", "ref": "65486e4"}}
+}`
+	const windowsOnlyProject = `{"default": {"pywin32": {"hashes": ["sha256:bbb"], "markers": "sys_platform == 'win32'", "version": "==308"}}, "develop": {}}`
+	const oneApplies = `{
+    "default": {"requests": {"hashes": ["sha256:aaa"], "version": "==2.32.3"}},
+    "develop": {"pywin32": {"hashes": ["sha256:bbb"], "markers": "sys_platform == 'win32'", "version": "==308"}, "pytest": {"hashes": ["sha256:ccc"], "version": "==8.3.4"}}
+}`
+	testCases := []struct {
+		name, lock, venv, sysPlatform string
+		expected                      []string
+		fails                         bool
+	}{
+		{name: "dev packages", lock: windowsOnlyDev, venv: ".jfrog/project-abc", sysPlatform: "linux", expected: []string{"requests"}},
+		{name: "dev packages, venv in the project", lock: windowsOnlyDev, venv: ".venv", sysPlatform: "linux", expected: []string{"requests"}},
+		{name: "git package", lock: windowsOnlyGit, venv: ".jfrog/project-abc", sysPlatform: "linux", expected: []string{"requests"}},
+		{name: "all packages", lock: windowsOnlyProject, venv: ".jfrog/project-abc", sysPlatform: "linux"},
+		{name: "not excluded here", lock: windowsOnlyDev, venv: ".jfrog/project-abc", sysPlatform: "win32", fails: true},
+		{name: "git package not excluded here", lock: windowsOnlyGit, venv: ".jfrog/project-abc", sysPlatform: "win32", fails: true},
+		{name: "one package applies", lock: oneApplies, venv: ".jfrog/project-abc", sysPlatform: "linux", fails: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := writeDryRunFakePipenv(t)
+			setupPipenvDryRunProject(t, stateDir, true)
+			require.NoError(t, os.WriteFile(pipfileLockFile, []byte(tc.lock), 0600))
+			for _, report := range []string{"report-1.json", "report-2.json", "report-3.json"} {
+				require.NoError(t, os.Remove(filepath.Join(stateDir, report)))
+			}
+			if tc.lock != windowsOnlyProject {
+				writeTestReport(t, filepath.Join(stateDir, "report-1.json"), testPipenvReport(testCurationReportInfo("requests", "2.32.3", "requests-2.32.3-py3-none-any.whl")))
+			}
+			binDir := filepath.Join(filepath.FromSlash(tc.venv), "bin")
+			require.NoError(t, os.MkdirAll(binDir, 0700))
+			writeFakeVenvPython(t, binDir, pypiReport{Environment: map[string]string{"sys_platform": tc.sysPlatform, "python_version": "3.13"}})
+
+			err := runTestPipenvCuration(t)
+			if tc.fails {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "'pipenv sync' ended without a pip report")
+				return
+			}
+			require.NoError(t, err)
+			report, err := readPipReportIfExists()
+			require.NoError(t, err)
+			var names []string
+			for _, info := range report.Install {
+				names = append(names, info.MetaData.Name)
+			}
+			assert.Equal(t, tc.expected, names)
+		})
+	}
+}
+
+// writeFakeVenvPython writes a Python that prints the given venv report.
+func writeFakeVenvPython(t *testing.T, binDir string, report pypiReport) {
+	t.Helper()
+	content, err := json.Marshal(report)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(binDir, "python"), []byte("#!/bin/sh\ncat <<'EOF'\n"+string(content)+"\nEOF\n"), 0755))
+}
+
+func TestPipenvCurationDryRunPackageAlreadyInVenv(t *testing.T) {
+	// pipenv doesn't pass a package to pip if the new venv already has the locked version, e.g. pip.
+	const lockWithPip = `{"default": {"pip-tools": {"hashes": ["sha256:aaa"], "version": "==7.5.2"}, "pip": {"hashes": ["sha256:bbb"], "version": "==26.3.1"}}, "develop": {}}`
+	const lockOnlyPip = `{"default": {"pip": {"hashes": ["sha256:bbb"], "version": "==26.3.1"}}, "develop": {}}`
+	testCases := []struct {
+		name, lock, venvPipVersion string
+		expected                   []string
+		expectedError              string
+	}{
+		{name: "with other packages", lock: lockWithPip, venvPipVersion: "26.3.1", expected: []string{"pip-tools:7.5.2", "pip:26.3.1"}},
+		{name: "only pip", lock: lockOnlyPip, venvPipVersion: "26.3.1", expected: []string{"pip:26.3.1"}},
+		{name: "another version", lock: lockWithPip, venvPipVersion: "25.0", expectedError: "locked packages missing from the resolved dependencies: pip"},
+		{name: "only pip, another version", lock: lockOnlyPip, venvPipVersion: "25.0", expectedError: "'pipenv sync' ended without a pip report"},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			stateDir := writeDryRunFakePipenv(t)
+			setupPipenvDryRunProject(t, stateDir, true)
+			require.NoError(t, os.WriteFile(pipfileLockFile, []byte(tc.lock), 0600))
+			require.NoError(t, os.Remove(filepath.Join(stateDir, "report-1.json")))
+			if tc.lock == lockWithPip {
+				pipTools := testCurationReportInfo("pip-tools", "7.5.2", "pip_tools-7.5.2-py3-none-any.whl")
+				pipTools.MetaData.RequiresDist = []string{"pip>=22.2"}
+				pipTools.Requested = true
+				writeTestReport(t, filepath.Join(stateDir, "report-1.json"), testPipenvReport(pipTools))
+			}
+			binDir := filepath.Join(pipenvVenvsDirName, "project-abc", "bin")
+			require.NoError(t, os.MkdirAll(binDir, 0700))
+			writeFakeVenvPython(t, binDir, testPipenvReport(pypiReportInfo{MetaData: pypiMetaData{Name: "pip", Version: tc.venvPipVersion}}))
+
+			err := runTestPipenvCuration(t)
+			if tc.expectedError != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tc.expectedError)
+				return
+			}
+			require.NoError(t, err)
+			graph, direct, err := getPipenvCurationDependencies()
+			require.NoError(t, err)
+			assert.ElementsMatch(t, tc.expected, maps.Keys(graph))
+			assert.Equal(t, tc.expected[:1], direct)
+			if tc.lock == lockWithPip {
+				assert.Equal(t, []string{"pip:26.3.1"}, graph["pip-tools:7.5.2"], "pip stays under the package that needs it")
+			}
+		})
+	}
+}
+
+func TestPipenvVenvReportScript(t *testing.T) {
+	// The script gives the same marker keys as pip's report, on a real Python.
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 isn't installed")
+	}
+	output, err := exec.Command(python, "-I", "-c", pipenvVenvReportScript).Output()
+	require.NoError(t, err)
+	report := pypiReport{}
+	require.NoError(t, json.Unmarshal(output, &report))
+	assert.ElementsMatch(t, []string{"implementation_name", "implementation_version", "os_name", "platform_machine", "platform_python_implementation",
+		"platform_release", "platform_system", "platform_version", "python_full_version", "python_version", "sys_platform"}, maps.Keys(report.Environment))
+	windowsOnly := map[string]any{"markers": "sys_platform == 'win32'"}
+	assert.Equal(t, runtime.GOOS != "windows", isPipenvEntryExcluded(windowsOnly, report.Environment))
+
+	// PyPy's own version isn't the Python version it supports.
+	for implementationVersion, expected := range map[string]string{"(7, 3, 19, 'final', 0)": "7.3.19", "(3, 13, 0, 'alpha', 2)": "3.13.0a2"} {
+		output, err = exec.Command(python, "-I", "-c", "import sys; sys.implementation.version = "+implementationVersion+"\n"+pipenvVenvReportScript).Output() // #nosec G204 -- fixed test values
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(output, &report))
+		assert.Equal(t, expected, report.Environment["implementation_version"])
+	}
+}
+
+func TestPipenvCurationDryRunMissingPackageFails(t *testing.T) {
+	stateDir := writeDryRunFakePipenv(t)
+	setupPipenvDryRunProject(t, stateDir, true)
+	writeTestReport(t, filepath.Join(stateDir, "report-2.json"), testPipenvReport())
+
+	err := runTestPipenvCuration(t)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "locked packages missing from the resolved dependencies: ")
+	assert.Contains(t, err.Error(), "pytest")
+	assert.NotContains(t, err.Error(), "colorama", "a package its markers exclude here is not missing")
+}
+
+func TestPipenvCurationDryRunIgnoresPylock(t *testing.T) {
+	// With lock_format = "both", pipenv would use pylock.toml, which skips curation.
+	for name, stale := range map[string]bool{"up-to-date lock": false, "stale lock, pylock written again": true} {
+		t.Run(name, func(t *testing.T) {
+			stateDir := writeDryRunFakePipenv(t)
+			setupPipenvDryRunProject(t, stateDir, true)
+			for _, pylock := range []string{"pylock.toml", "pylock.dev.toml"} {
+				require.NoError(t, os.WriteFile(pylock, []byte("lock-version = \"1.0\"\n"), 0600))
+			}
+			if stale {
+				require.NoError(t, os.WriteFile(filepath.Join(stateDir, "verify-exit"), []byte("1"), 0600))
+				require.NoError(t, os.WriteFile(filepath.Join(stateDir, "lock-writes-pylock"), nil, 0600))
+			}
+			require.NoError(t, runTestPipenvCuration(t))
+			assert.NoFileExists(t, filepath.Join(stateDir, "pylock-at-sync.txt"))
+			assert.FileExists(t, pythonReportFile)
+		})
+	}
+}
+
+func TestPipenvCurationDryRunPylockOnlyFails(t *testing.T) {
+	// With lock_format = "pylock", 'pipenv lock' writes no Pipfile.lock.
+	stateDir := writeDryRunFakePipenv(t)
+	setupPipenvDryRunProject(t, stateDir, false)
+	require.NoError(t, os.Remove(filepath.Join(stateDir, "relocked.json")))
+	require.NoError(t, os.WriteFile(filepath.Join(stateDir, "lock-writes-pylock"), nil, 0600))
+
+	err := runTestPipenvCuration(t)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "pipenv: Pipfile.lock is unexpectedly missing after 'pipenv lock' completed successfully")
+	assert.Equal(t, []string{"lock"}, pipenvCalls(t, stateDir), "nothing is synced")
+}
+
+func TestPipenvCurationDryRunPylockWithOldPipfileLockFails(t *testing.T) {
+	// With lock_format = "pylock", an old Pipfile.lock is never updated, so it must not be audited.
+	for name, withPylock := range map[string]bool{"no pylock yet": false, "up-to-date pylock": true} {
+		t.Run(name, func(t *testing.T) {
+			stateDir := writeDryRunFakePipenv(t)
+			setupPipenvDryRunProject(t, stateDir, true)
+			require.NoError(t, os.Remove(filepath.Join(stateDir, "relocked.json")))
+			require.NoError(t, os.WriteFile(filepath.Join(stateDir, "verify-exit"), []byte("1"), 0600))
+			for _, flag := range []string{"lock-format-pylock", "lock-writes-pylock"} {
+				require.NoError(t, os.WriteFile(filepath.Join(stateDir, flag), nil, 0600))
+			}
+			if withPylock {
+				require.NoError(t, os.WriteFile("pylock.toml", []byte("lock-version = \"1.0\"\n"), 0600))
+			}
+
+			err := runTestPipenvCuration(t)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "pipenv: Pipfile.lock is still out of date after 'pipenv lock' completed successfully")
+			assert.Equal(t, []string{"verify", "lock", "verify"}, pipenvCalls(t, stateDir), "nothing is synced")
+		})
+	}
 }
 
 func TestParsePipfileLockPackages(t *testing.T) {
@@ -3958,7 +5019,7 @@ func TestPipGraphKeyMatchesPipdeptree(t *testing.T) {
 func TestCleanupTempDirOnInterrupt(t *testing.T) {
 	assert.True(t, cleanupTempDirOnInterrupt(techutils.Pip, true))
 	assert.True(t, cleanupTempDirOnInterrupt(techutils.Poetry, true))
-	assert.False(t, cleanupTempDirOnInterrupt(techutils.Pipenv, true))
+	assert.True(t, cleanupTempDirOnInterrupt(techutils.Pipenv, true))
 	assert.False(t, cleanupTempDirOnInterrupt(techutils.Pip, false))
 }
 

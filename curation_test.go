@@ -763,6 +763,60 @@ func TestPipenvCurationAudit(t *testing.T) {
 	}
 }
 
+// TestPipenvCurationAuditDryRun runs 'jf ca' with the real pipenv against a mock server.
+// The project has no Pipfile.lock, and one of its packages is blocked.
+func TestPipenvCurationAuditDryRun(t *testing.T) {
+	integration.InitCurationTest(t)
+	const repo = "pypi-curation"
+	tempDirPath, cleanUp := securityTestUtils.CreateTestProjectEnvAndChdir(t, filepath.Join(filepath.FromSlash(securityTests.GetTestResourcesPath()), "projects", "package-managers", "python", "pipenv", "pipenv-curation-dry-run-project"))
+	defer cleanUp()
+
+	t.Setenv("PIP_CONFIG_FILE", filepath.Join(t.TempDir(), "nonexistent-pip.conf"))
+
+	blockedURL := "/api/pypi/" + repo + "/packages/pexpect-4.8.0-py2.py3-none-any.whl"
+	expectedRequest := map[string]bool{blockedURL: false}
+	requestToFail := map[string]bool{blockedURL: false}
+	serverMock, config := uvCurationServer(t, expectedRequest, requestToFail)
+	defer serverMock.Close()
+	// uvCurationServer has only the curation path, so serve the regular index here too.
+	uvHandler := serverMock.Config.Handler
+	serverMock.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.RequestURI, "/api/pypi/"+repo+"/simple/") {
+			r.RequestURI = "/api/curation/audit" + r.RequestURI
+		}
+		uvHandler.ServeHTTP(w, r)
+	})
+
+	cleanUpHome := integration.UseTestHomeWithDefaultXrayConfig(t)
+	defer cleanUpHome()
+
+	config.User = "admin"
+	config.Password = "password"
+	config.ServerId = "test"
+	config.XrayUrl = config.Url
+	configCmd := commonCommands.NewConfigCommand(commonCommands.AddOrEdit, config.ServerId).SetDetails(config).SetUseBasicAuthOnly(true).SetInteractive(false).SetMakeDefault(true)
+	assert.NoError(t, configCmd.Run())
+
+	rewritePipfileSourceURL(t, filepath.Join(tempDirPath, "Pipfile"), config.ArtifactoryUrl+"api/pypi/"+repo+"/simple")
+
+	localXrayCli := securityTests.PlatformCli.WithoutCredentials()
+	workingDirsFlag := fmt.Sprintf("--working-dirs=%s", tempDirPath)
+	output := localXrayCli.RunCliCmdWithOutput(t, "curation-audit", "--format="+string(format.Json), workingDirsFlag)
+
+	expectedResp := getUvCurationExpectedResponse(config, repo)
+	expectedResp[0].PkgType = "pipenv"
+	var got []curation.PackageStatus
+	bracketIndex := strings.Index(output, "[")
+	require.Less(t, 0, bracketIndex, "Unexpected Curation output with missing '['")
+	err := json.Unmarshal([]byte(output[bracketIndex:]), &got)
+	assert.NoError(t, err)
+	assert.Equal(t, expectedResp, got)
+	for k, v := range expectedRequest {
+		assert.Truef(t, v, "didn't receive expected HEAD request for package url %s", k)
+	}
+	assert.NoFileExists(t, filepath.Join(tempDirPath, "Pipfile.lock"), "the lock is made in jf's temp copy, not in the project")
+}
+
 // rewritePipfileSourceURL points the fixture's placeholder [[source]] url at the mock.
 func rewritePipfileSourceURL(t *testing.T, pipfilePath, newURL string) {
 	const placeholder = "http://replace-with-mock-server.invalid/api/pypi/pypi-curation/simple"
