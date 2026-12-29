@@ -59,7 +59,7 @@ func TestRunDefaultOutputIsATableNotJson(t *testing.T) {
 	assert.False(t, json.Valid(h.stdout.Bytes()), "the default output is not JSON")
 	for _, want := range []string{"ctx-prod", "ctx-staging", "ctx-dev", "ctx-dr", "TARGET", "SCAN", "UPLOAD", "REASON", "Links:",
 		"ok", "failed", "unreachable", "scan-error", "dial-timeout", "uploaded", "skipped",
-		"ok (partial)", "NOT MEASURED", "https://platform.example.com/ui/x?page_type=cbom", "Total"} {
+		"ok (partial)", "NOT MEASURED AREAS", "https://platform.example.com/ui/x?page_type=cbom", "Total"} {
 		assert.Contains(t, out, want)
 	}
 	for _, gone := range []string{"Not measured:", "Posture totals", "Result:", "FAILED", "Output directory", "hostnames", "Per-cluster scanner logs"} {
