@@ -158,7 +158,7 @@ func TestRunnerExitCodes(t *testing.T) {
 }
 
 func TestClassifyNotEntitledIsNeverSuccess(t *testing.T) {
-	ran, err := ClassifyCbomExitCode(NotEntitledExitCode, "cluster scan")
+	ran, err := ClassifyCbomExitCode(notEntitledExitCode, "cluster scan")
 	assert.False(t, ran)
 	assert.Error(t, err)
 }
@@ -334,7 +334,7 @@ func TestRunnerStartFailure(t *testing.T) {
 
 func TestCheckCbomAnalyzerManagerVersion(t *testing.T) {
 	// An empty pin means "not pinned": the default version is selected.
-	t.Setenv(JfrogCliAnalyzerManagerVersionEnvVariable, "")
+	t.Setenv(jfrogCliAnalyzerManagerVersionEnvVariable, "")
 	defaultVersion := GetAnalyzerManagerVersion()
 	testCases := []struct {
 		version string
@@ -359,9 +359,9 @@ func TestCheckCbomAnalyzerManagerVersion(t *testing.T) {
 }
 
 func TestAnalyzerManagerVersionUsesPin(t *testing.T) {
-	t.Setenv(JfrogCliAnalyzerManagerVersionEnvVariable, "99.1.0")
+	t.Setenv(jfrogCliAnalyzerManagerVersionEnvVariable, "99.1.0")
 	assert.NoError(t, CheckCbomAnalyzerManagerVersion(GetAnalyzerManagerVersion()))
-	t.Setenv(JfrogCliAnalyzerManagerVersionEnvVariable, "")
+	t.Setenv(jfrogCliAnalyzerManagerVersionEnvVariable, "")
 }
 
 // captureLogger replaces the CLI logger with one that writes to a buffer, at the given level.

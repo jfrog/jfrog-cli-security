@@ -95,7 +95,7 @@ func (r *AnalyzerManagerRunner) Run(ctx context.Context, req AnalyzerManagerRunR
 	cmd.Stderr = output
 	// Do not let a descendant that keeps the output pipe open block the return after the scanner exited.
 	cmd.WaitDelay = grace
-	SetProcessGroupAttr(cmd)
+	setProcessGroupAttr(cmd)
 	if err = cmd.Start(); err != nil {
 		return -1, errorutils.CheckErrorf("failed to start the Analyzer Manager: %s", err.Error())
 	}
@@ -112,7 +112,7 @@ func (r *AnalyzerManagerRunner) Run(ctx context.Context, req AnalyzerManagerRunR
 		case waitErr = <-waitCh:
 		case <-time.After(grace):
 			log.Warn("The Analyzer Manager did not stop in time, terminating it")
-			KillProcessTree(cmd.Process)
+			killProcessTree(cmd.Process)
 			waitErr = <-waitCh
 		}
 	}
@@ -129,7 +129,7 @@ func interruptProcess(p *os.Process) {
 		return
 	}
 	if err := p.Signal(os.Interrupt); err != nil {
-		KillProcessTree(p)
+		killProcessTree(p)
 	}
 }
 
@@ -188,8 +188,8 @@ func buildEnv(serverDetails *config.ServerDetails) (env []string, err error) {
 		return nil, err
 	}
 	if serverDetails.AccessToken != "" {
-		delete(amEnv, JfUserEnvVariable)
-		delete(amEnv, JfPasswordEnvVariable)
+		delete(amEnv, jfUserEnvVariable)
+		delete(amEnv, jfPasswordEnvVariable)
 	}
 	for key, value := range amEnv {
 		if value != "" {
