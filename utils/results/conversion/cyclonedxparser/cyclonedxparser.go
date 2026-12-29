@@ -455,7 +455,7 @@ func getRelativePath(location *sarif.Location, target results.ScanTarget) (relat
 	return utils.GetRelativePath(sarifutils.GetLocationFileName(location), utils.ToURI(target.Target))
 }
 
-func (cdc *CmdResultsCycloneDxConverter) ParseCbom(_ *results.CbomScanResults) (err error) {
+func (cdc *CmdResultsCycloneDxConverter) ParseCryptoPosture(_ *results.CbomScanResults) (err error) {
 	// Not supported in CycloneDX
 	return
 }

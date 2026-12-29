@@ -71,8 +71,9 @@ type ResultsStreamFormatParser[T interface{}] interface {
 	ParseSbom(sbom *cyclonedx.BOM) error
 	ParseSbomLicenses(sbom *cyclonedx.BOM) error
 	ParseCVEs(enrichedSbom *cyclonedx.BOM, applicableScan ...[]*sarif.Run) error
-	// Parse the CBOM (cryptographic bill of materials) information of the current scan target
-	ParseCbom(cbom *results.CbomScanResults) error
+	// Parse the crypto posture (posture, classical risk and asset counts, upload) of the CBOM of the current scan target.
+	// ParseCbom is reserved for the assets of the CBOM document itself (results.CbomScanResults.Bom), like ParseSbom for the components.
+	ParseCryptoPosture(cbom *results.CbomScanResults) error
 	// Parse JAS content to the current scan target
 	ParseSecrets(secrets ...[]*sarif.Run) error
 	ParseServices(services ...[]*sarif.Run) error
@@ -135,7 +136,7 @@ func parseCommandResults[T interface{}](params ResultConvertParams, parser Resul
 			return
 		}
 		if params.IncludeCbom && targetScansResults.CbomResults != nil {
-			if err = parser.ParseCbom(targetScansResults.CbomResults); err != nil {
+			if err = parser.ParseCryptoPosture(targetScansResults.CbomResults); err != nil {
 				return
 			}
 		}
