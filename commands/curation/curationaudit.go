@@ -1367,6 +1367,9 @@ func (ca *CurationAuditCommand) auditTree(tech techutils.Technology, results map
 		}
 		return errorutils.CheckErrorf("found no dependencies for the audited project using '%v' as the package manager", tech.String())
 	}
+	if depTreeResult.FlatTree == nil {
+		depTreeResult.FlatTree = &xrayUtils.GraphNode{Id: "root"}
+	}
 	rtManager, serverDetails, err := ca.getRtManagerAndAuth(tech)
 	if err != nil {
 		return err
