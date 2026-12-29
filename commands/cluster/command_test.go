@@ -73,7 +73,7 @@ func (m *xrayMock) details() *config.ServerDetails {
 	return &config.ServerDetails{Url: "https://platform.example.com/", XrayUrl: m.srv.URL + "/"}
 }
 
-func (m *xrayMock) uploader(t *testing.T) *XrayUploader {
+func (m *xrayMock) uploader() *XrayUploader {
 	u := NewXrayUploader(m.details(), "")
 	u.backoff = time.Millisecond
 	return u
@@ -295,7 +295,7 @@ func TestRunOneClusterUploadsExactBytesAndPrintsOneJson(t *testing.T) {
 	xray := newXrayMock(t)
 	c := okCluster("prod")
 	h := newHarness(t, c)
-	require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader(t)))
+	require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader()))
 
 	posts := xray.posted()
 	require.Len(t, posts, 1)
@@ -335,7 +335,7 @@ func TestRunAllContextsUploadsEveryCluster(t *testing.T) {
 	xray := newXrayMock(t)
 	h := newHarness(t, okCluster("a"), okCluster("b"), okCluster("c"))
 	params := &Params{AllContexts: true, Include: []string{"a", "b", "c"}, Exclude: []string{"x"}}
-	require.NoError(t, h.run(context.Background(), params, xray.uploader(t)))
+	require.NoError(t, h.run(context.Background(), params, xray.uploader()))
 	args := strings.Join(h.runner.args, " ")
 	assert.Contains(t, args, "--all-contexts")
 	assert.Contains(t, args, "--include=a --include=b --include=c")
@@ -348,7 +348,7 @@ func TestRerunUploadsToTheSamePathSoItOverridesThePreviousArtifact(t *testing.T)
 	xray := newXrayMock(t)
 	for i := 0; i < 2; i++ {
 		h := newHarness(t, okCluster("prod"))
-		require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader(t)))
+		require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader()))
 	}
 	posts := xray.posted()
 	require.Len(t, posts, 2)
@@ -361,7 +361,7 @@ func TestRunMissingPrerequisiteScansAndUploadsNothing(t *testing.T) {
 	xray := newXrayMock(t)
 	h := newHarness(t, okCluster("prod"))
 	h.prereqs.prepareErr = fmt.Errorf("the JFrog Platform is not entitled to scan clusters")
-	err := h.run(context.Background(), &Params{}, xray.uploader(t))
+	err := h.run(context.Background(), &Params{}, xray.uploader())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not entitled")
 	assert.Zero(t, h.runner.calls)
@@ -483,7 +483,7 @@ func TestRunInterruptUploadsFinishedClusters(t *testing.T) {
 		return 112
 	}
 	xray := newXrayMock(t)
-	err := h.run(ctx, &Params{AllContexts: true}, xray.uploader(t))
+	err := h.run(ctx, &Params{AllContexts: true}, xray.uploader())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "interrupted")
 	require.Len(t, xray.posted(), 1)
@@ -498,7 +498,7 @@ func TestRunHostileClusterNameIsSanitised(t *testing.T) {
 	hostile.reason = "r\x1b]0;title\x07eason"
 	h := newHarness(t, hostile)
 	xray := newXrayMock(t)
-	require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader(t)))
+	require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader()))
 	for _, out := range []string{h.stdout.String(), h.stderr.String()} {
 		assert.NotContains(t, out, "\x1b")
 		assert.NotContains(t, out, "\u202e")
@@ -567,7 +567,7 @@ func TestUploadReasonCodes(t *testing.T) {
 			if tt.name == "timeout" {
 				xray.respond = func(int, services.UploadScanCdxParams, http.ResponseWriter) bool { <-hang; return true }
 			}
-			u := xray.uploader(t)
+			u := xray.uploader()
 			u.timeout = 300 * time.Millisecond
 			u.maxAttempts = 2
 			h := newHarness(t, okCluster("a"))
@@ -595,7 +595,7 @@ func TestUpload429ThenSuccess(t *testing.T) {
 		return false
 	}
 	h := newHarness(t, okCluster("a"))
-	require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader(t)))
+	require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader()))
 	assert.Equal(t, UploadStatusUploaded, h.report(t).Clusters[0].Upload.Status)
 }
 
@@ -616,13 +616,13 @@ func TestUploadNoLinkWithoutBaseUrlOrPath(t *testing.T) {
 		return true
 	}
 	h2 := newHarness(t, c)
-	require.NoError(t, h2.run(context.Background(), &Params{}, xray2.uploader(t)))
+	require.NoError(t, h2.run(context.Background(), &Params{}, xray2.uploader()))
 	assert.Empty(t, h2.report(t).Clusters[0].Upload.Link)
 }
 
 func uploadOne(t *testing.T, xray *xrayMock, cl fakeCluster) services.UploadScanCdxParams {
 	h := newHarness(t, cl)
-	require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader(t)))
+	require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader()))
 	posts := xray.posted()
 	require.NotEmpty(t, posts)
 	return posts[len(posts)-1]
@@ -646,7 +646,7 @@ func TestUploadFolderFallsBackToClusterNameWhenContextEmptyAndReportAgrees(t *te
 	cl := okCluster("named")
 	cl.context = ""
 	h := newHarness(t, cl)
-	require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader(t)))
+	require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader()))
 	posts := xray.posted()
 	require.Len(t, posts, 1)
 	assert.Regexp(t, `^named-[0-9a-f]{6}$`, posts[0].RepoPath)
@@ -657,7 +657,7 @@ func TestUploadFolderFallsBackToClusterNameWhenContextEmptyAndReportAgrees(t *te
 	cl2 := okCluster("x")
 	cl2.name, cl2.context = "", "only-ctx"
 	h2 := newHarness(t, cl2)
-	require.NoError(t, h2.run(context.Background(), &Params{}, xray.uploader(t)))
+	require.NoError(t, h2.run(context.Background(), &Params{}, xray.uploader()))
 	posts = xray.posted()
 	assert.Regexp(t, `^only-ctx-[0-9a-f]{6}$`, posts[len(posts)-1].RepoPath)
 	r2 := h2.report(t)
