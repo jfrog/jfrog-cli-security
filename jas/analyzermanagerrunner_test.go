@@ -15,7 +15,6 @@ import (
 
 	"github.com/jfrog/gofrog/version"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
-	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -61,11 +60,10 @@ func runAnalyzerManagerStub(args []string) int {
 			return 99
 		}
 		return 0
-	case "hostile":
-		// Emits terminal control sequences and bidi text on both streams; the last line has no trailing newline.
-		hostile := "\x1b[31mred\x1b]52;c;QUJD\x07 \u202eevil\r\x1b[2J"
-		_, _ = os.Stderr.WriteString("err:" + hostile + "\nerr-tail:partial")
-		_, _ = os.Stdout.WriteString("out:" + hostile + "\nout-tail:partial")
+	case "partial":
+		// Prints on both streams; the last line has no trailing newline.
+		_, _ = os.Stderr.WriteString("err:red\r\nerr-tail:partial")
+		_, _ = os.Stdout.WriteString("out:red\nout-tail:partial")
 		return 0
 	case "routing":
 		_, _ = os.Stderr.WriteString("[3/12] prod-eu: scanning\n")
@@ -73,9 +71,6 @@ func runAnalyzerManagerStub(args []string) int {
 		return 0
 	case "blank":
 		_, _ = os.Stderr.WriteString("scanner-line-1\n\n   \nscanner-line-2\n\n")
-		return 0
-	case "longline":
-		_, _ = os.Stdout.WriteString(strings.Repeat("a", 20000) + "\nnext\n")
 		return 0
 	case "progress":
 		// Prints progress, then waits for the file named by param to appear, then exits 110.
@@ -369,34 +364,6 @@ func TestAnalyzerManagerVersionUsesPin(t *testing.T) {
 	t.Setenv(JfrogCliAnalyzerManagerVersionEnvVariable, "")
 }
 
-func TestRunnerSanitizesChildOutput(t *testing.T) {
-	runner, out := newStubRunner(t)
-	code, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "hostile"}})
-	require.NoError(t, err)
-	assert.Equal(t, 0, code)
-	got := out.String()
-	for _, bad := range []string{"\x1b", "\x07", "\r", "\u202e", "\u202d", "\u2066", "\u2069"} {
-		assert.NotContains(t, got, bad)
-	}
-	assert.Contains(t, got, "red")
-	assert.Contains(t, got, "evil")
-	// The partial last line of each stream is flushed when the process exits.
-	assert.Contains(t, got, "err-tail:partial")
-	assert.Contains(t, got, "out-tail:partial")
-	assert.Contains(t, got, "\n", "lines stay separated")
-}
-
-func TestRunnerTruncatesLongOutputLine(t *testing.T) {
-	runner, out := newStubRunner(t)
-	_, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "longline"}})
-	require.NoError(t, err)
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	require.Len(t, lines, 2)
-	assert.LessOrEqual(t, len(lines[0]), utils.MaxOutputLineLength+len("..."))
-	assert.True(t, strings.HasSuffix(lines[0], "..."))
-	assert.Equal(t, "next", lines[1])
-}
-
 // captureLogger replaces the CLI logger with one that writes to a buffer, at the given level.
 func captureLogger(t *testing.T, level log.LevelType) *syncWriter {
 	out := &syncWriter{w: &bytes.Buffer{}}
@@ -406,17 +373,15 @@ func captureLogger(t *testing.T, level log.LevelType) *syncWriter {
 	return out
 }
 
-func TestRunnerWithoutOutputLogsSanitisedLinesThroughTheLogger(t *testing.T) {
+func TestRunnerWithoutOutputLogsLinesThroughTheLogger(t *testing.T) {
 	logs := captureLogger(t, log.DEBUG)
 	runner, _ := newStubRunner(t)
 	runner.Output = nil
-	code, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "hostile"}})
+	code, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "partial"}})
 	require.NoError(t, err)
 	assert.Equal(t, 0, code)
 	got := logs.String()
-	for _, bad := range []string{"\x1b", "\x07", "\r", "\u202e"} {
-		assert.NotContains(t, got, bad)
-	}
+	assert.NotContains(t, got, "\r", "the line ending is dropped")
 	var scannerLines []string
 	for _, l := range strings.Split(strings.TrimRight(got, "\n"), "\n") {
 		if strings.Contains(l, "red") || strings.Contains(l, "tail:partial") {
@@ -478,7 +443,7 @@ func TestRunnerDefaultOutputDoesNotWriteToStdout(t *testing.T) {
 	os.Stdout = w
 	runner, _ := newStubRunner(t)
 	runner.Output = nil
-	_, runErr := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "hostile"}})
+	_, runErr := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "partial"}})
 	os.Stdout = origStdout
 	require.NoError(t, w.Close())
 	data, readErr := io.ReadAll(r)

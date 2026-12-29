@@ -1,12 +1,13 @@
 // Runner for Analyzer Manager commands that report through their exit code and an output directory (the CBOM scanners),
 // as opposed to the JAS scanners that read a config file and write a SARIF file (see AnalyzerManager.Exec).
 // It differs from those in what a long-running scan that reads untrusted data needs: a context with a graceful interrupt
-// (so a scanner can write the results of what finished), the raw exit code, live sanitised output instead of a buffered
+// (so a scanner can write the results of what finished), the raw exit code, live output instead of a buffered
 // combined one, and an allow-listed environment instead of the whole CLI environment.
 
 package jas
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,7 +18,6 @@ import (
 	"time"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
-	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 )
@@ -88,15 +88,11 @@ func (r *AnalyzerManagerRunner) Run(ctx context.Context, req AnalyzerManagerRunR
 	cmd.Env = env
 	// A nil Stdin connects the child to the null device: it reads EOF at once.
 	cmd.Stdin = nil
-	// The scanner echoes cluster-derived text, so everything it prints is sanitised line by line before it reaches the terminal.
-	sink := utils.NewSanitizedOutput(r.Output)
-	stdoutWriter, stderrWriter := sink.NewLineWriter(), sink.NewLineWriter()
-	defer func() {
-		stdoutWriter.Flush()
-		stderrWriter.Flush()
-	}()
-	cmd.Stdout = stdoutWriter
-	cmd.Stderr = stderrWriter
+	// One writer for both streams: exec then copies them with a single goroutine, so the lines never interleave mid-line.
+	output := &lineWriter{out: r.Output}
+	defer output.flush()
+	cmd.Stdout = output
+	cmd.Stderr = output
 	// Do not let a descendant that keeps the output pipe open block the return after the scanner exited.
 	cmd.WaitDelay = grace
 	SetProcessGroupAttr(cmd)
@@ -135,6 +131,45 @@ func interruptProcess(p *os.Process) {
 	if err := p.Signal(os.Interrupt); err != nil {
 		KillProcessTree(p)
 	}
+}
+
+// lineWriter forwards the scanner output line by line: to out when set, otherwise to the CLI logger at Debug level
+// (stderr only, empty lines dropped), as the stdout of the CLI is reserved for the command's own result.
+type lineWriter struct {
+	out io.Writer
+	buf []byte
+}
+
+func (w *lineWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	for {
+		i := bytes.IndexByte(w.buf, '\n')
+		if i < 0 {
+			return len(p), nil
+		}
+		w.emit(string(w.buf[:i]))
+		w.buf = w.buf[i+1:]
+	}
+}
+
+// flush emits a pending partial line.
+func (w *lineWriter) flush() {
+	if len(w.buf) > 0 {
+		w.emit(string(w.buf))
+		w.buf = nil
+	}
+}
+
+func (w *lineWriter) emit(line string) {
+	line = strings.TrimRight(line, "\r")
+	if w.out == nil {
+		if strings.TrimSpace(line) != "" {
+			log.Debug(line)
+		}
+		return
+	}
+	// Output is best effort: a failing terminal must not fail the scan.
+	_, _ = io.WriteString(w.out, line+"\n")
 }
 
 // buildEnv builds the scanner environment from an allow-list. The JFrog part is the Platform URLs and the single
