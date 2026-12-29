@@ -33,6 +33,8 @@ type Params struct {
 	AWSRegion             string
 	OutputDir             string
 	ServerId              string
+	// AnalyzerManagerPath is a local Analyzer Manager binary to run instead of the downloaded one (hidden flag).
+	AnalyzerManagerPath string
 	// Project is the JFrog project key for a project-scoped access token; it is not forwarded to the scanner.
 	Project           string
 	IgnoreUnreachable bool

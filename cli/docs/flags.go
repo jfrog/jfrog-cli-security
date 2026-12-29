@@ -270,7 +270,7 @@ var commandFlags = map[string][]string{
 	},
 	ClusterScan: {
 		ClusterCbom, ClusterContext, ClusterAllContexts, ClusterInclude, ClusterExclude, ClusterJobs, ClusterTimeout, ClusterNoProbe,
-		ClusterProbeTimeout, ClusterMaxProbeTargets, ClusterDetectTLSInterception, ClusterAPIServer, ClusterEKSCluster, ClusterAWSRegion, ClusterOutputDir, ClusterFormat, ClusterExtendedTable, Url, XrayUrl, user, password, accessToken, ServerId, InsecureTls, ClusterProject, ClusterIgnoreUnreachable,
+		ClusterProbeTimeout, ClusterMaxProbeTargets, ClusterDetectTLSInterception, ClusterAPIServer, ClusterEKSCluster, ClusterAWSRegion, ClusterOutputDir, ClusterFormat, ClusterExtendedTable, AnalyzerManagerCustomPath, Url, XrayUrl, user, password, accessToken, ServerId, InsecureTls, ClusterProject, ClusterIgnoreUnreachable,
 	},
 	Status: {
 		Url, XrayUrl, user, password, accessToken, ServerId, scanProjectKey, StatusOutput, InsecureTls,

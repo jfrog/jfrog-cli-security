@@ -47,6 +47,7 @@ func getClusterScanParams(c *components.Context) *cluster.Params {
 		Format:                c.GetStringFlagValue(flags.OutputFormat),
 		ExtendedTable:         c.GetBoolFlagValue(flags.ExtendedTable),
 		ServerId:              c.GetStringFlagValue(flags.ServerId),
+		AnalyzerManagerPath:   c.GetStringFlagValue(flags.AnalyzerManagerCustomPath),
 		Project:               c.GetStringFlagValue(flags.Project),
 		IgnoreUnreachable:     c.GetBoolFlagValue(flags.ClusterIgnoreUnreachable),
 		Args:                  c.Arguments,
@@ -73,7 +74,7 @@ func ClusterScanCmd(c *components.Context) error {
 func newClusterScanCommand(params *cluster.Params, serverDetails *config.ServerDetails) *cluster.ScanCommand {
 	return cluster.NewScanCommand(params).
 		SetServerDetails(serverDetails).
-		SetRunner(jas.NewAnalyzerManagerRunner()).
+		SetRunner(&jas.AnalyzerManagerRunner{AnalyzerManagerPath: params.AnalyzerManagerPath}).
 		SetSummaryReader(scanner.NewSummaryReader()).
 		SetUploader(cluster.NewXrayUploader(serverDetails, params.Project))
 }

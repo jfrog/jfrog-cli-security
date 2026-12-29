@@ -1,6 +1,8 @@
 package cluster
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -18,4 +20,17 @@ func TestCheckClusterScanPrerequisites(t *testing.T) {
 	err = checkClusterScanPrerequisites("3.155.0", no)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not entitled")
+}
+
+func TestCheckLocalAnalyzerManager(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "analyzerManager")
+	require.NoError(t, os.WriteFile(binary, []byte("#!/bin/sh\n"), 0o600))
+	assert.NoError(t, checkLocalAnalyzerManager(binary))
+	err := checkLocalAnalyzerManager(filepath.Join(dir, "missing"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not usable")
+	err = checkLocalAnalyzerManager(dir)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "directory")
 }
