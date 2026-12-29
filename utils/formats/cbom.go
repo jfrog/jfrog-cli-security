@@ -42,6 +42,10 @@ type CbomSummaryTableRow struct {
 	Upload string `col-name:"Upload" omitempty:"true"`
 	Reason string `col-name:"Reason" omitempty:"true"`
 	Assets string `col-name:"Assets"`
+	// Asset types.
+	Algorithms   string `col-name:"Algorithms" extended:"true"`
+	Certificates string `col-name:"Certificates" extended:"true"`
+	Protocols    string `col-name:"Protocols" extended:"true"`
 	// Posture and Risk are the worst-case verdicts of the posture and classical risk counts.
 	Posture     string `col-name:"Posture"`
 	Risk        string `col-name:"Risk"`
@@ -54,10 +58,6 @@ type CbomSummaryTableRow struct {
 	Acceptable  string `col-name:"Acceptable" extended:"true"`
 	RiskUnknown string `col-name:"Risk unknown" extended:"true"`
 	NotMeasured string `col-name:"Not measured"`
-	// Asset types.
-	Algorithms   string `col-name:"Algorithms" extended:"true"`
-	Certificates string `col-name:"Certificates" extended:"true"`
-	Protocols    string `col-name:"Protocols" extended:"true"`
 }
 
 // ConvertToCbomSummaryTableRow converts the simple-json rows to table rows. The values are expected to be sanitised already.
