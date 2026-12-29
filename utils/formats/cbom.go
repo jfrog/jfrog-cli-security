@@ -46,9 +46,9 @@ type CbomSummaryTableRow struct {
 	Algorithms   string `col-name:"Algorithms" extended:"true"`
 	Certificates string `col-name:"Certificates" extended:"true"`
 	Protocols    string `col-name:"Protocols" extended:"true"`
-	// Posture and Risk are the worst-case verdicts of the posture and classical risk counts.
-	Posture     string `col-name:"Posture"`
-	Risk        string `col-name:"Risk"`
+	// Posture and Risk are the worst-case verdicts of the posture and classical risk counts, with the number of assets in that bucket.
+	Posture     string `col-name:"Worst quantum posture"`
+	Risk        string `col-name:"Worst classical risk"`
 	Vulnerable  string `col-name:"Vulnerable" extended:"true"`
 	Hybrid      string `col-name:"Hybrid" extended:"true"`
 	Safe        string `col-name:"Safe" extended:"true"`
@@ -99,7 +99,8 @@ func ConvertToCbomSummaryTableRow(rows []CbomSummaryRow) (tableRows []CbomSummar
 		}
 		row.Reason = render(reasonStyle, row.Reason)
 		row.Scan, row.Upload = renderFrom(scanStyles, row.Scan), renderFrom(uploadStyles, row.Upload)
-		row.Posture, row.Risk = renderVerdict(postureStyles, row.Posture), renderVerdict(riskStyles, row.Risk)
+		row.Posture = renderVerdict(postureStyles, row.Posture, cbomutils.PostureWorstCount(r.PostureCounts))
+		row.Risk = renderVerdict(riskStyles, row.Risk, cbomutils.RiskWorstCount(r.ClassicalRiskCounts))
 		tableRows = append(tableRows, row)
 	}
 	return

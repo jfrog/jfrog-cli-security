@@ -85,19 +85,19 @@ func TestCbomTableGoldenSample(t *testing.T) {
 // goldenCbomTable is what a user sees for the goldenCbomResults.
 const goldenCbomTable = `
 Cryptographic Posture
-┌─────────┬──────────────┬──────────┬───────────────────┬────────┬──────────────────────┬────────┬──────────────┐
-│ TARGET  │ SCAN         │ UPLOAD   │ REASON            │ ASSETS │ POSTURE              │ RISK   │ NOT MEASURED │
-├─────────┼──────────────┼──────────┼───────────────────┼────────┼──────────────────────┼────────┼──────────────┤
-│ prod-1  │ ok           │ uploaded │                   │ 14     │ 🔥quantum-vulnerable │ 🔥weak │ 0            │
-├─────────┼──────────────┼──────────┼───────────────────┼────────┼──────────────────────┼────────┼──────────────┤
-│ quiet   │ empty        │ uploaded │                   │ -      │ none                 │ -      │ 1            │
-├─────────┼──────────────┼──────────┼───────────────────┼────────┼──────────────────────┼────────┼──────────────┤
-│ staging │ ok (partial) │ failed   │ permission-denied │ -      │ 😐unknown            │ -      │ 15           │
-├─────────┼──────────────┼──────────┼───────────────────┼────────┼──────────────────────┼────────┼──────────────┤
-│ dev     │ failed       │ skipped  │ scan-error        │ -      │ -                    │ -      │ -            │
-├─────────┼──────────────┼──────────┼───────────────────┼────────┼──────────────────────┼────────┼──────────────┤
-│ dr      │ unreachable  │ skipped  │ dial-timeout      │ -      │ -                    │ -      │ -            │
-└─────────┴──────────────┴──────────┴───────────────────┴────────┴──────────────────────┴────────┴──────────────┘
+┌─────────┬──────────────┬──────────┬───────────────────┬────────┬───────────────────────────┬──────────────────────┬──────────────┐
+│ TARGET  │ SCAN         │ UPLOAD   │ REASON            │ ASSETS │ WORST QUANTUM POSTURE     │ WORST CLASSICAL RISK │ NOT MEASURED │
+├─────────┼──────────────┼──────────┼───────────────────┼────────┼───────────────────────────┼──────────────────────┼──────────────┤
+│ prod-1  │ ok           │ uploaded │                   │ 14     │ 🔥quantum-vulnerable (13) │ 🔥weak (2)           │ 0            │
+├─────────┼──────────────┼──────────┼───────────────────┼────────┼───────────────────────────┼──────────────────────┼──────────────┤
+│ quiet   │ empty        │ uploaded │                   │ -      │ none                      │ -                    │ 1            │
+├─────────┼──────────────┼──────────┼───────────────────┼────────┼───────────────────────────┼──────────────────────┼──────────────┤
+│ staging │ ok (partial) │ failed   │ permission-denied │ -      │ 😐unknown (2)             │ -                    │ 15           │
+├─────────┼──────────────┼──────────┼───────────────────┼────────┼───────────────────────────┼──────────────────────┼──────────────┤
+│ dev     │ failed       │ skipped  │ scan-error        │ -      │ -                         │ -                    │ -            │
+├─────────┼──────────────┼──────────┼───────────────────┼────────┼───────────────────────────┼──────────────────────┼──────────────┤
+│ dr      │ unreachable  │ skipped  │ dial-timeout      │ -      │ -                         │ -                    │ -            │
+└─────────┴──────────────┴──────────┴───────────────────┴────────┴───────────────────────────┴──────────────────────┴──────────────┘
 
 Links:
   prod-1: https://platform.example.com/ui/scans-list/repositories/jf-cluster-scan/scan-descendants/prod-1.cdx.json?page_type=cbom
@@ -110,7 +110,7 @@ func TestCbomTableHintsAreConditional(t *testing.T) {
 	ok.NewScanResults(results.ScanTarget{Name: "a"}).SetCbom(&results.CbomScanResults{Posture: &results.CryptoPosture{Status: results.CbomStatusOk, Upload: &results.CbomUpload{Status: results.CbomUploadUploaded}}})
 	out := printCbomResults(t, ok)
 	assert.NotContains(t, out, "empty: reached")
-	assert.Contains(t, out, "│ a      │ ok   │ uploaded │ -      │ -       │ -    │ 0            │", "absent counts render as dashes")
+	assert.Contains(t, out, "│ a      │ ok   │ uploaded │ -      │ -                     │ -                    │ 0            │", "absent counts render as dashes")
 	assert.NotContains(t, out, "REASON", "the reason column is hidden when no row has one")
 
 	assert.Contains(t, printCbomResults(t, results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})), "No target was scanned")

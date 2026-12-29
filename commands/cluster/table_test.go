@@ -68,7 +68,7 @@ func TestRunDefaultOutputIsATableNotJson(t *testing.T) {
 	for _, extendedOnly := range []string{"VULNERABLE", "HYBRID", "SAFE", "WEAK"} {
 		assert.NotContains(t, out, extendedOnly, "count columns are extended-only")
 	}
-	assert.Contains(t, out, "RISK")
+	assert.Contains(t, out, "WORST CLASSICAL RISK")
 	// Sorted by status (failed, unreachable, ok), then by cluster name.
 	assert.Less(t, strings.Index(out, "ctx-dev"), strings.Index(out, "ctx-dr"))
 	assert.Less(t, strings.Index(out, "ctx-dr"), strings.Index(out, "ctx-prod"))

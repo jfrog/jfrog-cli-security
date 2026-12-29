@@ -49,9 +49,10 @@ func render(style color.Style, text string) string {
 	return style.Render(text)
 }
 
-func renderVerdict(styles map[string]cellStyle, verdict string) string {
+// renderVerdict is "<emoji><verdict> (<count>)", colored; a verdict without a style (none, -) is returned as is.
+func renderVerdict(styles map[string]cellStyle, verdict string, count int) string {
 	if s, ok := styles[verdict]; ok {
-		return s.style.Render(s.emoji + verdict)
+		return s.style.Render(s.emoji + verdict + " (" + strconv.Itoa(count) + ")")
 	}
 	return verdict
 }
