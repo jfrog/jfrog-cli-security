@@ -80,18 +80,26 @@ func ConvertToCbomSummaryTableRow(rows []CbomSummaryRow) (tableRows []CbomSummar
 			}
 		}
 		if pc := r.PostureCounts; pc != nil {
-			row.Vulnerable, row.Hybrid, row.Safe, row.Unknown = strconv.Itoa(pc.QuantumVulnerable), strconv.Itoa(pc.Hybrid), strconv.Itoa(pc.QuantumSafe), strconv.Itoa(pc.Unknown)
+			row.Vulnerable, row.Hybrid, row.Safe, row.Unknown = renderCount(styleBad, pc.QuantumVulnerable), strconv.Itoa(pc.Hybrid), strconv.Itoa(pc.QuantumSafe), strconv.Itoa(pc.Unknown)
 		}
 		if rc := r.ClassicalRiskCounts; rc != nil {
-			row.Weak, row.Deprecated, row.Acceptable, row.RiskUnknown = strconv.Itoa(rc.Weak), strconv.Itoa(rc.Deprecated), strconv.Itoa(rc.Acceptable), strconv.Itoa(rc.Unknown)
+			row.Weak, row.Deprecated, row.Acceptable, row.RiskUnknown = renderCount(styleBad, rc.Weak), renderCount(styleWarn, rc.Deprecated), strconv.Itoa(rc.Acceptable), strconv.Itoa(rc.Unknown)
 		}
 		if ac := r.AssetCounts; ac != nil {
 			row.Assets = strconv.Itoa(ac.Total)
 			row.Algorithms, row.Certificates, row.Protocols = strconv.Itoa(ac.Algorithm), strconv.Itoa(ac.Certificate), strconv.Itoa(ac.Protocol)
 		}
 		if r.Status == "ok" || r.Status == "empty" {
-			row.NotMeasured = strconv.Itoa(len(r.NotMeasured))
+			row.NotMeasured = renderCount(styleWarn, len(r.NotMeasured))
 		}
+		// The reason is red when something failed, yellow otherwise.
+		reasonStyle := styleWarn
+		if row.Scan == "failed" || row.Scan == "unreachable" || row.Upload == "failed" {
+			reasonStyle = styleBad
+		}
+		row.Reason = render(reasonStyle, row.Reason)
+		row.Scan, row.Upload = renderFrom(scanStyles, row.Scan), renderFrom(uploadStyles, row.Upload)
+		row.Posture, row.Risk = renderVerdict(postureStyles, row.Posture), renderVerdict(riskStyles, row.Risk)
 		tableRows = append(tableRows, row)
 	}
 	return
