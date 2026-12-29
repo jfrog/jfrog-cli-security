@@ -14,7 +14,6 @@ import (
 	securityTests "github.com/jfrog/jfrog-cli-security/tests"
 	"github.com/jfrog/jfrog-cli-security/tests/utils/clusterstub"
 	integration "github.com/jfrog/jfrog-cli-security/tests/utils/integration"
-	"github.com/jfrog/jfrog-cli-security/utils/artifactory"
 	"github.com/jfrog/jfrog-cli-security/utils/formats"
 )
 
@@ -48,18 +47,12 @@ func TestClusterScanCbom(t *testing.T) {
 	})
 }
 
-// initClusterScanTest skips the test when the suite is off or the Analyzer Manager has no cluster scan command, and makes sure
-// the results repository exists: the command fails when it does not, and it does not create it.
+// initClusterScanTest skips the test when the suite is off or the Analyzer Manager has no cluster scan command.
+// The results repository is created by the upload when it does not exist.
 func initClusterScanTest(t *testing.T) {
 	integration.InitClusterTest(t)
 	if err := jas.CheckCbomAnalyzerManagerVersion(jas.GetAnalyzerManagerVersion()); err != nil {
 		t.Skipf("no Analyzer Manager with the cluster-cbom command: %s", err.Error())
-	}
-	exists, err := artifactory.IsRepoExists(cluster.ResultsRepoName, securityTests.RtDetails)
-	require.NoError(t, err)
-	if !exists {
-		// The repository name is fixed by the command, so it is shared by every run of the suite and is not deleted afterwards.
-		require.NoError(t, artifactory.CreateGenericLocalRepository(cluster.ResultsRepoName, securityTests.RtDetails, true, ""))
 	}
 }
 
