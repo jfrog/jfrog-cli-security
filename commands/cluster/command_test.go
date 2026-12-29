@@ -825,10 +825,6 @@ func TestRunJsonPostureCountsKeys(t *testing.T) {
 	assert.Equal(t, map[string]any{"quantum-safe": 1.0, "hybrid": 2.0, "quantum-vulnerable": 3.0, "unknown": 4.0}, doc.Cbom[0]["postureCounts"])
 }
 
-func TestSafePathSegmentOfHostileClusterName(t *testing.T) {
-	assert.Equal(t, "evil_name", SafePathSegment("../evil/name"))
-}
-
 func TestUploadIsScopedToTheProject(t *testing.T) {
 	for _, project := range []string{"", "proj1"} {
 		m := newXrayMock(t)

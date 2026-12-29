@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -104,12 +105,33 @@ func NewXrayUploader(serverDetails *config.ServerDetails, projectKey string) *Xr
 	return u
 }
 
+// maxPathSegmentLength bounds the cluster name used as a path segment.
+const maxPathSegmentLength = 100
+
+var unsafePathChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// safePathSegment turns a cluster name into one safe Artifactory path segment: only [A-Za-z0-9._-] are kept,
+// every other run of characters (including separators) becomes "_", leading dots and underscores are trimmed
+// so the result can never be "." or "..", and the length is bounded. An empty result becomes "cluster".
+// Use it for the repo_path and file_name of an upload, never the raw or printed name.
+func safePathSegment(name string) string {
+	segment := unsafePathChars.ReplaceAllString(utils.Sanitize(name), "_")
+	segment = strings.Trim(segment, "._")
+	if len(segment) > maxPathSegmentLength {
+		segment = strings.TrimRight(segment[:maxPathSegmentLength], "._")
+	}
+	if segment == "" {
+		return "cluster"
+	}
+	return segment
+}
+
 // UploadSegment is the folder name of a cluster's artifact: the safe identity plus the
 // first 6 hex chars of sha256(context + NUL + clusterName), so identities that sanitise to the same text, or a cluster
 // that reports another cluster's name, never share a folder. Example: "prod-1-3fa9c1".
 func UploadSegment(c scanner.ClusterResult) string {
 	sum := sha256.Sum256([]byte(c.Context + "\x00" + c.ClusterName))
-	return SafePathSegment(scanner.ClusterIdentity(c)) + "-" + hex.EncodeToString(sum[:])[:6]
+	return safePathSegment(scanner.ClusterIdentity(c)) + "-" + hex.EncodeToString(sum[:])[:6]
 }
 
 func (u *XrayUploader) Upload(ctx context.Context, c scanner.ClusterResult) UploadResult {

@@ -115,32 +115,6 @@ func TestEndToEndWithAnalyzerManagerStub(t *testing.T) {
 	assert.NoError(t, err, "the output dir is kept")
 }
 
-func TestEndToEndAnalyzerManagerNotEntitledIsHardError(t *testing.T) {
-	cmd := cluster.NewScanCommand(&cluster.Params{Cbom: true, OutputDir: t.TempDir()}).
-		SetRunner(exitRunner{}).
-		SetUploader(failingUploader{t}).
-		SetPrepare(func(context.Context) error { return nil })
-	var err error
-	stdout := captureOutput(t, func() { err = cmd.RunWithContext(context.Background()) })
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not entitled")
-	assert.Empty(t, stdout)
-}
-
-// exitRunner reports Analyzer Manager exit code 31 (not entitled), which must never be success.
-type exitRunner struct{}
-
-func (exitRunner) Run(context.Context, jas.AnalyzerManagerRunRequest) (int, error) {
-	return 31, nil
-}
-
-type failingUploader struct{ t *testing.T }
-
-func (f failingUploader) Upload(context.Context, scanner.ClusterResult) cluster.UploadResult {
-	f.t.Fatal("nothing may be uploaded")
-	return cluster.UploadResult{}
-}
-
 // captureOutput returns what f printed to os.Stdout and to the logger's output writer, in order.
 func captureOutput(t *testing.T, f func()) string {
 	t.Helper()

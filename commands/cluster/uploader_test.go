@@ -21,8 +21,9 @@ func TestSafePathSegment(t *testing.T) {
 		"クラスタ":              "cluster",
 	}
 	for in, want := range tests {
-		assert.Equal(t, want, SafePathSegment(in), in)
+		assert.Equal(t, want, safePathSegment(in), in)
 	}
-	long := SafePathSegment(strings.Repeat("a", 500))
+	long := safePathSegment(strings.Repeat("a", 500))
 	assert.LessOrEqual(t, len(long), 100)
+	assert.Equal(t, "evil_name", safePathSegment("../evil/name"))
 }
