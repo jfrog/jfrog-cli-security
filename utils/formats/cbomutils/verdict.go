@@ -55,33 +55,3 @@ func RiskVerdict(rc *ClassicalRiskCounts) string {
 	}
 	return VerdictNone
 }
-
-// PostureWorstCount is the number of assets in the bucket of the PostureVerdict (0 when there is no verdict bucket).
-func PostureWorstCount(pc *PostureCounts) int {
-	switch {
-	case pc == nil:
-		return 0
-	case pc.QuantumVulnerable > 0:
-		return pc.QuantumVulnerable
-	case pc.Unknown > 0:
-		return pc.Unknown
-	case pc.Hybrid > 0:
-		return pc.Hybrid
-	}
-	return pc.QuantumSafe
-}
-
-// RiskWorstCount is the number of assets in the bucket of the RiskVerdict (0 when there is no verdict bucket).
-func RiskWorstCount(rc *ClassicalRiskCounts) int {
-	switch {
-	case rc == nil:
-		return 0
-	case rc.Weak > 0:
-		return rc.Weak
-	case rc.Deprecated > 0:
-		return rc.Deprecated
-	case rc.Unknown > 0:
-		return rc.Unknown
-	}
-	return rc.Acceptable
-}

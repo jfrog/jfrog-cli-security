@@ -20,7 +20,7 @@ func TestConvertToCbomSummaryTableRow(t *testing.T) {
 	assert.Equal(t, "permission-denied", rows[0].Reason, "a failed upload's reason is shown when the scan had none")
 	assert.Equal(t, "failed", rows[0].Upload)
 	assert.Equal(t, []string{"4", "3", "1", "1"}, []string{rows[0].Assets, rows[0].Algorithms, rows[0].Certificates, rows[0].NotMeasured})
-	assert.Equal(t, "🔥quantum-vulnerable (3)", rows[0].Posture, "the verdict has the emoji of the matching severity and the number of assets in its bucket")
+	assert.Equal(t, "🔥quantum-vulnerable", rows[0].Posture, "the verdict has the emoji of the matching severity")
 	assert.Equal(t, "0", rows[0].Protocols)
 	assert.Equal(t, "-", rows[2].Assets, "counts the scanner did not give are dashes")
 	assert.Equal(t, "scan-error", rows[1].Reason, "the scan reason wins; a skipped upload adds none")

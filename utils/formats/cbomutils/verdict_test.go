@@ -62,16 +62,3 @@ func TestCountsJSONShape(t *testing.T) {
 		assert.JSONEq(t, c.want, string(got))
 	}
 }
-
-func TestWorstCountsAreTheVerdictBucket(t *testing.T) {
-	assert.Equal(t, 3, PostureWorstCount(&PostureCounts{QuantumVulnerable: 3, Unknown: 5, QuantumSafe: 9}))
-	assert.Equal(t, 5, PostureWorstCount(&PostureCounts{Unknown: 5, Hybrid: 2}))
-	assert.Equal(t, 2, PostureWorstCount(&PostureCounts{Hybrid: 2, QuantumSafe: 9}))
-	assert.Equal(t, 9, PostureWorstCount(&PostureCounts{QuantumSafe: 9}))
-	assert.Equal(t, 0, PostureWorstCount(nil))
-	assert.Equal(t, 2, RiskWorstCount(&ClassicalRiskCounts{Weak: 2, Deprecated: 4}))
-	assert.Equal(t, 4, RiskWorstCount(&ClassicalRiskCounts{Deprecated: 4, Acceptable: 1}))
-	assert.Equal(t, 1, RiskWorstCount(&ClassicalRiskCounts{Unknown: 1, Acceptable: 7}))
-	assert.Equal(t, 7, RiskWorstCount(&ClassicalRiskCounts{Acceptable: 7}))
-	assert.Equal(t, 0, RiskWorstCount(nil))
-}
