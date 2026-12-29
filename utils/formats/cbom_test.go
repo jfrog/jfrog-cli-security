@@ -16,7 +16,7 @@ func TestConvertToCbomSummaryTableRow(t *testing.T) {
 		{Name: "dev", Status: "failed", ReasonCode: "scan-error", Upload: &CbomUploadRow{Status: "skipped", ReasonCode: "scan-not-ok"}},
 		{Name: "quiet", Status: "empty", Upload: &CbomUploadRow{Status: "uploaded"}},
 	})
-	assert.Equal(t, "ok (partial)", rows[0].Scan)
+	assert.Equal(t, "partial", rows[0].Scan)
 	assert.Equal(t, "permission-denied", rows[0].Reason, "a failed upload's reason is shown when the scan had none")
 	assert.Equal(t, "failed", rows[0].Upload)
 	assert.Equal(t, []string{"4", "3", "1", "1"}, []string{rows[0].Assets, rows[0].Algorithms, rows[0].Certificates, rows[0].NotMeasured})

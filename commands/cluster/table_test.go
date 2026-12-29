@@ -59,7 +59,7 @@ func TestRunDefaultOutputIsATableNotJson(t *testing.T) {
 	assert.False(t, json.Valid(h.stdout.Bytes()), "the default output is not JSON")
 	for _, want := range []string{"ctx-prod", "ctx-staging", "ctx-dev", "ctx-dr", "TARGET", "SCAN", "UPLOAD", "REASON", "Links:",
 		"ok", "failed", "unreachable", "scan-error", "dial-timeout", "uploaded", "skipped",
-		"ok (partial)", "NOT MEASURED AREAS", "https://platform.example.com/ui/x?page_type=cbom", "Total"} {
+		"partial", "NOT MEASURED AREAS", "https://platform.example.com/ui/x?page_type=cbom", "Total"} {
 		assert.Contains(t, out, want)
 	}
 	for _, gone := range []string{"Not measured:", "Posture totals", "Result:", "FAILED", "Output directory", "hostnames", "Per-cluster scanner logs"} {
@@ -68,7 +68,7 @@ func TestRunDefaultOutputIsATableNotJson(t *testing.T) {
 	for _, extendedOnly := range []string{"VULNERABLE", "HYBRID", "SAFE", "WEAK"} {
 		assert.NotContains(t, out, extendedOnly, "count columns are extended-only")
 	}
-	assert.Contains(t, out, "WORST CLASSICAL RISK")
+	assert.Contains(t, out, "CLASSICAL RISK")
 	// Sorted by status (failed, unreachable, ok), then by cluster name.
 	assert.Less(t, strings.Index(out, "ctx-dev"), strings.Index(out, "ctx-dr"))
 	assert.Less(t, strings.Index(out, "ctx-dr"), strings.Index(out, "ctx-prod"))

@@ -86,20 +86,20 @@ func TestCbomTableGoldenSample(t *testing.T) {
 // goldenCbomTable is what a user sees for the goldenCbomResults.
 const goldenCbomTable = `
 Cryptographic Posture
-┌─────────┬──────────────┬──────────┬───────────────────┬────────┬───────────────────────┬──────────────────────┬─────────────────────┐
-│ TARGET  │ SCAN         │ UPLOAD   │ REASON            │ ASSETS │ WORST QUANTUM POSTURE │ WORST CLASSICAL RISK │ NOT MEASURED AREAS* │
-├─────────┼──────────────┼──────────┼───────────────────┼────────┼───────────────────────┼──────────────────────┼─────────────────────┤
-│ prod-1  │ ok           │ uploaded │                   │ 14     │ 🔥quantum-vulnerable  │ 🔥weak               │ 0                   │
-├─────────┼──────────────┼──────────┼───────────────────┼────────┼───────────────────────┼──────────────────────┼─────────────────────┤
-│ quiet   │ empty        │ uploaded │                   │ -      │ none                  │ -                    │ 1                   │
-├─────────┼──────────────┼──────────┼───────────────────┼────────┼───────────────────────┼──────────────────────┼─────────────────────┤
-│ staging │ ok (partial) │ failed   │ permission-denied │ -      │ 😐unknown             │ -                    │ 15                  │
-├─────────┼──────────────┼──────────┼───────────────────┼────────┼───────────────────────┼──────────────────────┼─────────────────────┤
-│ dev     │ failed       │ skipped  │ scan-error        │ -      │ -                     │ -                    │ -                   │
-├─────────┼──────────────┼──────────┼───────────────────┼────────┼───────────────────────┼──────────────────────┼─────────────────────┤
-│ dr      │ unreachable  │ skipped  │ dial-timeout      │ -      │ -                     │ -                    │ -                   │
-└─────────┴──────────────┴──────────┴───────────────────┴────────┴───────────────────────┴──────────────────────┴─────────────────────┘
-* Not measured areas: parts of the target that could not be read or probed; --extended-table lists them.
+┌─────────┬─────────────┬──────────┬───────────────────┬────────┬──────────────────────┬────────────────┬─────────────────────┐
+│ TARGET  │ SCAN        │ UPLOAD   │ REASON            │ ASSETS │ QUANTUM POSTURE      │ CLASSICAL RISK │ NOT MEASURED AREAS* │
+├─────────┼─────────────┼──────────┼───────────────────┼────────┼──────────────────────┼────────────────┼─────────────────────┤
+│ prod-1  │ ok          │ uploaded │                   │ 14     │ 🔥quantum-vulnerable │ 🔥weak         │ 0                   │
+├─────────┼─────────────┼──────────┼───────────────────┼────────┼──────────────────────┼────────────────┼─────────────────────┤
+│ quiet   │ empty       │ uploaded │                   │ -      │ none                 │ -              │ 1                   │
+├─────────┼─────────────┼──────────┼───────────────────┼────────┼──────────────────────┼────────────────┼─────────────────────┤
+│ staging │ partial     │ failed   │ permission-denied │ -      │ 😐unknown            │ -              │ 15                  │
+├─────────┼─────────────┼──────────┼───────────────────┼────────┼──────────────────────┼────────────────┼─────────────────────┤
+│ dev     │ failed      │ skipped  │ scan-error        │ -      │ -                    │ -              │ -                   │
+├─────────┼─────────────┼──────────┼───────────────────┼────────┼──────────────────────┼────────────────┼─────────────────────┤
+│ dr      │ unreachable │ skipped  │ dial-timeout      │ -      │ -                    │ -              │ -                   │
+└─────────┴─────────────┴──────────┴───────────────────┴────────┴──────────────────────┴────────────────┴─────────────────────┘
+* NOT MEASURED AREAS: parts of the target that could not be read or probed; --extended-table lists them.
 
 Links:
   prod-1: https://platform.example.com/ui/scans-list/repositories/jf-cluster-scan/scan-descendants/prod-1.cdx.json?page_type=cbom
@@ -112,7 +112,7 @@ func TestCbomTableHintsAreConditional(t *testing.T) {
 	ok.NewScanResults(results.ScanTarget{Name: "a"}).SetCbom(&results.CbomScanResults{Posture: &results.CryptoPosture{Status: results.CbomStatusOk, Upload: &results.CbomUpload{Status: results.CbomUploadUploaded}}})
 	out := printCbomResults(t, ok)
 	assert.NotContains(t, out, "empty: reached")
-	assert.Contains(t, out, "│ a      │ ok   │ uploaded │ -      │ -                     │ -                    │ 0                   │", "absent counts render as dashes")
+	assert.Contains(t, out, "│ a      │ ok   │ uploaded │ -      │ -               │ -              │ 0                   │", "absent counts render as dashes")
 	assert.NotContains(t, out, "REASON", "the reason column is hidden when no row has one")
 
 	assert.Contains(t, printCbomResults(t, results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})), "No target was scanned")
@@ -134,8 +134,8 @@ func TestCbomExtendedTableGroupsEachVerdictWithItsCounts(t *testing.T) {
 	}
 	require.NotEmpty(t, header)
 	last := -1
-	for _, col := range []string{"ASSETS", "ALGORITHMS", "CERTIFICATES", "PROTOCOLS", "WORST QUANTUM POSTURE", "VULNERABLE", "HYBRID", "SAFE", "UNKNOWN",
-		"WORST CLASSICAL RISK", "WEAK", "DEPRECATED", "ACCEPTABLE", "RISK UNKNOWN", "NOT MEASURED AREAS*"} {
+	for _, col := range []string{"ASSETS", "ALGORITHMS", "CERTIFICATES", "PROTOCOLS", "QUANTUM POSTURE", "VULNERABLE", "HYBRID", "SAFE", "UNKNOWN",
+		"CLASSICAL RISK", "WEAK", "DEPRECATED", "ACCEPTABLE", "RISK UNKNOWN", "NOT MEASURED AREAS*"} {
 		idx := strings.Index(header, col)
 		require.GreaterOrEqual(t, idx, 0, col)
 		assert.Greater(t, idx, last, "%s comes after the previous column", col)

@@ -36,7 +36,7 @@ var (
 		cbomutils.RiskAcceptable: {"✅", styleGood},
 	}
 	scanStyles = map[string]color.Style{
-		"ok": styleGood, "ok (partial)": styleWarn, "empty": styleDim, "unreachable": styleBad, "failed": styleBad,
+		"ok": styleGood, "partial": styleWarn, "empty": styleDim, "unreachable": styleBad, "failed": styleBad,
 	}
 	uploadStyles = map[string]color.Style{"uploaded": styleGood, "failed": styleBad, "skipped": styleDim}
 )

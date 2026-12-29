@@ -48,12 +48,12 @@ type CbomSummaryTableRow struct {
 	Protocols    string `col-name:"Protocols" extended:"true"`
 	// Posture and Risk are the worst-case verdicts of the posture and classical risk counts.
 	// Each verdict is followed by its own counts (extended only).
-	Posture     string `col-name:"Worst quantum posture"`
+	Posture     string `col-name:"Quantum posture"`
 	Vulnerable  string `col-name:"Vulnerable" extended:"true"`
 	Hybrid      string `col-name:"Hybrid" extended:"true"`
 	Safe        string `col-name:"Safe" extended:"true"`
 	Unknown     string `col-name:"Unknown" extended:"true"`
-	Risk        string `col-name:"Worst classical risk"`
+	Risk        string `col-name:"Classical risk"`
 	Weak        string `col-name:"Weak" extended:"true"`
 	Deprecated  string `col-name:"Deprecated" extended:"true"`
 	Acceptable  string `col-name:"Acceptable" extended:"true"`
@@ -72,7 +72,7 @@ func ConvertToCbomSummaryTableRow(rows []CbomSummaryRow) (tableRows []CbomSummar
 			NotMeasured: noValue, Algorithms: noValue, Certificates: noValue, Protocols: noValue,
 		}
 		if r.Partial && r.Status == "ok" {
-			row.Scan += " (partial)"
+			row.Scan = "partial"
 		}
 		if r.Upload != nil {
 			row.Upload = r.Upload.Status

@@ -41,8 +41,8 @@ func TestClusterScanCbom(t *testing.T) {
 		assert.Contains(t, output, "Cryptographic Posture")
 		assert.Contains(t, output, clusterstub.ContextName)
 		assert.Contains(t, output, "uploaded")
-		assert.Contains(t, output, "WORST QUANTUM POSTURE")
-		assert.Contains(t, output, "WORST CLASSICAL RISK")
+		assert.Contains(t, output, "QUANTUM POSTURE")
+		assert.Contains(t, output, "CLASSICAL RISK")
 		assert.Contains(t, output, "ASSETS")
 	})
 }
