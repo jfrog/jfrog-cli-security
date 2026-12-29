@@ -2,8 +2,6 @@ package cluster
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
@@ -35,7 +33,7 @@ const (
 	// ReasonScanNotOk is the upload reason code of a cluster that was not uploaded because its scan was not ok.
 	ReasonScanNotOk = "scan-not-ok"
 
-	// ResultsRepoName is the Artifactory repository the CBOMs are uploaded to, at <cluster>-<hash>/<scanner file name>.
+	// ResultsRepoName is the Artifactory repository the CBOMs are uploaded to, at <cluster>/<scanner file name>.
 	// The name has no timestamp, so a rerun replaces the cluster's previous artifact.
 	ResultsRepoName = "jf-cluster-scan"
 
@@ -126,12 +124,11 @@ func safePathSegment(name string) string {
 	return segment
 }
 
-// UploadSegment is the folder name of a cluster's artifact: the safe identity plus the
-// first 6 hex chars of sha256(context + NUL + clusterName), so identities that sanitise to the same text, or a cluster
-// that reports another cluster's name, never share a folder. Example: "prod-1-3fa9c1".
+// UploadSegment is the folder name of a cluster's artifact: the safe identity (the kubeconfig context).
+// The scanner's file name carries a hash of the full context, so two identities that sanitise to the same
+// folder still get different paths. Example: "prod-1".
 func UploadSegment(c scanner.ClusterResult) string {
-	sum := sha256.Sum256([]byte(c.Context + "\x00" + c.ClusterName))
-	return safePathSegment(scanner.ClusterIdentity(c)) + "-" + hex.EncodeToString(sum[:])[:6]
+	return safePathSegment(scanner.ClusterIdentity(c))
 }
 
 func (u *XrayUploader) Upload(ctx context.Context, c scanner.ClusterResult) UploadResult {
