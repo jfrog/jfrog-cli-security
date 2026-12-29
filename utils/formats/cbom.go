@@ -9,8 +9,8 @@ import (
 // noValue is printed in a table cell that has no value (the scan gave no counts for the target).
 const noValue = "-"
 
-// CbomRow is the CBOM information of one scan target in the simple-json output.
-type CbomRow struct {
+// CbomSummaryRow is the CBOM information of one scan target in the simple-json output.
+type CbomSummaryRow struct {
 	// Name is the display name of the target (cluster name, image name...).
 	Name string `json:"name"`
 	// Target is the physical location (kube context, image reference...).
@@ -34,8 +34,8 @@ type CbomUploadRow struct {
 	Link       string `json:"link,omitempty"`
 }
 
-// CbomTableRow is one row of the CBOM table. The count columns are printed with the extended table only.
-type CbomTableRow struct {
+// CbomSummaryTableRow is one row of the CBOM table. The count columns are printed with the extended table only.
+type CbomSummaryTableRow struct {
 	Name string `col-name:"Target"`
 	Scan string `col-name:"Scan"`
 	// Upload and Reason are hidden when no row has a value.
@@ -60,10 +60,10 @@ type CbomTableRow struct {
 	Protocols    string `col-name:"Protocols" extended:"true"`
 }
 
-// ConvertToCbomTableRow converts the simple-json rows to table rows. The values are expected to be sanitised already.
-func ConvertToCbomTableRow(rows []CbomRow) (tableRows []CbomTableRow) {
+// ConvertToCbomSummaryTableRow converts the simple-json rows to table rows. The values are expected to be sanitised already.
+func ConvertToCbomSummaryTableRow(rows []CbomSummaryRow) (tableRows []CbomSummaryTableRow) {
 	for _, r := range rows {
-		row := CbomTableRow{
+		row := CbomSummaryTableRow{
 			Name: r.Name, Scan: r.Status, Reason: r.ReasonCode,
 			Assets: noValue, Posture: cbomutils.PostureVerdict(r.PostureCounts), Risk: cbomutils.RiskVerdict(r.ClassicalRiskCounts),
 			Vulnerable: noValue, Hybrid: noValue, Safe: noValue, Unknown: noValue,

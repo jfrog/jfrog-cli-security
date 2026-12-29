@@ -39,7 +39,7 @@ func (tc *CmdResultsTableConverter) Get() (formats.ResultsTables, error) {
 	return formats.ResultsTables{
 		LicensesTable: formats.ConvertToLicenseTableRow(simpleJsonFormat.Licenses),
 		SbomTable:     tc.sbomRows,
-		CbomTable:     formats.ConvertToCbomTableRow(simpleJsonFormat.Cbom),
+		CbomTable:     formats.ConvertToCbomSummaryTableRow(simpleJsonFormat.Cbom),
 
 		SecurityVulnerabilitiesTable:   formats.ConvertToScaVulnerabilityOrViolationTableRow(simpleJsonFormat.Vulnerabilities),
 		SecurityViolationsTable:        formats.ConvertToScaVulnerabilityOrViolationTableRow(simpleJsonFormat.SecurityViolations),

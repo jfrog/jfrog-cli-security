@@ -7,8 +7,8 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestConvertToCbomTableRow(t *testing.T) {
-	rows := ConvertToCbomTableRow([]CbomRow{
+func TestConvertToCbomSummaryTableRow(t *testing.T) {
+	rows := ConvertToCbomSummaryTableRow([]CbomSummaryRow{
 		{Name: "prod", Status: "ok", Partial: true, NotMeasured: []cbomutils.NotMeasuredEntry{{Area: "crds"}},
 			PostureCounts: &cbomutils.PostureCounts{QuantumVulnerable: 3, Hybrid: 1}, AssetCounts: &cbomutils.AssetCounts{Total: 4, Algorithm: 3, Certificate: 1},
 			Upload: &CbomUploadRow{Status: "failed", ReasonCode: "permission-denied"}},

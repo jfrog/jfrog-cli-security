@@ -804,7 +804,7 @@ func (sjc *CmdResultsSimpleJsonConverter) ParseCbom(cbom *results.CbomScanResult
 		return
 	}
 	// The values come from a scanner: sanitise them for printing here, so every output format is safe.
-	row := formats.CbomRow{
+	row := formats.CbomSummaryRow{
 		Name:       utils.Sanitize(sjc.currentTarget.Name),
 		Target:     utils.Sanitize(sjc.currentTarget.Target),
 		Status:     utils.Sanitize(cbom.Status),
