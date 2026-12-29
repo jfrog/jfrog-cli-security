@@ -429,9 +429,9 @@ var flagsMap = map[string]components.Flag{
 	// Cluster scan flags
 	ClusterCbom:                  components.NewBoolFlag(ClusterCbom, "Generate a CycloneDX CBOM (Cryptographic Bill of Materials)."),
 	ClusterContext:               components.NewStringFlag(ClusterContext, "The kubeconfig context to scan. Default: the current context."),
-	ClusterAllContexts:           components.NewBoolFlag(ClusterAllContexts, "Scan every context in the kubeconfig that passes --include and --exclude."),
-	ClusterInclude:               components.NewStringFlag(ClusterInclude, "Semicolon-separated(;) regular expressions (Go syntax) for context names: only matching contexts are scanned. Can be used only with --all-contexts. Default: all contexts."),
-	ClusterExclude:               components.NewStringFlag(ClusterExclude, "Semicolon-separated(;) regular expressions (Go syntax) for context names: matching contexts are skipped. Can be used only with --all-contexts. Default: none."),
+	ClusterAllContexts:           components.NewBoolFlag(ClusterAllContexts, "Scan every context in the kubeconfig that passes --include and --exclude. Implied by --include."),
+	ClusterInclude:               components.NewStringFlag(ClusterInclude, "Semicolon-separated(;) regular expressions (Go syntax) for context names: only matching contexts are scanned. Implies --all-contexts. Default: all contexts."),
+	ClusterExclude:               components.NewStringFlag(ClusterExclude, "Semicolon-separated(;) regular expressions (Go syntax) for context names: matching contexts are skipped. Can be used only with --all-contexts or --include. Default: none."),
 	ClusterJobs:                  components.NewStringFlag(ClusterJobs, "Number of clusters to scan in parallel. Can be used only with --all-contexts. Default: 4."),
 	ClusterTimeout:               components.NewStringFlag(ClusterTimeout, "Seconds before the scan of one cluster is abandoned. Default: 1800."),
 	ClusterNoProbe:               components.NewBoolFlag(ClusterNoProbe, "Make no TLS connections (and no DNS lookups) to the cluster's endpoints: the TLS probes are skipped."),

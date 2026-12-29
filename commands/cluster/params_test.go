@@ -17,8 +17,12 @@ func TestParamsValidate(t *testing.T) {
 	}{
 		{name: "minimal", params: Params{Cbom: true}},
 		{name: "missing cbom", params: Params{}, wantErr: "--cbom"},
-		{name: "include without all-contexts", params: Params{Cbom: true, Include: []string{"prod"}}, wantErr: "--all-contexts"},
-		{name: "exclude without all-contexts", params: Params{Cbom: true, Exclude: []string{"prod"}}, wantErr: "--all-contexts"},
+		{name: "include implies all-contexts", params: Params{Cbom: true, Include: []string{"prod"}}},
+		{name: "include with jobs implies all-contexts", params: Params{Cbom: true, Include: []string{"prod"}, Jobs: "2"}},
+		{name: "include with context", params: Params{Cbom: true, Include: []string{"prod"}, Context: "a"}, wantErr: "--include selects among all the contexts"},
+		{name: "include with api-server", params: Params{Cbom: true, Include: []string{"prod"}, APIServer: "https://k"}, wantErr: "--include selects among all the contexts"},
+		{name: "exclude without all-contexts", params: Params{Cbom: true, Exclude: []string{"prod"}}, wantErr: "--all-contexts or --include"},
+		{name: "exclude with include", params: Params{Cbom: true, Include: []string{"prod"}, Exclude: []string{"prod-2"}}},
 		{name: "include with all-contexts", params: Params{Cbom: true, AllContexts: true, Include: []string{"prod"}, Exclude: []string{"prod-2"}}},
 		{name: "context and all-contexts", params: Params{Cbom: true, AllContexts: true, Context: "a"}, wantErr: "cannot be used together"},
 		{name: "bad jobs", params: Params{Cbom: true, Jobs: "zero"}, wantErr: "--jobs"},
@@ -94,4 +98,10 @@ func TestRunValidatesBeforeAnything(t *testing.T) {
 func TestSplitList(t *testing.T) {
 	assert.Equal(t, []string{"a", "b"}, SplitList(" a;;b ; "))
 	assert.Empty(t, SplitList(""))
+}
+
+func TestIncludeImpliesAllContextsForTheScanner(t *testing.T) {
+	args := (&Params{Cbom: true, Include: []string{"prod"}, Exclude: []string{"prod-2"}}).scannerOptions().Args("/out")
+	assert.Equal(t, []string{"cluster-cbom", "--all-contexts", "--include=prod", "--exclude=prod-2", "--output-dir=/out"}, args)
+	assert.NotContains(t, (&Params{Cbom: true}).scannerOptions().Args("/out"), "--all-contexts")
 }

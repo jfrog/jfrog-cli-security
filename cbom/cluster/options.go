@@ -53,8 +53,11 @@ type Options struct {
 
 // Validate checks the flag combination. It performs no I/O and no network call.
 func (o Options) Validate() error {
-	if (len(o.Include) > 0 || len(o.Exclude) > 0) && !o.AllContexts {
-		return errorutils.CheckErrorf("--%s and --%s can be used only together with --%s", IncludeFlag, ExcludeFlag, AllContextsFlag)
+	if len(o.Include) > 0 && !o.AllContexts {
+		return errorutils.CheckErrorf("--%s can be used only together with --%s", IncludeFlag, AllContextsFlag)
+	}
+	if len(o.Exclude) > 0 && !o.AllContexts {
+		return errorutils.CheckErrorf("--%s can be used only together with --%s or --%s", ExcludeFlag, AllContextsFlag, IncludeFlag)
 	}
 	if o.AllContexts && o.Context != "" {
 		return errorutils.CheckErrorf("--%s and --%s cannot be used together", AllContextsFlag, ContextFlag)

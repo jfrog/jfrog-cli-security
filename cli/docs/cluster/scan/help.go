@@ -25,12 +25,12 @@ Common patterns:
   $ jf cluster scan --cbom
   $ jf cluster scan --cbom --context=prod-1
   $ jf cluster scan --cbom --format simple-json
-  $ jf cluster scan --cbom --all-contexts --include="prod" --exclude="prod-2" --ignore-unreachable
+  $ jf cluster scan --cbom --include="prod" --exclude="prod-2" --ignore-unreachable
 
 Gotchas:
 - --cbom is required. Unknown flags are rejected before any network call.
 - --format accepts table (default) or simple-json; any other value is rejected before any network call. Parse the output only with --format simple-json.
-- --include and --exclude work only with --all-contexts.
+- --include implies --all-contexts; --exclude needs --all-contexts or --include.
 - The output directory (--output-dir, or a temporary directory) is kept and holds cluster host names.
 - The command is hidden and not released yet.
 

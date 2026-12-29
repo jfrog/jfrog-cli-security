@@ -54,8 +54,8 @@ func TestClusterScanFlagValidation(t *testing.T) {
 		{name: "unknown format value", args: []string{"--cbom", "--format=xml"}, wantErr: "table, simple-json"},
 		{name: "format value is case sensitive", args: []string{"--cbom", "--format=JSON"}, wantErr: "invalid value for --format"},
 		{name: "missing cbom", args: []string{}, wantErr: "--cbom"},
-		{name: "include without all-contexts", args: []string{"--cbom", "--include=prod"}, wantErr: "--all-contexts"},
-		{name: "exclude without all-contexts", args: []string{"--cbom", "--exclude=prod"}, wantErr: "--all-contexts"},
+		{name: "include with context", args: []string{"--cbom", "--include=prod", "--context=a"}, wantErr: "--include selects among all the contexts"},
+		{name: "exclude without all-contexts", args: []string{"--cbom", "--exclude=prod"}, wantErr: "--all-contexts or --include"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -104,12 +104,12 @@ func TestClusterScanValidationErrorPrintsHelpAndIsLoggedOnce(t *testing.T) {
 	defer log.SetLogger(prev)
 
 	var err error
-	out := captureStdout(t, func() { _, err = runClusterApp(t, "--cbom", "--include=prod") })
+	out := captureStdout(t, func() { _, err = runClusterApp(t, "--cbom", "--exclude=prod") })
 	require.Error(t, err)
 	assert.Contains(t, out, "--cbom", "the command help is printed on a validation error")
 	assert.Contains(t, out, "USAGE")
 	// The caller prints the returned error; the action must not also log it.
-	assert.NotContains(t, logs.String(), "--include")
+	assert.NotContains(t, logs.String(), "--exclude")
 }
 
 func TestClusterScanFormatFlagIsParsed(t *testing.T) {

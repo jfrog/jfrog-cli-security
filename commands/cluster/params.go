@@ -64,6 +64,9 @@ func (p *Params) Validate() error {
 	if !p.Cbom {
 		return errorutils.CheckErrorf("the --%s flag is required: 'jf cluster scan' currently supports only CBOM scans", CbomFlag)
 	}
+	if len(p.Include) > 0 && !p.AllContexts && (p.Context != "" || p.APIServer != "" || p.EKSCluster != "" || p.AWSRegion != "") {
+		return errorutils.CheckErrorf("--include selects among all the contexts, so it cannot be used together with --context, --api-server, --eks-cluster or --aws-region")
+	}
 	if err := p.scannerOptions().Validate(); err != nil {
 		return err
 	}
@@ -75,10 +78,14 @@ func (p *Params) Validate() error {
 	return nil
 }
 
+// allContexts is true with --all-contexts, and also with --include: the include patterns select among all the contexts, so
+// providing them implies the flag.
+func (p *Params) allContexts() bool { return p.AllContexts || len(p.Include) > 0 }
+
 // scannerOptions are the flags that are forwarded to the scanner.
 func (p *Params) scannerOptions() scanner.Options {
 	return scanner.Options{
-		Context: p.Context, AllContexts: p.AllContexts, Include: p.Include, Exclude: p.Exclude, Jobs: p.Jobs,
+		Context: p.Context, AllContexts: p.allContexts(), Include: p.Include, Exclude: p.Exclude, Jobs: p.Jobs,
 		ClusterTimeout: p.ClusterTimeout, NoProbe: p.NoProbe, ProbeTimeout: p.ProbeTimeout, APIServer: p.APIServer,
 		MaxProbeTargets: p.MaxProbeTargets, DetectTLSInterception: p.DetectTLSInterception, EKSCluster: p.EKSCluster, AWSRegion: p.AWSRegion,
 	}
