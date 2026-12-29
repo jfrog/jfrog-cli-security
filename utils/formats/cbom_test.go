@@ -48,10 +48,9 @@ func TestCbomTableCellsAreColored(t *testing.T) {
 	assert.Contains(t, rows[0].Posture, "🔥")
 	assert.Contains(t, rows[0].Risk, red)
 	assert.Contains(t, rows[0].NotMeasured, yellow, "a not-measured count above zero is yellow")
-	assert.Contains(t, rows[0].Vulnerable, red)
-	assert.Contains(t, rows[0].Weak, red)
-	assert.Contains(t, rows[0].Deprecated, yellow)
-	assert.NotContains(t, rows[0].Hybrid, "\x1b", "zero and uncolored counts stay plain")
+	for _, count := range []string{rows[0].Vulnerable, rows[0].Hybrid, rows[0].Safe, rows[0].Unknown, rows[0].Weak, rows[0].Deprecated, rows[0].Acceptable, rows[0].RiskUnknown} {
+		assert.NotContains(t, count, "\x1b", "the posture and risk counts are never colored")
+	}
 	assert.Contains(t, rows[1].Scan, red, "unreachable is red like failed")
 	assert.Contains(t, rows[1].Reason, red)
 	assert.Contains(t, rows[1].Upload, gray)

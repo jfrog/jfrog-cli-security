@@ -81,10 +81,10 @@ func ConvertToCbomSummaryTableRow(rows []CbomSummaryRow) (tableRows []CbomSummar
 			}
 		}
 		if pc := r.PostureCounts; pc != nil {
-			row.Vulnerable, row.Hybrid, row.Safe, row.Unknown = renderCount(styleBad, pc.QuantumVulnerable), strconv.Itoa(pc.Hybrid), strconv.Itoa(pc.QuantumSafe), strconv.Itoa(pc.Unknown)
+			row.Vulnerable, row.Hybrid, row.Safe, row.Unknown = strconv.Itoa(pc.QuantumVulnerable), strconv.Itoa(pc.Hybrid), strconv.Itoa(pc.QuantumSafe), strconv.Itoa(pc.Unknown)
 		}
 		if rc := r.ClassicalRiskCounts; rc != nil {
-			row.Weak, row.Deprecated, row.Acceptable, row.RiskUnknown = renderCount(styleBad, rc.Weak), renderCount(styleWarn, rc.Deprecated), strconv.Itoa(rc.Acceptable), strconv.Itoa(rc.Unknown)
+			row.Weak, row.Deprecated, row.Acceptable, row.RiskUnknown = strconv.Itoa(rc.Weak), strconv.Itoa(rc.Deprecated), strconv.Itoa(rc.Acceptable), strconv.Itoa(rc.Unknown)
 		}
 		if ac := r.AssetCounts; ac != nil {
 			row.Assets = strconv.Itoa(ac.Total)
