@@ -7,9 +7,12 @@ import (
 	"testing"
 
 	"github.com/jfrog/jfrog-cli-security/utils"
+	"github.com/jfrog/jfrog-cli-security/utils/formats/sarifutils"
 	"github.com/jfrog/jfrog-cli-security/utils/results"
 	"github.com/jfrog/jfrog-client-go/xray/services"
+	"github.com/owenrumney/go-sarif/v3/pkg/report/v210/sarif"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestStripUnrequestedVulnerabilities(t *testing.T) {
@@ -85,5 +88,37 @@ func TestPrintJsonVulnerabilities(t *testing.T) {
 				assert.Empty(t, printed[0].Vulnerabilities)
 			}
 		})
+	}
+}
+
+// GitHub code scanning rejects a SARIF run without a "results" array ("Invalid SARIF. Missing 'results' array in run").
+// go-sarif v3.1.4 tagged Run.Results with omitempty, so runs without findings were written without the key (RTECO-2264).
+// This test guards against a regression in the library or in how we build runs.
+func TestWriteSarifResultsAsStringKeepsEmptyResultsArray(t *testing.T) {
+	newRun := sarif.NewRun().WithTool(sarif.NewTool().WithDriver(sarif.NewToolComponent().WithName("new-run")))
+	copiedRun := sarifutils.CopyRun(newRun)
+	runWithResult := sarifutils.CreateRunWithDummyResults(sarifutils.CreateDummyPassingResult("rule1"))
+
+	report := sarif.NewReport()
+	report.AddRun(newRun).AddRun(copiedRun).AddRun(runWithResult)
+
+	for _, escape := range []bool{false, true} {
+		sarifStr, err := WriteSarifResultsAsString(report, escape)
+		require.NoError(t, err)
+
+		var parsed struct {
+			Runs []map[string]json.RawMessage `json:"runs"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(sarifStr), &parsed))
+		require.Len(t, parsed.Runs, 3)
+
+		for i, expectedCount := range []int{0, 0, 1} {
+			rawResults, exists := parsed.Runs[i]["results"]
+			require.True(t, exists, "run %d is missing the 'results' key", i)
+			var results []json.RawMessage
+			require.NoError(t, json.Unmarshal(rawResults, &results))
+			assert.NotNil(t, results, "run %d has 'results' set to null instead of an array", i)
+			assert.Len(t, results, expectedCount, "run %d", i)
+		}
 	}
 }
