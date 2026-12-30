@@ -62,18 +62,6 @@ type Summary struct {
 	Clusters []ClusterResult
 }
 
-// SummaryReader reads and validates <outputDir>/summary.json. An unusable summary (missing, unparsable,
-// unknown schema major version or status) is an error.
-type SummaryReader interface {
-	Read(outputDir string) (*Summary, error)
-}
-
-// IncompleteSummaryReader is optionally implemented by a SummaryReader. ReadIncomplete accepts a summary written
-// by a scanner that was interrupted (complete=false), so finished clusters can still be uploaded.
-type IncompleteSummaryReader interface {
-	ReadIncomplete(outputDir string) (*Summary, error)
-}
-
 // ClusterIdentity is the name of a cluster in the report and in the artifact path: the kubeconfig context (user-controlled),
 // falling back to the cluster-reported name only when the context is empty. The cluster-reported name is untrusted.
 func ClusterIdentity(c ClusterResult) string {

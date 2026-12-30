@@ -92,7 +92,7 @@ func TestEndToEndWithAnalyzerManagerStub(t *testing.T) {
 	outDir := t.TempDir()
 	uploader := cluster.NewXrayUploader(&config.ServerDetails{Url: "https://platform.example.com/", XrayUrl: srv.URL + "/"}, "")
 	cmd := cluster.NewScanCommand(&cluster.Params{Cbom: true, Format: "simple-json", OutputDir: outDir}).
-		SetRunner(stubRunner{runner: &jas.AnalyzerManagerRunner{AnalyzerManagerPath: exe, Output: &progress, InterruptGracePeriod: 5 * time.Second}, fixture: filepath.Join("..", "..", "tests", "testdata", "cluster-scan", "real-shape")}).
+		SetScanner(scanner.NewScanner(stubRunner{runner: &jas.AnalyzerManagerRunner{AnalyzerManagerPath: exe, Output: &progress, InterruptGracePeriod: 5 * time.Second}, fixture: filepath.Join("..", "..", "tests", "testdata", "cluster-scan", "real-shape")}, nil)).
 		SetUploader(uploader).
 		SetPrepare(func(context.Context) error { return nil })
 	stdout := captureOutput(t, func() { require.NoError(t, cmd.RunWithContext(context.Background())) })

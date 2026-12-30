@@ -119,48 +119,31 @@ func (s *syncWriter) String() string {
 	return s.w.String()
 }
 
-func TestRunnerExitCodes(t *testing.T) {
-	testCases := []struct {
-		code        int
-		scannerRan  bool
-		errContains string
-	}{
-		{code: 0, scannerRan: true},
-		{code: 110, scannerRan: true},
-		{code: 111, scannerRan: true},
-		{code: 112, scannerRan: true},
-		{code: 113, scannerRan: true},
-		{code: 114, scannerRan: true},
-		{code: 31, errContains: "not entitled"},
-		{code: 13, errContains: "does not support"},
-		{code: 55, errContains: "operating system"},
-		{code: 51, errContains: "failed"},
-		{code: 52, errContains: "platform"},
-		{code: 54, errContains: "handshake"},
-		{code: 7, errContains: "unexpected exit code 7"},
-	}
-	for _, tc := range testCases {
-		t.Run("exit "+strconv.Itoa(tc.code), func(t *testing.T) {
+func TestRunnerReturnsTheRawExitCode(t *testing.T) {
+	for _, code := range []int{0, 7, 31, 51, 110, 114} {
+		t.Run("exit "+strconv.Itoa(code), func(t *testing.T) {
 			runner, _ := newStubRunner(t)
-			code, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "exit:" + strconv.Itoa(tc.code)}})
+			got, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "exit:" + strconv.Itoa(code)}})
 			require.NoError(t, err, "a non-zero exit code is not a runner error")
-			assert.Equal(t, tc.code, code)
-			ran, classifyErr := ClassifyCbomExitCode(code, "cluster scan")
-			assert.Equal(t, tc.scannerRan, ran)
-			if tc.errContains == "" {
-				assert.NoError(t, classifyErr)
-			} else {
-				require.Error(t, classifyErr)
-				assert.Contains(t, classifyErr.Error(), tc.errContains)
-			}
+			assert.Equal(t, code, got)
 		})
 	}
 }
 
-func TestClassifyNotEntitledIsNeverSuccess(t *testing.T) {
-	ran, err := ClassifyCbomExitCode(notEntitledExitCode, "cluster scan")
-	assert.False(t, ran)
-	assert.Error(t, err)
+func TestAnalyzerManagerExitCodeError(t *testing.T) {
+	for code, want := range map[int]string{
+		31: "not entitled", 13: "does not support", 55: "operating system", 51: "failed", 52: "platform", 54: "handshake",
+	} {
+		t.Run("exit "+strconv.Itoa(code), func(t *testing.T) {
+			err := AnalyzerManagerExitCodeError(code, "cluster scan")
+			require.Error(t, err, "31 is never success")
+			assert.Contains(t, err.Error(), want)
+		})
+	}
+	// The scanner's own codes and unknown codes are not the Analyzer Manager's: the caller decides.
+	for _, code := range []int{0, 7, 110, 114} {
+		assert.NoError(t, AnalyzerManagerExitCodeError(code, "cluster scan"), "exit %d", code)
+	}
 }
 
 func TestRunnerEnvArgvAndStdin(t *testing.T) {

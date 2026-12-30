@@ -14,7 +14,6 @@ import (
 
 	"github.com/jfrog/jfrog-cli-core/v2/common/format"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
-	"github.com/jfrog/jfrog-cli-security/jas"
 	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-cli-security/utils/results"
 	"github.com/jfrog/jfrog-cli-security/utils/results/output"
@@ -24,19 +23,15 @@ import (
 	"github.com/jfrog/jfrog-client-go/utils/log"
 )
 
-// Runner runs the Analyzer Manager command of the cluster scanner and returns its raw exit code.
-// The error is non-nil only when the process could not be started or waited for; a non-zero exit code is not an error.
-// Stdout and stderr of the scanner must go to the CLI logger (stderr), stdin must be closed.
-// On ctx cancellation the runner waits (bounded) for the process, then returns its exit code.
-type Runner interface {
-	Run(ctx context.Context, req jas.AnalyzerManagerRunRequest) (exitCode int, err error)
+// Scanner runs the cluster scanner and returns its summary. cbom/cluster.Scanner is the production implementation.
+type Scanner interface {
+	Scan(ctx context.Context, opts scanner.Options, outputDir string) (summary *scanner.Summary, interrupted bool, err error)
 }
 
 // ScanCommand is "jf cluster scan --cbom".
 type ScanCommand struct {
 	params   *Params
-	runner   Runner
-	reader   scanner.SummaryReader
+	scanner  Scanner
 	uploader Uploader
 	progress ioUtils.ProgressMgr
 	// prepare checks the prerequisites and downloads the Analyzer Manager; a field so tests can replace the network calls.
@@ -49,9 +44,8 @@ func NewScanCommand(params *Params) *ScanCommand {
 	return &ScanCommand{params: params}
 }
 
-func (c *ScanCommand) SetRunner(r Runner) *ScanCommand                       { c.runner = r; return c }
-func (c *ScanCommand) SetSummaryReader(r scanner.SummaryReader) *ScanCommand { c.reader = r; return c }
-func (c *ScanCommand) SetUploader(u Uploader) *ScanCommand                   { c.uploader = u; return c }
+func (c *ScanCommand) SetScanner(s Scanner) *ScanCommand   { c.scanner = s; return c }
+func (c *ScanCommand) SetUploader(u Uploader) *ScanCommand { c.uploader = u; return c }
 
 // SetPrepare replaces the default prerequisite step (Xray version and entitlement check, Analyzer Manager download).
 func (c *ScanCommand) SetPrepare(f func(ctx context.Context) error) *ScanCommand {
@@ -120,11 +114,8 @@ func (c *ScanCommand) RunWithContext(ctx context.Context) error {
 	if err := c.params.Validate(); err != nil {
 		return err
 	}
-	if c.runner == nil || c.uploader == nil {
+	if c.scanner == nil || c.uploader == nil {
 		return errorutils.CheckErrorf("'jf cluster scan' is not fully configured")
-	}
-	if c.reader == nil {
-		c.reader = scanner.NewSummaryReader()
 	}
 	if c.prepare == nil {
 		c.prepare = c.prepareScan
@@ -173,7 +164,7 @@ func (c *ScanCommand) RunWithContext(ctx context.Context) error {
 // notifyContext is signal.NotifyContext; a variable so tests can observe when the signal handler is released.
 var notifyContext = signal.NotifyContext
 
-// scan runs the Analyzer Manager and reads its summary. On interrupt the finished clusters of an incomplete summary are kept.
+// scan runs the scanner and returns its summary. On interrupt the finished clusters of an incomplete summary are kept.
 func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *scanner.Summary, interrupted bool, err error) {
 	scanCtx, stop := notifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	// Restore the default signal behaviour as soon as the first signal is seen, not only after the runner returns:
@@ -184,35 +175,10 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *scan
 	}()
 	log.Info("Scanning clusters...")
 	c.setHeadline("Scanning clusters...")
-	exitCode, runErr := c.runner.Run(scanCtx, jas.AnalyzerManagerRunRequest{Args: c.params.scannerOptions().Args(outputDir), ServerDetails: c.serverDetails})
-	interrupted = scanCtx.Err() != nil
+	summary, interrupted, err = c.scanner.Scan(scanCtx, c.params.scannerOptions(), outputDir)
 	// A second interrupt during the uploads stops the CLI (stop is idempotent).
 	stop()
-	if runErr != nil && !interrupted {
-		return nil, false, runErr
-	}
-	if !interrupted {
-		scannerRan, classifyErr := jas.ClassifyCbomExitCode(exitCode, "cluster scan")
-		if classifyErr != nil {
-			return nil, false, classifyErr
-		}
-		if !scannerRan {
-			return nil, false, errorutils.CheckErrorf("the cluster scanner did not run (exit code %d)", exitCode)
-		}
-	} else {
-		log.Warn("The scan was interrupted. Clusters that finished are uploaded.")
-	}
-	read := c.reader.Read
-	if r, ok := c.reader.(scanner.IncompleteSummaryReader); ok && interrupted {
-		read = r.ReadIncomplete
-	}
-	if summary, err = read(outputDir); err != nil {
-		if interrupted {
-			return nil, true, errorutils.CheckErrorf("the scan was interrupted and no usable results were produced: %s", err.Error())
-		}
-		return nil, false, errorutils.CheckErrorf("the scanner results are unusable, nothing was uploaded: %s", err.Error())
-	}
-	return summary, interrupted, nil
+	return summary, interrupted, err
 }
 
 // buildResults uploads the CBOM of every scanned cluster and returns the results to print, the lines of the table notes and

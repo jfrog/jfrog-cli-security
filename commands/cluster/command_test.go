@@ -211,7 +211,7 @@ func (h *harness) run(ctx context.Context, params *Params, up Uploader) error {
 	var runErr error
 	h.stdout.Reset()
 	h.stdout.WriteString(captureStdout(h.t, func() {
-		runErr = NewScanCommand(params).SetRunner(h.runner).SetUploader(up).SetPrepare(h.prereqs.Prepare).RunWithContext(ctx)
+		runErr = NewScanCommand(params).SetScanner(scanner.NewScanner(h.runner, nil)).SetUploader(up).SetPrepare(h.prereqs.Prepare).RunWithContext(ctx)
 	}))
 	return runErr
 }
@@ -461,7 +461,7 @@ func TestRunInvalidOutputIsFailedAndNeverUploaded(t *testing.T) {
 	assert.Equal(t, UploadStatusSkipped, r.Clusters[0].Upload.Status)
 }
 
-func TestRunUnusableSummaryUploadsNothing(t *testing.T) {
+func TestRunIncompleteSummaryWithoutClustersUploadsNothing(t *testing.T) {
 	h := newHarness(t)
 	h.runner.run = func(_ context.Context, dir string) int {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, scanner.SummaryFileName), []byte(`{"schemaVersion":1,"complete":false,"clusters":[]}`), 0o600))
@@ -470,8 +470,21 @@ func TestRunUnusableSummaryUploadsNothing(t *testing.T) {
 	up := &countingUploader{}
 	err := h.run(context.Background(), &Params{}, up)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "unusable")
+	assert.Contains(t, err.Error(), "incomplete")
 	assert.Empty(t, up.names)
+}
+
+func TestRunIncompleteSummaryUploadsTheFinishedClustersAndFails(t *testing.T) {
+	h := newHarness(t)
+	h.runner.run = func(_ context.Context, dir string) int {
+		writeSummary(t, dir, false, okCluster("done"))
+		return 112
+	}
+	up := &countingUploader{}
+	err := h.run(context.Background(), &Params{}, up)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "incomplete")
+	assert.Equal(t, []string{"done"}, up.names)
 }
 
 func TestRunInterruptUploadsFinishedClusters(t *testing.T) {
@@ -517,7 +530,7 @@ func TestRunProgressOnStderrAndStdoutIsOneDocument(t *testing.T) {
 
 func TestRunValidatesFirstNoPrerequisiteCheck(t *testing.T) {
 	h := newHarness(t)
-	err := NewScanCommand(&Params{}).SetRunner(h.runner).SetUploader(&countingUploader{}).SetPrepare(h.prereqs.Prepare).RunWithContext(context.Background())
+	err := NewScanCommand(&Params{}).SetScanner(scanner.NewScanner(h.runner, nil)).SetUploader(&countingUploader{}).SetPrepare(h.prereqs.Prepare).RunWithContext(context.Background())
 	require.Error(t, err)
 	assert.Zero(t, h.prereqs.prepared)
 	assert.Zero(t, h.runner.calls)
@@ -850,7 +863,7 @@ func TestRunShowsThePhasesOnTheProgressBar(t *testing.T) {
 	recorder := &headlineRecorder{}
 	captureStdout(t, func() {
 		cmd := NewScanCommand(&Params{Cbom: true, Format: string(format.SimpleJson), OutputDir: h.outputDir}).
-			SetRunner(h.runner).SetUploader(xray.uploader()).SetPrepare(h.prereqs.Prepare)
+			SetScanner(scanner.NewScanner(h.runner, nil)).SetUploader(xray.uploader()).SetPrepare(h.prereqs.Prepare)
 		cmd.SetProgress(recorder)
 		require.NoError(t, cmd.RunWithContext(context.Background()))
 	})
@@ -864,7 +877,7 @@ func TestRunPrintsTheResultsWhenTheProgressBarFailsToStop(t *testing.T) {
 	recorder := &headlineRecorder{quitErr: errors.New("cannot close the log file")}
 	out := captureStdout(t, func() {
 		cmd := NewScanCommand(&Params{Cbom: true, Format: string(format.SimpleJson), OutputDir: h.outputDir}).
-			SetRunner(h.runner).SetUploader(xray.uploader()).SetPrepare(h.prereqs.Prepare)
+			SetScanner(scanner.NewScanner(h.runner, nil)).SetUploader(xray.uploader()).SetPrepare(h.prereqs.Prepare)
 		cmd.SetProgress(recorder)
 		require.NoError(t, cmd.RunWithContext(context.Background()))
 	})

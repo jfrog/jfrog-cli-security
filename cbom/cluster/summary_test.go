@@ -66,7 +66,7 @@ func fixtureDir(t *testing.T, name string) string {
 
 func readFixture(t *testing.T, name string) *Summary {
 	t.Helper()
-	summary, err := NewSummaryReader().Read(fixtureDir(t, name))
+	summary, err := ReadSummary(fixtureDir(t, name))
 	require.NoError(t, err)
 	require.NotNil(t, summary)
 	return summary
@@ -74,7 +74,7 @@ func readFixture(t *testing.T, name string) *Summary {
 
 func TestReadOk(t *testing.T) {
 	dir := fixtureDir(t, "ok")
-	summary, err := NewSummaryReader().Read(dir)
+	summary, err := ReadSummary(dir)
 	require.NoError(t, err)
 	assert.Equal(t, 1, summary.SchemaVersion)
 	assert.True(t, summary.Complete)
@@ -108,28 +108,34 @@ func TestReadUnreachableAndFailed(t *testing.T) {
 	assert.Equal(t, StatusFailed, readFixture(t, "failed").Clusters[0].Status)
 }
 
+func TestReadIncompleteSummaryKeepsTheFinishedClusters(t *testing.T) {
+	summary, err := ReadSummary(fixtureDir(t, "incomplete"))
+	require.NoError(t, err)
+	assert.False(t, summary.Complete)
+}
+
 func TestReadUnusableSummary(t *testing.T) {
-	for _, name := range []string{"incomplete", "unknown-schema-major", "unknown-status"} {
+	for _, name := range []string{"unknown-schema-major", "unknown-status"} {
 		t.Run(name, func(t *testing.T) {
-			summary, err := NewSummaryReader().Read(fixtureDir(t, name))
+			summary, err := ReadSummary(fixtureDir(t, name))
 			assert.Error(t, err)
 			assert.Nil(t, summary)
 		})
 	}
 	t.Run("missing", func(t *testing.T) {
-		_, err := NewSummaryReader().Read(t.TempDir())
+		_, err := ReadSummary(t.TempDir())
 		assert.Error(t, err)
 	})
 	t.Run("malformed", func(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, SummaryFileName), []byte("{not json"), 0o600))
-		_, err := NewSummaryReader().Read(dir)
+		_, err := ReadSummary(dir)
 		assert.Error(t, err)
 	})
 	t.Run("missing schemaVersion", func(t *testing.T) {
 		dir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(dir, SummaryFileName), []byte(`{"complete":true,"clusters":[]}`), 0o600))
-		_, err := NewSummaryReader().Read(dir)
+		_, err := ReadSummary(dir)
 		assert.Error(t, err)
 	})
 }
@@ -160,7 +166,7 @@ func TestReadSymlinkRejected(t *testing.T) {
 	sum := sha256.Sum256(content)
 	body := `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"x","status":"ok","file":"link.cdx.json","sha256":"` + hex.EncodeToString(sum[:]) + `"}]}`
 	require.NoError(t, os.WriteFile(filepath.Join(dir, SummaryFileName), []byte(body), 0o600))
-	summary, err := NewSummaryReader().Read(dir)
+	summary, err := ReadSummary(dir)
 	require.NoError(t, err)
 	assert.Empty(t, summary.Clusters[0].Path)
 	assert.Contains(t, summary.Clusters[0].InvalidOutput, "regular")
@@ -171,7 +177,7 @@ func TestReadDirectoryAsFileRejected(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "d.cdx.json"), 0o700))
 	body := `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"x","status":"ok","file":"d.cdx.json","sha256":"00"}]}`
 	require.NoError(t, os.WriteFile(filepath.Join(dir, SummaryFileName), []byte(body), 0o600))
-	summary, err := NewSummaryReader().Read(dir)
+	summary, err := ReadSummary(dir)
 	require.NoError(t, err)
 	assert.Empty(t, summary.Clusters[0].Path)
 	assert.NotEmpty(t, summary.Clusters[0].InvalidOutput)
@@ -223,7 +229,7 @@ func TestReadNotMeasured(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			dir := writeRawSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"n","status":"unreachable","notMeasured":`+tc.field+`}]}`)
-			summary, err := NewSummaryReader().Read(dir)
+			summary, err := ReadSummary(dir)
 			require.NoError(t, err)
 			require.Len(t, summary.Clusters, 1)
 			assert.Equal(t, tc.want, summary.Clusters[0].NotMeasured)
@@ -255,7 +261,7 @@ func TestReadWrongTypedFieldsMakeTheSummaryUnusable(t *testing.T) {
 		"missing schema": `{"complete":true,"clusters":[]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := NewSummaryReader().Read(writeRawSummary(t, summary))
+			_, err := ReadSummary(writeRawSummary(t, summary))
 			assert.Error(t, err)
 		})
 	}
@@ -342,7 +348,7 @@ func TestReadEmptyWithBadChecksumIsInvalidOutput(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "e-a1b2c3d4.cdx.json"), []byte("{}"), 0o600))
 	raw := `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"e","status":"empty","file":"e-a1b2c3d4.cdx.json","sha256":"` + strings.Repeat("0", 64) + `"}]}`
 	require.NoError(t, os.WriteFile(filepath.Join(dir, SummaryFileName), []byte(raw), 0o600))
-	summary, err := NewSummaryReader().Read(dir)
+	summary, err := ReadSummary(dir)
 	require.NoError(t, err)
 	assert.NotEmpty(t, summary.Clusters[0].InvalidOutput)
 	assert.Empty(t, summary.Clusters[0].Path)
@@ -360,7 +366,7 @@ func TestReadPostureCounts(t *testing.T) {
 
 func TestReadAbsentCountsStayNil(t *testing.T) {
 	dir := writeRawSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"x","status":"unreachable"}]}`)
-	summary, err := NewSummaryReader().Read(dir)
+	summary, err := ReadSummary(dir)
 	require.NoError(t, err)
 	c := summary.Clusters[0]
 	assert.Nil(t, c.PostureCounts)
@@ -370,7 +376,7 @@ func TestReadAbsentCountsStayNil(t *testing.T) {
 
 func TestReadUnknownFutureStatusStillFails(t *testing.T) {
 	dir := writeRawSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"x","status":"emptyish"}]}`)
-	_, err := NewSummaryReader().Read(dir)
+	_, err := ReadSummary(dir)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknown cluster status")
 }
@@ -383,7 +389,7 @@ func TestReadNegativeCountsMakeTheClusterOutputInvalid(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writeRawSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"c","status":"ok","file":"c-a1b2c3d4.cdx.json","sha256":"x",`+counts+`}]}`)
-			summary, err := NewSummaryReader().Read(dir)
+			summary, err := ReadSummary(dir)
 			require.NoError(t, err)
 			require.Len(t, summary.Clusters, 1)
 			c := summary.Clusters[0]

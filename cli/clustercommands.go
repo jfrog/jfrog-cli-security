@@ -87,7 +87,6 @@ func ClusterScanCmd(c *components.Context) error {
 func newClusterScanCommand(params *cluster.Params, serverDetails *config.ServerDetails) *cluster.ScanCommand {
 	return cluster.NewScanCommand(params).
 		SetServerDetails(serverDetails).
-		SetRunner(&jas.AnalyzerManagerRunner{AnalyzerManagerPath: params.AnalyzerManagerPath}).
-		SetSummaryReader(scanner.NewSummaryReader()).
+		SetScanner(scanner.NewScanner(&jas.AnalyzerManagerRunner{AnalyzerManagerPath: params.AnalyzerManagerPath}, serverDetails)).
 		SetUploader(cluster.NewXrayUploader(serverDetails, params.Project))
 }

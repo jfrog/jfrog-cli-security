@@ -45,21 +45,10 @@ type rawCluster struct {
 	AssetCounts         *AssetCounts         `json:"assetCounts"`
 }
 
-type summaryReader struct{}
-
-// NewSummaryReader returns the SummaryReader for the scanner summary.json.
-func NewSummaryReader() SummaryReader { return summaryReader{} }
-
-func (summaryReader) Read(outputDir string) (*Summary, error) {
-	return readSummary(outputDir, false)
-}
-
-// ReadIncomplete is like Read but accepts complete=false (an interrupted scan). Summary.Complete stays false.
-func (summaryReader) ReadIncomplete(outputDir string) (*Summary, error) {
-	return readSummary(outputDir, true)
-}
-
-func readSummary(outputDir string, allowIncomplete bool) (*Summary, error) {
+// ReadSummary reads and validates <outputDir>/summary.json. An unusable summary (missing, unparsable, unknown schema version
+// or status) is an error. An incomplete summary (complete=false: the scan was interrupted) is returned with Summary.Complete false,
+// so the clusters that finished can still be used.
+func ReadSummary(outputDir string) (*Summary, error) {
 	absDir, err := filepath.Abs(outputDir)
 	if err != nil {
 		return nil, fmt.Errorf("resolving output directory: %w", err)
@@ -74,9 +63,6 @@ func readSummary(outputDir string, allowIncomplete bool) (*Summary, error) {
 	}
 	if raw.SchemaVersion != SupportedSchemaMajor {
 		return nil, fmt.Errorf("unsupported scanner summary schema version %d (supported: %d)", raw.SchemaVersion, SupportedSchemaMajor)
-	}
-	if !raw.Complete && !allowIncomplete {
-		return nil, fmt.Errorf("the scanner summary is incomplete: the scan stopped before all clusters were processed")
 	}
 	summary := &Summary{SchemaVersion: raw.SchemaVersion, Complete: raw.Complete}
 	for _, rc := range raw.Clusters {

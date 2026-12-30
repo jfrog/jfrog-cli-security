@@ -449,30 +449,25 @@ const (
 	cbomNoScannerExitCode    = 52
 	// cbomHandshakeUnavailableExitCode: the Analyzer Manager could not generate the handshake key the scanner requires; no scan started.
 	cbomHandshakeUnavailableExitCode = 54
-	// 110-114: the scanner ran; the outcome is in the scanner's own results file.
-	cbomScannerRanMinExitCode = 110
-	cbomScannerRanMaxExitCode = 114
 )
 
-// ClassifyCbomExitCode maps the exit code of an Analyzer Manager CBOM command to the caller's decision. scannerRan is true when
-// the scanner ran and its results must be read (0 and 110-114). Every other code is an error; unlike the JAS scanners, which
-// skip a scan the Platform is not entitled to, exit code 31 is never success here. scanName names the scan in the messages (e.g. "cluster scan").
-func ClassifyCbomExitCode(exitCode int, scanName string) (scannerRan bool, err error) {
-	switch {
-	case exitCode == 0 || (exitCode >= cbomScannerRanMinExitCode && exitCode <= cbomScannerRanMaxExitCode):
-		return true, nil
-	case exitCode == notEntitledExitCode:
-		return false, errorutils.CheckErrorf("the JFrog Platform is not entitled to run the %s (Analyzer Manager exit code %d). Check the subscription and the Xray configuration", scanName, exitCode)
-	case exitCode == unsupportedCommandExitCode:
-		return false, errorutils.CheckErrorf("this Analyzer Manager version does not support the %s command (exit code %d); version %s or later is required", scanName, exitCode, MinCbomAnalyzerManagerVersion)
-	case exitCode == unsupportedOsExitCode:
-		return false, errorutils.CheckErrorf("the %s is not supported on this operating system (Analyzer Manager exit code %d)", scanName, exitCode)
-	case exitCode == cbomOtherFailureExitCode:
-		return false, errorutils.CheckErrorf("the Analyzer Manager failed to run the %s (exit code %d). Run with JFROG_CLI_LOG_LEVEL=DEBUG for details", scanName, exitCode)
-	case exitCode == cbomHandshakeUnavailableExitCode:
-		return false, errorutils.CheckErrorf("the Analyzer Manager could not start the scanner of the %s: its handshake key is unavailable in this build (exit code %d). Use an official Analyzer Manager release", scanName, exitCode)
-	case exitCode == cbomNoScannerExitCode:
-		return false, errorutils.CheckErrorf("there is no scanner for the %s on this platform (Analyzer Manager exit code %d)", scanName, exitCode)
+// AnalyzerManagerExitCodeError returns the error for an exit code that the Analyzer Manager itself reports for a CBOM command, and
+// nil for any other code (which is the scanner's own code, or unknown: the caller decides). Unlike the JAS scanners, which skip a scan
+// the Platform is not entitled to, exit code 31 is never success here. scanName names the scan in the messages (e.g. "cluster scan").
+func AnalyzerManagerExitCodeError(exitCode int, scanName string) error {
+	switch exitCode {
+	case notEntitledExitCode:
+		return errorutils.CheckErrorf("the JFrog Platform is not entitled to run the %s (Analyzer Manager exit code %d). Check the subscription and the Xray configuration", scanName, exitCode)
+	case unsupportedCommandExitCode:
+		return errorutils.CheckErrorf("this Analyzer Manager version does not support the %s command (exit code %d); version %s or later is required", scanName, exitCode, MinCbomAnalyzerManagerVersion)
+	case unsupportedOsExitCode:
+		return errorutils.CheckErrorf("the %s is not supported on this operating system (Analyzer Manager exit code %d)", scanName, exitCode)
+	case cbomOtherFailureExitCode:
+		return errorutils.CheckErrorf("the Analyzer Manager failed to run the %s (exit code %d). Run with JFROG_CLI_LOG_LEVEL=DEBUG for details", scanName, exitCode)
+	case cbomHandshakeUnavailableExitCode:
+		return errorutils.CheckErrorf("the Analyzer Manager could not start the scanner of the %s: its handshake key is unavailable in this build (exit code %d). Use an official Analyzer Manager release", scanName, exitCode)
+	case cbomNoScannerExitCode:
+		return errorutils.CheckErrorf("there is no scanner for the %s on this platform (Analyzer Manager exit code %d)", scanName, exitCode)
 	}
-	return false, errorutils.CheckErrorf("the Analyzer Manager exited with unexpected exit code %d", exitCode)
+	return nil
 }
