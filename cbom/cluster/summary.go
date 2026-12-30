@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-
-	"github.com/jfrog/jfrog-cli-security/utils"
 )
 
 const (
@@ -85,16 +83,16 @@ func readSummary(outputDir string, allowIncomplete bool) (*Summary, error) {
 		switch rc.Status {
 		case StatusOK, StatusEmpty, StatusUnreachable, StatusFailed:
 		default:
-			return nil, fmt.Errorf("unknown cluster status %q in the scanner summary", utils.Sanitize(rc.Status))
+			return nil, fmt.Errorf("unknown cluster status %q in the scanner summary", rc.Status)
 		}
 		result := ClusterResult{
-			Context:     utils.Sanitize(rc.Context),
-			ClusterName: utils.Sanitize(rc.ClusterName),
+			Context:     rc.Context,
+			ClusterName: rc.ClusterName,
 			Status:      rc.Status,
-			ReasonCode:  utils.Sanitize(rc.ReasonCode),
+			ReasonCode:  rc.ReasonCode,
 			File:        rc.File,
 			SHA256:      rc.SHA256,
-			NotMeasured: sanitizeNotMeasured(rc.NotMeasured),
+			NotMeasured: rc.NotMeasured,
 		}
 		if HasCbom(rc.Status) {
 			if hasNegativeCount(rc) {
@@ -134,13 +132,6 @@ func hasNegativeCount(rc rawCluster) bool {
 		}
 	}
 	return false
-}
-
-func sanitizeNotMeasured(entries []NotMeasuredEntry) []NotMeasuredEntry {
-	for i := range entries {
-		entries[i] = NotMeasuredEntry{Area: utils.Sanitize(entries[i].Area), Reason: utils.Sanitize(entries[i].Reason)}
-	}
-	return entries
 }
 
 // validateCbomFile checks an ok entry's file and returns its absolute path, or a printable reason it is invalid.

@@ -52,7 +52,7 @@ type AnalyzerManagerRunRequest struct {
 type AnalyzerManagerRunner struct {
 	// AnalyzerManagerPath overrides the located Analyzer Manager executable (tests).
 	AnalyzerManagerPath string
-	// Output receives the sanitised scanner stdout and stderr lines. When nil, each line goes through the CLI logger at Debug level
+	// Output receives the scanner stdout and stderr lines. When nil, each line goes through the CLI logger at Debug level
 	// (stderr): the stdout of the CLI is reserved for the command's own result.
 	Output io.Writer
 	// InterruptGracePeriod is how long the scanner may take to stop after an interrupt before it is killed.

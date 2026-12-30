@@ -28,8 +28,8 @@ type (
 	NotMeasuredEntry    = cbomutils.NotMeasuredEntry
 )
 
-// ClusterResult is one entry of the scanner summary.json. Every string is already sanitised for printing,
-// except File and SHA256 which are only meaningful through Path.
+// ClusterResult is one entry of the scanner summary.json. The strings are the scanner's own: it cleans the names and
+// uses closed codes. File and SHA256 are only meaningful through Path.
 type ClusterResult struct {
 	Context     string
 	ClusterName string

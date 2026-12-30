@@ -494,18 +494,12 @@ func TestRunInterruptUploadsFinishedClusters(t *testing.T) {
 	assert.Equal(t, UploadStatusUploaded, r.Clusters[0].Upload.Status)
 }
 
-func TestRunHostileClusterNameIsSanitised(t *testing.T) {
+func TestRunUploadPathIsBuiltFromTheContextNotTheClusterName(t *testing.T) {
 	hostile := okCluster("evil")
-	hostile.name = "ev\x1b[31mil\u202e\n\x07-cluster"
-	hostile.reason = "r\x1b]0;title\x07eason"
+	hostile.name = "../evil/name"
 	h := newHarness(t, hostile)
 	xray := newXrayMock(t)
 	require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader()))
-	for _, out := range []string{h.stdout.String(), h.stderr.String()} {
-		assert.NotContains(t, out, "\x1b")
-		assert.NotContains(t, out, "\u202e")
-		assert.NotContains(t, out, "\x07")
-	}
 	r := h.report(t)
 	assert.Equal(t, "ctx-evil", r.Clusters[0].Cluster)
 	posts := xray.posted()
@@ -673,7 +667,7 @@ func TestUploadFolderIsSharedWhenSanitisedNamesCollide(t *testing.T) {
 	a.context, b.context = "prod/1", "prod:1"
 	pa := uploadOne(t, xray, a)
 	pb := uploadOne(t, xray, b)
-	// The folder is only the sanitised context; the scanner's file name carries a hash of the full context.
+	// The folder is only the safe context; the scanner's file name carries a hash of the full context.
 	assert.Regexp(t, `^prod_1$`, pa.RepoPath)
 	assert.Regexp(t, `^prod_1$`, pb.RepoPath)
 }

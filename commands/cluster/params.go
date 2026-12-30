@@ -5,7 +5,6 @@ import (
 
 	"github.com/jfrog/jfrog-cli-core/v2/common/format"
 	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
-	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
 )
 
@@ -73,7 +72,7 @@ func (p *Params) Validate() error {
 	switch p.Format {
 	case "", string(format.Table), string(format.SimpleJson):
 	default:
-		return errorutils.CheckErrorf("invalid value for --%s: %q, acceptable values are: %s, %s", FormatFlag, utils.Sanitize(p.Format), format.Table, format.SimpleJson)
+		return errorutils.CheckErrorf("invalid value for --%s: %q, acceptable values are: %s, %s", FormatFlag, p.Format, format.Table, format.SimpleJson)
 	}
 	return nil
 }

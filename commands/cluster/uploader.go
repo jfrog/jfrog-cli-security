@@ -113,7 +113,7 @@ var unsafePathChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 // so the result can never be "." or "..", and the length is bounded. An empty result becomes "cluster".
 // Use it for the repo_path and file_name of an upload, never the raw or printed name.
 func safePathSegment(name string) string {
-	segment := unsafePathChars.ReplaceAllString(utils.Sanitize(name), "_")
+	segment := unsafePathChars.ReplaceAllString(name, "_")
 	segment = strings.Trim(segment, "._")
 	if len(segment) > maxPathSegmentLength {
 		segment = strings.TrimRight(segment[:maxPathSegmentLength], "._")
@@ -151,7 +151,7 @@ func (u *XrayUploader) Upload(ctx context.Context, c scanner.ClusterResult) Uplo
 			return u.successResult(c, resp, params)
 		}
 		lastReason = classifyUploadError(err)
-		log.Debug(fmt.Sprintf("Upload attempt %d failed (%s): %s", attempt, lastReason, utils.Sanitize(err.Error())))
+		log.Debug(fmt.Sprintf("Upload attempt %d failed (%s): %s", attempt, lastReason, err.Error()))
 		if lastReason != ReasonRateLimited {
 			return UploadResult{ReasonCode: lastReason}
 		}
@@ -193,7 +193,7 @@ func (u *XrayUploader) attempt(ctx context.Context, params services.UploadScanCd
 }
 
 func (u *XrayUploader) successResult(c scanner.ClusterResult, resp *services.UploadScanCdxResponse, params services.UploadScanCdxParams) UploadResult {
-	result := UploadResult{Uploaded: true, Repo: utils.Sanitize(resp.Repository), Path: utils.SanitizeText(resp.Path, utils.MaxPrintedTextRunes)}
+	result := UploadResult{Uploaded: true, Repo: resp.Repository, Path: resp.Path}
 	if resp.Path == "" || u.serverDetails == nil || u.serverDetails.Url == "" {
 		return result
 	}

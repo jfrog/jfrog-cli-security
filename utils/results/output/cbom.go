@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/coreutils"
-	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-cli-security/utils/formats"
 	"github.com/jfrog/jfrog-cli-security/utils/results"
 	"github.com/jfrog/jfrog-client-go/utils/log"
@@ -44,7 +43,7 @@ func (rw *ResultsWriter) printCbomIfNeeded(tableContent formats.ResultsTables) e
 			continue
 		}
 		cbom := target.CbomResults.Posture
-		name := utils.Sanitize(target.Name)
+		name := target.Name
 		if rw.printExtended && cbom.HasCbom() && len(cbom.NotMeasured) > 0 {
 			notMeasured = append(notMeasured, notMeasuredLines(name, cbom)...)
 		}
@@ -66,15 +65,14 @@ func (rw *ResultsWriter) printCbomIfNeeded(tableContent formats.ResultsTables) e
 }
 
 // cbomLinkLine is "  <target>: <link>" (or repository/path when no link could be built); empty when the target has neither.
-// Printed outside the table, in full and without escape sequences, so the URL can be copied.
+// Printed outside the table, in full, so the URL can be copied.
 func cbomLinkLine(name string, upload *results.CbomUpload) string {
-	text := func(s string) string { return utils.SanitizeText(s, utils.MaxPrintedTextRunes) }
 	switch {
 	case upload == nil:
 	case upload.Link != "":
-		return "  " + name + ": " + text(upload.Link)
+		return "  " + name + ": " + upload.Link
 	case upload.Path != "":
-		return "  " + name + ": " + text(strings.TrimSuffix(upload.Repository, "/")+"/"+strings.TrimPrefix(upload.Path, "/"))
+		return "  " + name + ": " + strings.TrimSuffix(upload.Repository, "/") + "/" + strings.TrimPrefix(upload.Path, "/")
 	}
 	return ""
 }
@@ -90,7 +88,7 @@ func notMeasuredLines(name string, cbom *results.CryptoPosture) []string {
 	var groups []*group
 	index := map[string]*group{}
 	for _, entry := range cbom.NotMeasured {
-		reason := utils.Sanitize(entry.Reason)
+		reason := entry.Reason
 		if reason == "" {
 			reason = noReasonLabel
 		}
@@ -103,7 +101,7 @@ func notMeasuredLines(name string, cbom *results.CryptoPosture) []string {
 		if strings.HasPrefix(entry.Area, probeAreaPrefix) {
 			g.probes++
 		} else {
-			g.areas = append(g.areas, utils.Sanitize(entry.Area))
+			g.areas = append(g.areas, entry.Area)
 		}
 	}
 	noun := "areas"

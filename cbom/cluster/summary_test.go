@@ -40,7 +40,6 @@ var scanFixtures = map[string]struct {
 {"context":"c","clusterName":"d","status":"ok","file":"missing.cdx.json","sha256":"%SHA%"},
 {"context":"c","clusterName":"e","status":"ok","file":"","sha256":"%SHA%"}]}`, files: []string{}},
 	"wrong-checksum": {summary: `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"prod","status":"ok","file":"prod-a1b2c3d4.cdx.json","sha256":"d9298a10d1b0735837dc4bd85dac641b0f3cef27a47e5d53a54f2f3f5b2fcffa"}]}`, files: []string{"prod-a1b2c3d4.cdx.json"}},
-	"hostile-names":  {summary: `{"schemaVersion":1,"complete":true,"clusters":[{"context":"ctx\u001b[31mred\u202eevil\u0007","clusterName":"../evil\u202e\u0000/name\u200b","status":"ok","reasonCode":"bad\u001b]0;title\u0007code","file":"evil-a1b2c3d4.cdx.json","sha256":"%SHA%","notMeasured":[{"area":"a\u0001b\u2066c","reason":"r\u0007"}]}]}`, files: []string{"evil-a1b2c3d4.cdx.json"}},
 	"empty":          {summary: `{"schemaVersion":1,"complete":true,"clusters":[{"context":"ctx-empty","clusterName":"empty","status":"empty","file":"empty-a1b2c3d4.cdx.json","sha256":"%SHA%","notMeasured":[{"area":"secrets","reason":"permission-denied"}],"postureCounts":{"quantum-safe":0,"hybrid":0,"quantum-vulnerable":0,"unknown":0}}]}`, files: []string{"empty-a1b2c3d4.cdx.json"}},
 	"posture": {summary: `{"schemaVersion":1,"complete":true,"clusters":[
 {"context":"ctx-a","clusterName":"a","status":"ok","file":"a-a1b2c3d4.cdx.json","sha256":"%SHA%","postureCounts":{"quantum-safe":2,"hybrid":1,"quantum-vulnerable":13,"unknown":0,"future-key":7}},
@@ -187,16 +186,6 @@ func TestReadOversizeFileRejected(t *testing.T) {
 	assert.Contains(t, c.InvalidOutput, "size")
 }
 
-func TestReadHostileNamesSanitised(t *testing.T) {
-	c := readFixture(t, "hostile-names").Clusters[0]
-	assert.Equal(t, "ctxredevil", c.Context)
-	assert.Equal(t, "../evil/name", c.ClusterName)
-	assert.Equal(t, "badcode", c.ReasonCode)
-	assert.Equal(t, []NotMeasuredEntry{{Area: "abc", Reason: "r"}}, c.NotMeasured)
-	// The file itself is valid, so it is still uploadable, under a safe path segment.
-	assert.NotEmpty(t, c.Path)
-}
-
 func TestReadCbomFileDetectsTampering(t *testing.T) {
 	dir := t.TempDir()
 	content := []byte(`{"a":1}`)
@@ -226,11 +215,10 @@ func TestReadNotMeasured(t *testing.T) {
 		field string
 		want  []NotMeasuredEntry
 	}{
-		"objects":          {`[{"area":"x","reason":"y"}]`, []NotMeasuredEntry{{Area: "x", Reason: "y"}}},
-		"object extra":     {`[{"area":"x","reason":"y","more":1}]`, []NotMeasuredEntry{{Area: "x", Reason: "y"}}},
-		"area only":        {`[{"area":"x"}]`, []NotMeasuredEntry{{Area: "x"}}},
-		"escape in object": {`[{"area":"a\u001b[31mb","reason":"r\u0007s"}]`, []NotMeasuredEntry{{Area: "ab", Reason: "rs"}}},
-		"null":             {`null`, nil},
+		"objects":      {`[{"area":"x","reason":"y"}]`, []NotMeasuredEntry{{Area: "x", Reason: "y"}}},
+		"object extra": {`[{"area":"x","reason":"y","more":1}]`, []NotMeasuredEntry{{Area: "x", Reason: "y"}}},
+		"area only":    {`[{"area":"x"}]`, []NotMeasuredEntry{{Area: "x"}}},
+		"null":         {`null`, nil},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {

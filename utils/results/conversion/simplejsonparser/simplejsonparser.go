@@ -803,18 +803,17 @@ func (sjc *CmdResultsSimpleJsonConverter) ParseCryptoPosture(cbom *results.Crypt
 	if cbom == nil {
 		return
 	}
-	// The values come from a scanner: sanitise them for printing here, so every output format is safe.
 	row := formats.CbomSummaryRow{
-		Name:       utils.Sanitize(sjc.currentTarget.Name),
-		Target:     utils.Sanitize(sjc.currentTarget.Target),
-		Status:     utils.Sanitize(cbom.Status),
-		ReasonCode: utils.Sanitize(cbom.ReasonCode),
+		Name:       sjc.currentTarget.Name,
+		Target:     sjc.currentTarget.Target,
+		Status:     cbom.Status,
+		ReasonCode: cbom.ReasonCode,
 	}
 	if cbom.HasCbom() {
 		row.Partial = len(cbom.NotMeasured) > 0
 		row.NotMeasured = make([]cbomutils.NotMeasuredEntry, 0, len(cbom.NotMeasured))
 		for _, entry := range cbom.NotMeasured {
-			row.NotMeasured = append(row.NotMeasured, cbomutils.NotMeasuredEntry{Area: utils.Sanitize(entry.Area), Reason: utils.Sanitize(entry.Reason)})
+			row.NotMeasured = append(row.NotMeasured, cbomutils.NotMeasuredEntry{Area: entry.Area, Reason: entry.Reason})
 		}
 		row.PostureCounts, row.ClassicalRiskCounts, row.AssetCounts = cbom.PostureCounts, cbom.ClassicalRiskCounts, cbom.AssetCounts
 	} else {
@@ -822,11 +821,11 @@ func (sjc *CmdResultsSimpleJsonConverter) ParseCryptoPosture(cbom *results.Crypt
 	}
 	if cbom.Upload != nil {
 		row.Upload = &formats.CbomUploadRow{
-			Status:     utils.Sanitize(cbom.Upload.Status),
-			ReasonCode: utils.Sanitize(cbom.Upload.ReasonCode),
-			Repository: utils.Sanitize(cbom.Upload.Repository),
-			Path:       utils.SanitizeText(cbom.Upload.Path, utils.MaxPrintedTextRunes),
-			Link:       utils.SanitizeText(cbom.Upload.Link, utils.MaxPrintedTextRunes),
+			Status:     cbom.Upload.Status,
+			ReasonCode: cbom.Upload.ReasonCode,
+			Repository: cbom.Upload.Repository,
+			Path:       cbom.Upload.Path,
+			Link:       cbom.Upload.Link,
 		}
 	}
 	sjc.current.Cbom = append(sjc.current.Cbom, row)

@@ -61,7 +61,7 @@ type CbomSummaryTableRow struct {
 	NotMeasured string `col-name:"Not measured areas*"`
 }
 
-// ConvertToCbomSummaryTableRow converts the simple-json rows to table rows. The values are expected to be sanitised already.
+// ConvertToCbomSummaryTableRow converts the simple-json rows to table rows.
 func ConvertToCbomSummaryTableRow(rows []CbomSummaryRow) (tableRows []CbomSummaryTableRow) {
 	for _, r := range rows {
 		row := CbomSummaryTableRow{

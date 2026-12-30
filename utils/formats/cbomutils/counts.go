@@ -28,8 +28,7 @@ type AssetCounts struct {
 	Protocol    int `json:"protocol"`
 }
 
-// NotMeasuredEntry is one area the scanner could not measure and why. Both strings are expected to be already sanitised
-// for printing by whoever builds the entry. Reason is empty when the scanner gave none.
+// NotMeasuredEntry is one area the scanner could not measure and why. Both strings are the scanner's closed codes. Reason is empty when the scanner gave none.
 type NotMeasuredEntry struct {
 	Area   string `json:"area"`
 	Reason string `json:"reason"`

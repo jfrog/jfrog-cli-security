@@ -75,17 +75,17 @@ func ResolveOutputDir(p *Params) (dir string, err error) {
 	switch {
 	case statErr == nil:
 		if !info.IsDir() {
-			return "", errorutils.CheckErrorf("the output directory %q is not a directory", utils.Sanitize(p.OutputDir))
+			return "", errorutils.CheckErrorf("the output directory %q is not a directory", p.OutputDir)
 		}
 		if runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0 {
-			return "", errorutils.CheckErrorf("the output directory %q is group or world writable (mode %04o); use a private directory (chmod 700)", utils.Sanitize(p.OutputDir), info.Mode().Perm())
+			return "", errorutils.CheckErrorf("the output directory %q is group or world writable (mode %04o); use a private directory (chmod 700)", p.OutputDir, info.Mode().Perm())
 		}
 		entries, readErr := os.ReadDir(p.OutputDir)
 		if readErr != nil {
 			return "", errorutils.CheckError(readErr)
 		}
 		if len(entries) > 0 {
-			return "", errorutils.CheckErrorf("the output directory %q is not empty: use an empty or a new directory so results of an earlier run are never uploaded", utils.Sanitize(p.OutputDir))
+			return "", errorutils.CheckErrorf("the output directory %q is not empty: use an empty or a new directory so results of an earlier run are never uploaded", p.OutputDir)
 		}
 		return p.OutputDir, nil
 	case !os.IsNotExist(statErr):
@@ -140,12 +140,12 @@ func (c *ScanCommand) RunWithContext(ctx context.Context) error {
 	summary, interrupted, err := c.scan(ctx, outputDir)
 	if err != nil {
 		// The directory may hold the scanner's partial output; tell the user where it is.
-		log.Info(fmt.Sprintf("Output directory: %s", utils.SanitizeText(outputDir, utils.MaxPrintedTextRunes)))
+		log.Info(fmt.Sprintf("Output directory: %s", outputDir))
 		return err
 	}
 	cmdResults, notes, failures := c.buildResults(ctx, summary, interrupted)
 	// stdout holds only the results: the directory and the hostnames note go to stderr.
-	log.Info(fmt.Sprintf("Output directory: %s", utils.SanitizeText(outputDir, utils.MaxPrintedTextRunes)))
+	log.Info(fmt.Sprintf("Output directory: %s", outputDir))
 	log.Info("The files in the output directory contain cluster hostnames and addresses; handle them accordingly.")
 	// The bar is stopped before the results are printed: output written while it is live is redrawn over.
 	var quitErr error
@@ -208,9 +208,9 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *scan
 	}
 	if summary, err = read(outputDir); err != nil {
 		if interrupted {
-			return nil, true, errorutils.CheckErrorf("the scan was interrupted and no usable results were produced: %s", utils.Sanitize(err.Error()))
+			return nil, true, errorutils.CheckErrorf("the scan was interrupted and no usable results were produced: %s", err.Error())
 		}
-		return nil, false, errorutils.CheckErrorf("the scanner results are unusable, nothing was uploaded: %s", utils.Sanitize(err.Error()))
+		return nil, false, errorutils.CheckErrorf("the scanner results are unusable, nothing was uploaded: %s", err.Error())
 	}
 	return summary, interrupted, nil
 }
@@ -245,14 +245,14 @@ func (c *ScanCommand) buildResults(ctx context.Context, summary *scanner.Summary
 			if res.Uploaded {
 				cbom.Upload = &results.CbomUpload{Status: results.CbomUploadUploaded, Repository: res.Repo, Path: res.Path, Link: res.Link}
 				uploaded++
-				log.Info(fmt.Sprintf("Cluster %s uploaded: %s", name, utils.SanitizeText(res.Path, utils.MaxPrintedTextRunes)))
+				log.Info(fmt.Sprintf("Cluster %s uploaded: %s", name, res.Path))
 			} else {
-				cbom.Upload = &results.CbomUpload{Status: results.CbomUploadFailed, ReasonCode: utils.Sanitize(res.ReasonCode)}
+				cbom.Upload = &results.CbomUpload{Status: results.CbomUploadFailed, ReasonCode: res.ReasonCode}
 				uploadFailed++
-				fail(name, "upload failed ("+utils.Sanitize(res.ReasonCode)+")")
+				fail(name, "upload failed ("+res.ReasonCode+")")
 			}
 		case scanner.HasCbom(cl.Status):
-			log.Warn(fmt.Sprintf("Cluster %s: the CBOM file is invalid and is not uploaded: %s", name, utils.Sanitize(cl.InvalidOutput)))
+			log.Warn(fmt.Sprintf("Cluster %s: the CBOM file is invalid and is not uploaded: %s", name, cl.InvalidOutput))
 			fail(name, "invalid scanner output")
 		case cl.Status == scanner.StatusUnreachable:
 			if !c.params.IgnoreUnreachable {

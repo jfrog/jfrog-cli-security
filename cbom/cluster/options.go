@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"strconv"
 
-	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
 )
 
@@ -79,12 +78,12 @@ func (o Options) Validate() error {
 			continue
 		}
 		if n, err := strconv.Atoi(value); err != nil || n < 1 {
-			return errorutils.CheckErrorf("invalid value for --%s: %q, must be a positive integer", flag, utils.Sanitize(value))
+			return errorutils.CheckErrorf("invalid value for --%s: %q, must be a positive integer", flag, value)
 		}
 	}
 	if o.MaxProbeTargets != "" {
 		if n, err := strconv.Atoi(o.MaxProbeTargets); err != nil || n < 0 || n > MaxProbeTargetsLimit {
-			return errorutils.CheckErrorf("invalid value for --%s: %q, must be an integer between 0 (no cap) and %d", MaxProbeTargetsFlag, utils.Sanitize(o.MaxProbeTargets), MaxProbeTargetsLimit)
+			return errorutils.CheckErrorf("invalid value for --%s: %q, must be an integer between 0 (no cap) and %d", MaxProbeTargetsFlag, o.MaxProbeTargets, MaxProbeTargetsLimit)
 		}
 	}
 	if (o.EKSCluster != "" || o.AWSRegion != "") && o.AllContexts {
@@ -102,7 +101,7 @@ func (o Options) Validate() error {
 func validatePatterns(flag string, patterns []string) error {
 	for _, pattern := range patterns {
 		if _, err := regexp.Compile(pattern); err != nil {
-			return errorutils.CheckErrorf("invalid regular expression %q in --%s: %s", utils.Sanitize(pattern), flag, utils.Sanitize(err.Error()))
+			return errorutils.CheckErrorf("invalid regular expression %q in --%s: %s", pattern, flag, err.Error())
 		}
 	}
 	return nil
