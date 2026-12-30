@@ -298,6 +298,29 @@ func TestReadRegularFileRejectsFifo(t *testing.T) {
 	}
 }
 
+// The open itself must not wait for a writer: a FIFO that replaces the file after the Lstat is opened at once and
+// then rejected as not regular.
+func TestOpenWithoutBlockingReturnsAtOnceOnAFifo(t *testing.T) {
+	fifo := filepath.Join(t.TempDir(), "f.cdx.json")
+	makeFifo(t, fifo)
+	type opened struct {
+		f   *os.File
+		err error
+	}
+	done := make(chan opened, 1)
+	go func() { f, err := openWithoutBlocking(fifo); done <- opened{f, err} }()
+	select {
+	case o := <-done:
+		require.NoError(t, o.err)
+		defer func() { _ = o.f.Close() }()
+		info, err := o.f.Stat()
+		require.NoError(t, err)
+		assert.False(t, info.Mode().IsRegular())
+	case <-time.After(5 * time.Second):
+		t.Fatal("the open blocked on a FIFO")
+	}
+}
+
 // A symlink at the path (for example swapped in by the scanner output dir owner) is never read: Lstat rejects it, and
 // the post-open SameFile check covers a swap between the Lstat and the open.
 func TestReadRegularFileRejectsSymlink(t *testing.T) {
@@ -362,4 +385,24 @@ func TestReadUnknownFutureStatusStillFails(t *testing.T) {
 	_, err := NewSummaryReader().Read(dir)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "unknown cluster status")
+}
+
+func TestReadNegativeCountsMakeTheClusterOutputInvalid(t *testing.T) {
+	for name, counts := range map[string]string{
+		"posture": `"postureCounts":{"quantum-safe":-1,"hybrid":0,"quantum-vulnerable":0,"unknown":0}`,
+		"risk":    `"classicalRiskCounts":{"weak":0,"deprecated":-3,"acceptable":0,"unknown":0}`,
+		"assets":  `"assetCounts":{"total":-1,"algorithm":0,"certificate":0,"protocol":0}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeRawSummary(t, `{"schemaVersion":1,"complete":true,"clusters":[{"context":"c","clusterName":"c","status":"ok","file":"c-a1b2c3d4.cdx.json","sha256":"x",`+counts+`}]}`)
+			summary, err := NewSummaryReader().Read(dir)
+			require.NoError(t, err)
+			require.Len(t, summary.Clusters, 1)
+			c := summary.Clusters[0]
+			assert.Contains(t, c.InvalidOutput, "negative")
+			assert.Nil(t, c.PostureCounts)
+			assert.Nil(t, c.ClassicalRiskCounts)
+			assert.Nil(t, c.AssetCounts)
+		})
+	}
 }

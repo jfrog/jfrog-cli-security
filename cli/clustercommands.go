@@ -9,6 +9,7 @@ import (
 	clusterScanDocs "github.com/jfrog/jfrog-cli-security/cli/docs/cluster/scan"
 	"github.com/jfrog/jfrog-cli-security/commands/cluster"
 	"github.com/jfrog/jfrog-cli-security/jas"
+	"path/filepath"
 )
 
 func getClusterNameSpaceCommands() []components.Command {
@@ -47,11 +48,23 @@ func getClusterScanParams(c *components.Context) *cluster.Params {
 		Format:                c.GetStringFlagValue(flags.OutputFormat),
 		ExtendedTable:         c.GetBoolFlagValue(flags.ExtendedTable),
 		ServerId:              c.GetStringFlagValue(flags.ServerId),
-		AnalyzerManagerPath:   c.GetStringFlagValue(flags.AnalyzerManagerCustomPath),
+		AnalyzerManagerPath:   absoluteAnalyzerManagerPath(c.GetStringFlagValue(flags.AnalyzerManagerCustomPath)),
 		Project:               c.GetStringFlagValue(flags.Project),
 		IgnoreUnreachable:     c.GetBoolFlagValue(flags.ClusterIgnoreUnreachable),
 		Args:                  c.Arguments,
 	}
+}
+
+// absoluteAnalyzerManagerPath resolves the hidden Analyzer Manager path against the working directory: a bare file name would
+// otherwise be searched only in PATH when the runner starts it. An empty path (the default) stays empty.
+func absoluteAnalyzerManagerPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return path
 }
 
 func ClusterScanCmd(c *components.Context) error {

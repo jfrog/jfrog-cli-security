@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
 	"io"
@@ -842,9 +843,10 @@ type headlineRecorder struct {
 	ioUtils.ProgressMgr
 	headlines []string
 	quit      bool
+	quitErr   error
 }
 
-func (r *headlineRecorder) Quit() error { r.quit = true; return nil }
+func (r *headlineRecorder) Quit() error { r.quit = true; return r.quitErr }
 
 func (r *headlineRecorder) SetHeadlineMsg(msg string) { r.headlines = append(r.headlines, msg) }
 
@@ -860,4 +862,18 @@ func TestRunShowsThePhasesOnTheProgressBar(t *testing.T) {
 	})
 	assert.Equal(t, []string{"Scanning clusters...", "Uploading the CBOM to the platform..."}, recorder.headlines)
 	assert.True(t, recorder.quit, "the bar is stopped before the results are printed")
+}
+
+func TestRunPrintsTheResultsWhenTheProgressBarFailsToStop(t *testing.T) {
+	xray := newXrayMock(t)
+	h := newHarness(t, okCluster("prod"))
+	recorder := &headlineRecorder{quitErr: errors.New("cannot close the log file")}
+	out := captureStdout(t, func() {
+		cmd := NewScanCommand(&Params{Cbom: true, Format: string(format.SimpleJson), OutputDir: h.outputDir}).
+			SetRunner(h.runner).SetUploader(xray.uploader()).SetPrepare(h.prereqs.Prepare)
+		cmd.SetProgress(recorder)
+		require.NoError(t, cmd.RunWithContext(context.Background()))
+	})
+	assert.Contains(t, out, "prod")
+	assert.Len(t, xray.posted(), 1)
 }

@@ -204,6 +204,20 @@ func TestSortedSummaryOrdersByStatusThenName(t *testing.T) {
 	assert.Equal(t, "z-ok", in.Clusters[0].ClusterName, "the input is not modified")
 }
 
+func TestSortedSummaryRanksAnInvalidOutputClusterAsFailed(t *testing.T) {
+	in := &scanner.Summary{Clusters: []scanner.ClusterResult{
+		{ClusterName: "a-unreach", Context: "c1", Status: scanner.StatusUnreachable},
+		{ClusterName: "z-invalid", Context: "c2", Status: scanner.StatusOK, InvalidOutput: "the CBOM file is missing"},
+		{ClusterName: "b-ok", Context: "c3", Status: scanner.StatusOK},
+	}}
+	var got []string
+	for _, c := range sortedSummary(in).Clusters {
+		got = append(got, c.ClusterName)
+	}
+	// The table shows the invalid cluster as failed, so it is listed before the unreachable one.
+	assert.Equal(t, []string{"z-invalid", "a-unreach", "b-ok"}, got)
+}
+
 // tableOf returns the part of out before marker.
 func tableOf(t *testing.T, out, marker string) string {
 	t.Helper()

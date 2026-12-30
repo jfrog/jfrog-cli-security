@@ -148,10 +148,9 @@ func (c *ScanCommand) RunWithContext(ctx context.Context) error {
 	log.Info(fmt.Sprintf("Output directory: %s", utils.SanitizeText(outputDir, utils.MaxPrintedTextRunes)))
 	log.Info("The files in the output directory contain cluster hostnames and addresses; handle them accordingly.")
 	// The bar is stopped before the results are printed: output written while it is live is redrawn over.
+	var quitErr error
 	if c.progress != nil {
-		if err = c.progress.Quit(); err != nil {
-			return errorutils.CheckError(err)
-		}
+		quitErr = c.progress.Quit()
 	}
 	if err = output.NewResultsWriter(cmdResults).
 		SetOutputFormat(outputFormat(c.params.Format)).
@@ -160,6 +159,10 @@ func (c *ScanCommand) RunWithContext(ctx context.Context) error {
 		SetTableNotes(notes).
 		PrintScanResults(); err != nil {
 		return errorutils.CheckError(err)
+	}
+	if quitErr != nil {
+		// The CBOMs are already uploaded and printed: a bar that could not be closed is only worth a warning.
+		log.Warn(fmt.Sprintf("Failed to stop the progress bar: %s", quitErr.Error()))
 	}
 	if len(failures) > 0 {
 		return errorutils.CheckErrorf("cluster scan did not succeed: %s", strings.Join(failures, "; "))
@@ -282,15 +285,23 @@ func (c *ScanCommand) buildResults(ctx context.Context, summary *scanner.Summary
 
 // cryptoPosture maps a scanned cluster to the crypto posture of its target. A cluster whose file failed validation is a failed scan.
 func cryptoPosture(cl scanner.ClusterResult) *results.CryptoPosture {
-	r := &results.CryptoPosture{Status: cl.Status, ReasonCode: cl.ReasonCode}
-	if scanner.HasCbom(cl.Status) && cl.InvalidOutput != "" {
-		r.Status, r.ReasonCode = scanner.StatusFailed, scanner.InvalidOutputReason
+	r := &results.CryptoPosture{Status: displayStatus(cl), ReasonCode: cl.ReasonCode}
+	if displayStatus(cl) != cl.Status {
+		r.ReasonCode = scanner.InvalidOutputReason
 	}
 	if scanner.HasCbom(cl.Status) && cl.InvalidOutput == "" {
 		r.NotMeasured = cl.NotMeasured
 		r.PostureCounts, r.ClassicalRiskCounts, r.AssetCounts = cl.PostureCounts, cl.ClassicalRiskCounts, cl.AssetCounts
 	}
 	return r
+}
+
+// displayStatus is the scan status the output shows: a cluster whose CBOM file failed validation is a failed scan.
+func displayStatus(cl scanner.ClusterResult) string {
+	if scanner.HasCbom(cl.Status) && cl.InvalidOutput != "" {
+		return scanner.StatusFailed
+	}
+	return cl.Status
 }
 
 // statusOrder ranks the scan statuses for the output: what needs attention first.
@@ -309,7 +320,7 @@ func sortedSummary(summary *scanner.Summary) *scanner.Summary {
 	}
 	sort.SliceStable(sorted.Clusters, func(i, j int) bool {
 		a, b := sorted.Clusters[i], sorted.Clusters[j]
-		if ra, rb := rank(a.Status), rank(b.Status); ra != rb {
+		if ra, rb := rank(displayStatus(a)), rank(displayStatus(b)); ra != rb {
 			return ra < rb
 		}
 		if a.ClusterName != b.ClusterName {

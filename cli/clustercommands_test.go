@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -126,4 +127,14 @@ func TestClusterScanFormatFlagIsParsed(t *testing.T) {
 	}
 	assert.True(t, found, "--format is a flag of jf cluster scan")
 	assert.Contains(t, clusterScanDocs.GetAIDescription(), "--format simple-json")
+}
+
+func TestAbsoluteAnalyzerManagerPath(t *testing.T) {
+	assert.Equal(t, "", absoluteAnalyzerManagerPath(""))
+	wd, err := os.Getwd()
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(wd, "analyzerManager"), absoluteAnalyzerManagerPath("analyzerManager"))
+	assert.Equal(t, filepath.Join(wd, "analyzerManager"), absoluteAnalyzerManagerPath("./analyzerManager"))
+	abs := filepath.Join(wd, "x", "analyzerManager")
+	assert.Equal(t, abs, absoluteAnalyzerManagerPath(abs))
 }

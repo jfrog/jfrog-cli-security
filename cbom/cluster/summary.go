@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/jfrog/jfrog-cli-security/utils"
 )
@@ -96,18 +97,43 @@ func readSummary(outputDir string, allowIncomplete bool) (*Summary, error) {
 			NotMeasured: sanitizeNotMeasured(rc.NotMeasured),
 		}
 		if HasCbom(rc.Status) {
-			result.PostureCounts = rc.PostureCounts
-			result.ClassicalRiskCounts = rc.ClassicalRiskCounts
-			result.AssetCounts = rc.AssetCounts
-			if path, reason := validateCbomFile(absDir, rc.File, rc.SHA256); reason != "" {
-				result.InvalidOutput = reason
+			if hasNegativeCount(rc) {
+				// A negative count is not a measurement: the cluster's output is invalid and no count is reported.
+				result.InvalidOutput = "the scanner reported a negative count"
 			} else {
-				result.Path = path
+				result.PostureCounts = rc.PostureCounts
+				result.ClassicalRiskCounts = rc.ClassicalRiskCounts
+				result.AssetCounts = rc.AssetCounts
+				if path, reason := validateCbomFile(absDir, rc.File, rc.SHA256); reason != "" {
+					result.InvalidOutput = reason
+				} else {
+					result.Path = path
+				}
 			}
 		}
 		summary.Clusters = append(summary.Clusters, result)
 	}
 	return summary, nil
+}
+
+// hasNegativeCount reports whether any of the cluster's counts is below zero.
+func hasNegativeCount(rc rawCluster) bool {
+	var values []int
+	if pc := rc.PostureCounts; pc != nil {
+		values = append(values, pc.QuantumSafe, pc.Hybrid, pc.QuantumVulnerable, pc.Unknown)
+	}
+	if rr := rc.ClassicalRiskCounts; rr != nil {
+		values = append(values, rr.Weak, rr.Deprecated, rr.Acceptable, rr.Unknown)
+	}
+	if ac := rc.AssetCounts; ac != nil {
+		values = append(values, ac.Total, ac.Algorithm, ac.Certificate, ac.Protocol)
+	}
+	for _, v := range values {
+		if v < 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func sanitizeNotMeasured(entries []NotMeasuredEntry) []NotMeasuredEntry {
@@ -180,7 +206,7 @@ func readRegularFile(path string, limit int64) ([]byte, error) {
 	if !linfo.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
 	}
-	f, err := os.Open(path)
+	f, err := openWithoutBlocking(path)
 	if err != nil {
 		return nil, err
 	}
@@ -200,4 +226,10 @@ func readRegularFile(path string, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("%s exceeds the size limit", filepath.Base(path))
 	}
 	return data, nil
+}
+
+// openWithoutBlocking opens path for reading. O_NONBLOCK makes the open of a FIFO that was swapped in after the Lstat
+// return at once instead of waiting for a writer, so the checks that follow can reject it. It has no effect on a regular file.
+func openWithoutBlocking(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 }
