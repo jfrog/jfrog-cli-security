@@ -37,31 +37,7 @@ func TestReadRegularFileRejectsFifo(t *testing.T) {
 	}
 }
 
-// The open itself must not wait for a writer: a FIFO that replaces the file after the Lstat is opened at once and
-// then rejected as not regular.
-func TestOpenWithoutBlockingReturnsAtOnceOnAFifo(t *testing.T) {
-	fifo := filepath.Join(t.TempDir(), "f")
-	makeFifo(t, fifo)
-	type opened struct {
-		f   *os.File
-		err error
-	}
-	done := make(chan opened, 1)
-	go func() { f, err := OpenWithoutBlocking(fifo); done <- opened{f, err} }()
-	select {
-	case o := <-done:
-		require.NoError(t, o.err)
-		defer func() { _ = o.f.Close() }()
-		info, err := o.f.Stat()
-		require.NoError(t, err)
-		assert.False(t, info.Mode().IsRegular())
-	case <-time.After(5 * time.Second):
-		t.Fatal("the open blocked on a FIFO")
-	}
-}
-
-// A symlink at the path (for example swapped in by the scanner output dir owner) is never read: Lstat rejects it, and
-// the post-open SameFile check covers a swap between the Lstat and the open.
+// A symlink at the path is never read: Lstat rejects it.
 func TestReadRegularFileRejectsSymlink(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "real")

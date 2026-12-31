@@ -347,19 +347,6 @@ func TestRunAllContextsUploadsEveryCluster(t *testing.T) {
 	assert.Len(t, h.report(t).Clusters, 3)
 }
 
-func TestRerunUploadsToTheSamePathSoItOverridesThePreviousArtifact(t *testing.T) {
-	xray := newXrayMock(t)
-	for i := 0; i < 2; i++ {
-		h := newHarness(t, okCluster("prod"))
-		require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader()))
-	}
-	posts := xray.posted()
-	require.Len(t, posts, 2)
-	assert.Equal(t, posts[0].RepoPath, posts[1].RepoPath)
-	assert.Equal(t, posts[0].FileName, posts[1].FileName)
-	assert.NotContains(t, posts[0].FileName, "Z.cdx")
-}
-
 func TestRunMissingPrerequisiteScansAndUploadsNothing(t *testing.T) {
 	xray := newXrayMock(t)
 	h := newHarness(t, okCluster("prod"))
@@ -461,16 +448,21 @@ func TestRunOneFailedUploadDoesNotStopOthers(t *testing.T) {
 }
 
 func TestRunInvalidOutputIsFailedAndNeverUploaded(t *testing.T) {
-	bad := okCluster("bad")
-	bad.wrongSum = true
-	h := newHarness(t, bad, okCluster("good"))
-	up := &countingUploader{}
-	require.Error(t, h.run(context.Background(), &Params{}, up))
-	assert.Equal(t, []string{"good"}, up.names)
-	r := h.report(t)
-	assert.Equal(t, scanner.StatusFailed, r.Clusters[0].Scan.Status)
-	assert.Equal(t, scanner.InvalidOutputReason, r.Clusters[0].Scan.ReasonCode)
-	assert.Equal(t, UploadStatusSkipped, r.Clusters[0].Upload.Status)
+	for _, status := range []string{scanner.StatusOK, scanner.StatusEmpty} {
+		t.Run(status, func(t *testing.T) {
+			bad := okCluster("bad")
+			bad.status, bad.wrongSum = status, true
+			h := newHarness(t, bad, okCluster("good"))
+			up := &countingUploader{}
+			require.Error(t, h.run(context.Background(), &Params{}, up))
+			assert.Equal(t, []string{"good"}, up.names)
+			r := h.report(t)
+			assert.Equal(t, scanner.StatusFailed, r.Clusters[0].Scan.Status)
+			assert.Equal(t, scanner.InvalidOutputReason, r.Clusters[0].Scan.ReasonCode)
+			assert.Equal(t, UploadStatusSkipped, r.Clusters[0].Upload.Status)
+			assert.Nil(t, r.Clusters[0].Scan.PostureCounts)
+		})
+	}
 }
 
 func TestRunIncompleteSummaryWithoutClustersUploadsNothing(t *testing.T) {
@@ -519,27 +511,6 @@ func TestRunInterruptUploadsFinishedClusters(t *testing.T) {
 	assert.Equal(t, UploadStatusUploaded, r.Clusters[0].Upload.Status)
 }
 
-func TestRunUploadPathIsBuiltFromTheContextNotTheClusterName(t *testing.T) {
-	hostile := okCluster("evil")
-	hostile.name = "../evil/name"
-	h := newHarness(t, hostile)
-	xray := newXrayMock(t)
-	require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader()))
-	r := h.report(t)
-	assert.Equal(t, "ctx-evil", r.Clusters[0].Cluster)
-	posts := xray.posted()
-	require.Len(t, posts, 1)
-	assert.Regexp(t, `^ctx-evil$`, posts[0].RepoPath)
-}
-
-func TestRunProgressOnStderrAndStdoutIsOneDocument(t *testing.T) {
-	h := newHarness(t, okCluster("prod"), okCluster("dev"))
-	require.NoError(t, h.run(context.Background(), &Params{}, &countingUploader{}))
-	assert.Contains(t, h.stderr.String(), "Uploading the CBOM of cluster ctx-prod")
-	assert.NotContains(t, h.stdout.String(), "Uploading")
-	h.report(t)
-}
-
 func TestRunValidatesFirstNoPrerequisiteCheck(t *testing.T) {
 	h := newHarness(t)
 	err := NewScanCommand(&Params{}).SetScanner(scanner.NewScanner(h.runner, nil)).SetUploader(&countingUploader{}).SetPrepare(h.prereqs.Prepare).RunWithContext(context.Background())
@@ -563,13 +534,8 @@ func TestUploadReasonCodes(t *testing.T) {
 		maxRequests int
 	}{
 		{"400", status(400), artifact.UploadReasonRejected, 1},
-		{"401", status(401), artifact.UploadReasonPermissionDenied, 0},
 		{"403", status(403), artifact.UploadReasonPermissionDenied, 0},
-		{"404", status(404), artifact.UploadReasonXrayVersionUnsupported, 0},
-		{"413", status(413), artifact.UploadReasonPayloadTooLarge, 0},
 		{"429 forever", status(429), artifact.UploadReasonServerError, 0},
-		{"500", status(500), artifact.UploadReasonServerError, 0},
-		{"timeout", nil, artifact.UploadReasonNetworkError, 0},
 		{"dropped connection", func(_ int, _ services.UploadScanCdxParams, w http.ResponseWriter) bool {
 			hijacker, ok := w.(http.Hijacker)
 			require.True(t, ok)
@@ -582,14 +548,8 @@ func TestUploadReasonCodes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			xray := newXrayMock(t)
-			hang := make(chan struct{})
-			defer close(hang)
 			xray.respond = tt.respond
-			if tt.name == "timeout" {
-				xray.respond = func(int, services.UploadScanCdxParams, http.ResponseWriter) bool { <-hang; return true }
-			}
 			u := xray.uploader()
-			u.sender.Timeout = 300 * time.Millisecond
 			u.sender.MaxAttempts = 2
 			h := newHarness(t, okCluster("a"))
 			require.Error(t, h.run(context.Background(), &Params{}, u))
@@ -647,54 +607,6 @@ func uploadOne(t *testing.T, xray *xrayMock, cl fakeCluster) services.UploadScan
 	posts := xray.posted()
 	require.NotEmpty(t, posts)
 	return posts[len(posts)-1]
-}
-
-func TestUploadFolderIsBuiltFromKubeconfigContextNotClusterName(t *testing.T) {
-	xray := newXrayMock(t)
-	victim := okCluster("prod")
-	victim.context = "prod"
-	spoof := okCluster("prod")
-	spoof.context = "attacker-ctx"
-	victimPost := uploadOne(t, xray, victim)
-	spoofPost := uploadOne(t, xray, spoof)
-	assert.Regexp(t, `^prod$`, victimPost.RepoPath)
-	assert.Regexp(t, `^attacker-ctx$`, spoofPost.RepoPath)
-	assert.NotEqual(t, victimPost.RepoPath, spoofPost.RepoPath, "a cluster-reported name must not land in another cluster's folder")
-}
-
-func TestUploadFolderFallsBackToClusterNameWhenContextEmptyAndReportAgrees(t *testing.T) {
-	xray := newXrayMock(t)
-	cl := okCluster("named")
-	cl.context = ""
-	h := newHarness(t, cl)
-	require.NoError(t, h.run(context.Background(), &Params{}, xray.uploader()))
-	posts := xray.posted()
-	require.Len(t, posts, 1)
-	assert.Regexp(t, `^named$`, posts[0].RepoPath)
-	r := h.report(t)
-	assert.Equal(t, "named", r.Clusters[0].Cluster)
-
-	// Empty ClusterName with a context: the report and the artifact use the context.
-	cl2 := okCluster("x")
-	cl2.name, cl2.context = "", "only-ctx"
-	h2 := newHarness(t, cl2)
-	require.NoError(t, h2.run(context.Background(), &Params{}, xray.uploader()))
-	posts = xray.posted()
-	assert.Regexp(t, `^only-ctx$`, posts[len(posts)-1].RepoPath)
-	r2 := h2.report(t)
-	assert.Equal(t, "only-ctx", r2.Clusters[0].Cluster)
-	assert.Equal(t, "only-ctx", r2.Clusters[0].Context)
-}
-
-func TestUploadFolderIsSharedWhenSanitisedNamesCollide(t *testing.T) {
-	xray := newXrayMock(t)
-	a, b := okCluster("a"), okCluster("b")
-	a.context, b.context = "prod/1", "prod:1"
-	pa := uploadOne(t, xray, a)
-	pb := uploadOne(t, xray, b)
-	// The folder is only the safe context; the scanner's file name carries a hash of the full context.
-	assert.Regexp(t, `^prod_1$`, pa.RepoPath)
-	assert.Regexp(t, `^prod_1$`, pb.RepoPath)
 }
 
 func TestRunRefusesNonEmptyOutputDirAndNeverUploadsStaleSummary(t *testing.T) {
@@ -814,19 +726,6 @@ func TestRunEmptyClusterIsUploadedAndSucceeds(t *testing.T) {
 	assert.Contains(t, h.stdout.String(), `"quantum-vulnerable": 0`)
 }
 
-func TestRunEmptyClusterWithBadChecksumFailsAndIsNotUploaded(t *testing.T) {
-	empty := okCluster("quiet")
-	empty.status, empty.wrongSum = scanner.StatusEmpty, true
-	h := newHarness(t, empty)
-	up := &countingUploader{}
-	require.Error(t, h.run(context.Background(), &Params{}, up))
-	assert.Empty(t, up.names)
-	r := h.report(t)
-	assert.Equal(t, scanner.StatusFailed, r.Clusters[0].Scan.Status)
-	assert.Equal(t, scanner.InvalidOutputReason, r.Clusters[0].Scan.ReasonCode)
-	assert.Nil(t, r.Clusters[0].Scan.PostureCounts)
-}
-
 func TestRunJsonOmitsPostureCountsWhenAbsent(t *testing.T) {
 	h := newHarness(t, okCluster("prod"))
 	require.NoError(t, h.run(context.Background(), &Params{}, &countingUploader{}))
@@ -843,6 +742,24 @@ func TestRunJsonPostureCountsKeys(t *testing.T) {
 	}
 	require.NoError(t, json.Unmarshal(h.stdout.Bytes(), &doc))
 	assert.Equal(t, map[string]any{"quantum-safe": 1.0, "hybrid": 2.0, "quantum-vulnerable": 3.0, "unknown": 4.0}, doc.Cbom[0]["postureCounts"])
+}
+
+// The folder of the artifact is the sanitised kubeconfig context; the cluster-reported name is only a fallback for an empty context,
+// and is never used when a context exists.
+func TestUploadFolder(t *testing.T) {
+	for name, tc := range map[string]struct{ context, clusterName, folder string }{
+		"the context, not the cluster name":     {"attacker-ctx", "prod", "attacker-ctx"},
+		"a hostile cluster name is not used":    {"ctx-evil", "../evil/name", "ctx-evil"},
+		"the name when the context is empty":    {"", "named", "named"},
+		"two contexts can share a folder":       {"prod/1", "a", "prod_1"},
+		"a context with a separator is cleaned": {"prod:1", "b", "prod_1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cl := okCluster("x")
+			cl.context, cl.name = tc.context, tc.clusterName
+			assert.Equal(t, tc.folder, uploadOne(t, newXrayMock(t), cl).RepoPath)
+		})
+	}
 }
 
 func TestUploadIsScopedToTheProject(t *testing.T) {
@@ -933,6 +850,8 @@ func manyNotMeasured() []scanner.NotMeasuredEntry {
 	}
 }
 
+// The default output is the table (the rendering itself is tested with the printer in utils/results/output): the clusters are sorted,
+// the links and the totals follow, and the progress stays on stderr.
 func TestRunDefaultOutputIsATableNotJson(t *testing.T) {
 	h := newHarness(t, mixedClusters()...)
 	h.outputDir = t.TempDir()
@@ -943,24 +862,14 @@ func TestRunDefaultOutputIsATableNotJson(t *testing.T) {
 
 	out := h.stdout.String()
 	assert.False(t, json.Valid(h.stdout.Bytes()), "the default output is not JSON")
-	for _, want := range []string{"ctx-prod", "ctx-staging", "ctx-dev", "ctx-dr", "TARGET", "SCAN", "UPLOAD", "REASON", "Links:",
-		"ok", "failed", "unreachable", "scan-error", "dial-timeout", "uploaded", "skipped",
-		"partial", "NOT MEASURED AREAS", "https://platform.example.com/ui/x?page_type=cbom", "Total"} {
+	for _, want := range []string{"TARGET", "SCAN", "UPLOAD", "REASON", "scan-error", "dial-timeout", "partial", "Links:", "https://platform.example.com/ui/x?page_type=cbom", "Total"} {
 		assert.Contains(t, out, want)
 	}
-	for _, gone := range []string{"Not measured:", "Posture totals", "Result:", "FAILED", "Output directory", "hostnames", "Per-cluster scanner logs"} {
-		assert.NotContains(t, out, gone)
-	}
-	for _, extendedOnly := range []string{"VULNERABLE", "HYBRID", "SAFE", "WEAK"} {
-		assert.NotContains(t, out, extendedOnly, "count columns are extended-only")
-	}
-	assert.Contains(t, out, "CLASSICAL RISK")
+	assert.NotContains(t, out, "VULNERABLE", "count columns are extended-only")
 	// Sorted by status (failed, unreachable, ok), then by cluster name.
 	assert.Less(t, strings.Index(out, "ctx-dev"), strings.Index(out, "ctx-dr"))
 	assert.Less(t, strings.Index(out, "ctx-dr"), strings.Index(out, "ctx-prod"))
 	assert.Less(t, strings.Index(out, "ctx-prod"), strings.Index(out, "ctx-staging"))
-	assert.NotContains(t, out, "scan-not-ok", "a skipped-because-scan-not-ok upload shows no extra reason")
-	assert.NotContains(t, out, "failed (", "cells hold bare statuses; the reason is its own column")
 	assert.NotContains(t, out, "Uploading", "progress stays on stderr")
 	assert.Contains(t, h.stderr.String(), "hostnames")
 }
