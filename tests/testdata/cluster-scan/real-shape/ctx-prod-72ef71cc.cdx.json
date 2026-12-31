@@ -1,0 +1,287 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.7.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.7",
+  "serialNumber": "urn:uuid:11111111-2222-4333-8444-555555555555",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-11T10:00:00Z",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "name": "pqc-scanner",
+          "version": "1.2.3"
+        }
+      ]
+    },
+    "component": {
+      "bom-ref": "k8s-cluster/prod-eu/0b0e5f5e-aaaa-4bbb-8ccc-0123456789ab",
+      "type": "platform",
+      "name": "prod-eu",
+      "version": "2026-12-11T10:00:00Z",
+      "properties": [
+        {
+          "name": "jfrog:cbom:cluster-name",
+          "value": "prod-eu"
+        },
+        {
+          "name": "jfrog:cbom:cluster-uid",
+          "value": "0b0e5f5e-aaaa-4bbb-8ccc-0123456789ab"
+        },
+        {
+          "name": "jfrog:cbom:kubernetes-version",
+          "value": "v1.31.2"
+        },
+        {
+          "name": "jfrog:cbom:contract-version",
+          "value": "1"
+        },
+        {
+          "name": "jfrog:cbom:coverage",
+          "value": "partial"
+        },
+        {
+          "name": "jfrog:cbom:measured",
+          "value": "16"
+        },
+        {
+          "name": "jfrog:cbom:not-measured",
+          "value": "2"
+        },
+        {
+          "name": "jfrog:cbom:not-measured-item",
+          "value": "control-plane: permission-denied"
+        },
+        {
+          "name": "jfrog:cbom:not-measured-item",
+          "value": "istio: not-found"
+        }
+      ]
+    },
+    "properties": [
+      {
+        "name": "jfrog:cbom:contract-version",
+        "value": "1"
+      }
+    ]
+  },
+  "components": [
+    {
+      "bom-ref": "crypto/algorithm/AES-256-GCM",
+      "type": "cryptographic-asset",
+      "name": "AES-256-GCM",
+      "properties": [
+        {
+          "name": "jfrog:cbom:classical-risk",
+          "value": "acceptable"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "k8s://prod-eu/kube-system/ConfigMap/cilium-config#enable-ipsec",
+            "additionalContext": "algorithm of IPsec; pod-to-pod"
+          }
+        ]
+      },
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "ae",
+          "parameterSetIdentifier": "256",
+          "algorithmFamily": "AES",
+          "mode": "gcm",
+          "classicalSecurityLevel": 256
+        }
+      }
+    },
+    {
+      "bom-ref": "crypto/algorithm/BLAKE2s",
+      "type": "cryptographic-asset",
+      "name": "BLAKE2s",
+      "properties": [
+        {
+          "name": "jfrog:cbom:classical-risk",
+          "value": "acceptable"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "k8s://prod-eu/-/FelixConfiguration/default#wireguardEnabled",
+            "additionalContext": "algorithm of WireGuard; pod-to-pod"
+          },
+          {
+            "location": "k8s://prod-eu/kube-system/ConfigMap/cilium-config#enable-wireguard",
+            "additionalContext": "algorithm of WireGuard; pod-to-pod + node · strict · 37/40 nodes"
+          }
+        ]
+      },
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "hash",
+          "algorithmFamily": "BLAKE2"
+        }
+      }
+    },
+    {
+      "bom-ref": "crypto/algorithm/ChaCha20-Poly1305",
+      "type": "cryptographic-asset",
+      "name": "ChaCha20-Poly1305",
+      "properties": [
+        {
+          "name": "jfrog:cbom:classical-risk",
+          "value": "acceptable"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "k8s://prod-eu/-/FelixConfiguration/default#wireguardEnabled",
+            "additionalContext": "algorithm of WireGuard; pod-to-pod"
+          },
+          {
+            "location": "k8s://prod-eu/kube-system/ConfigMap/cilium-config#enable-wireguard",
+            "additionalContext": "algorithm of WireGuard; pod-to-pod + node · strict · 37/40 nodes"
+          }
+        ]
+      },
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "ae",
+          "algorithmFamily": "ChaCha20"
+        }
+      }
+    },
+    {
+      "bom-ref": "crypto/algorithm/X25519",
+      "type": "cryptographic-asset",
+      "name": "X25519",
+      "properties": [
+        {
+          "name": "jfrog:cbom:quantum-posture",
+          "value": "quantum-vulnerable"
+        },
+        {
+          "name": "jfrog:cbom:classical-risk",
+          "value": "acceptable"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "k8s://prod-eu/-/FelixConfiguration/default#wireguardEnabled",
+            "additionalContext": "key exchange of WireGuard; pod-to-pod"
+          },
+          {
+            "location": "k8s://prod-eu/kube-system/ConfigMap/cilium-config#enable-wireguard",
+            "additionalContext": "key exchange of WireGuard; pod-to-pod + node · strict · 37/40 nodes"
+          }
+        ]
+      },
+      "cryptoProperties": {
+        "assetType": "algorithm",
+        "algorithmProperties": {
+          "primitive": "key-agree",
+          "algorithmFamily": "ECDH",
+          "ellipticCurve": "other/Curve25519",
+          "classicalSecurityLevel": 128,
+          "nistQuantumSecurityLevel": 0
+        }
+      }
+    },
+    {
+      "bom-ref": "crypto/protocol/ipsec/configured/b349f8a3ed140b5d",
+      "type": "cryptographic-asset",
+      "name": "IPsec",
+      "properties": [
+        {
+          "name": "jfrog:cbom:state",
+          "value": "configured"
+        },
+        {
+          "name": "jfrog:cbom:quantum-posture",
+          "value": "unknown"
+        },
+        {
+          "name": "jfrog:cbom:classical-risk",
+          "value": "acceptable"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "k8s://prod-eu/kube-system/ConfigMap/cilium-config#enable-ipsec",
+            "additionalContext": "pod-to-pod"
+          }
+        ]
+      },
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "ipsec",
+          "relatedCryptographicAssets": [
+            {
+              "type": "algorithm",
+              "ref": "crypto/algorithm/AES-256-GCM"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "bom-ref": "crypto/protocol/wireguard/configured/f4d854587f308588",
+      "type": "cryptographic-asset",
+      "name": "WireGuard",
+      "properties": [
+        {
+          "name": "jfrog:cbom:state",
+          "value": "configured"
+        },
+        {
+          "name": "jfrog:cbom:quantum-posture",
+          "value": "quantum-vulnerable"
+        },
+        {
+          "name": "jfrog:cbom:classical-risk",
+          "value": "acceptable"
+        }
+      ],
+      "evidence": {
+        "occurrences": [
+          {
+            "location": "k8s://prod-eu/-/FelixConfiguration/default#wireguardEnabled",
+            "additionalContext": "pod-to-pod"
+          },
+          {
+            "location": "k8s://prod-eu/kube-system/ConfigMap/cilium-config#enable-wireguard",
+            "additionalContext": "pod-to-pod + node · strict · 37/40 nodes"
+          }
+        ]
+      },
+      "cryptoProperties": {
+        "assetType": "protocol",
+        "protocolProperties": {
+          "type": "other",
+          "relatedCryptographicAssets": [
+            {
+              "type": "keyExchangeGroup",
+              "ref": "crypto/algorithm/X25519"
+            },
+            {
+              "type": "algorithm",
+              "ref": "crypto/algorithm/ChaCha20-Poly1305"
+            },
+            {
+              "type": "algorithm",
+              "ref": "crypto/algorithm/BLAKE2s"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

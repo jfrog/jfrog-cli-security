@@ -234,18 +234,23 @@ func TestReadNotMeasured(t *testing.T) {
 	}
 }
 
-// TestReadRealShape reads a summary shaped like the real scanner's: object notMeasured entries, clusterUID,
-// contractVersion and toolVersion. Hostnames are synthetic.
+// TestReadRealShape reads a summary and a CBOM shaped like the scanner's: the file is the scanner's own synthetic sample
+// (the cni-encryption golden of the scanner's tests), named <context>-<contextId>.cdx.json, with the counts, the not-measured
+// entries as objects, clusterUID, contractVersion and toolVersion. The names are synthetic.
 func TestReadRealShape(t *testing.T) {
 	summary := readFixture(t, "real-shape")
 	require.Len(t, summary.Clusters, 1)
 	c := summary.Clusters[0]
 	assert.Equal(t, StatusOK, c.Status)
 	assert.Empty(t, c.InvalidOutput)
-	require.Len(t, c.NotMeasured, 8)
-	assert.Equal(t, NotMeasuredEntry{Area: "apiservices", Reason: "permission-denied"}, c.NotMeasured[0])
-	assert.Equal(t, NotMeasuredEntry{Area: "control-plane", Reason: "not-found"}, c.NotMeasured[1])
-	assert.Equal(t, NotMeasuredEntry{Area: "probe:10.0.0.1:443/some.host.example.com:classical", Reason: "probe-failed"}, c.NotMeasured[3])
+	assert.NotEmpty(t, c.Path)
+	assert.Equal(t, []NotMeasuredEntry{{Area: "control-plane", Reason: "permission-denied"}, {Area: "istio", Reason: "not-found"}}, c.NotMeasured)
+	assert.Equal(t, &PostureCounts{QuantumVulnerable: 2, Unknown: 1}, c.PostureCounts)
+	assert.Equal(t, &ClassicalRiskCounts{Acceptable: 6}, c.ClassicalRiskCounts)
+	assert.Equal(t, &AssetCounts{Total: 6, Algorithm: 4, Protocol: 2}, c.AssetCounts)
+	data, err := ReadCbomFile(c)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"cryptographic-asset"`)
 }
 
 func TestReadWrongTypedFieldsMakeTheSummaryUnusable(t *testing.T) {
