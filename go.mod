@@ -1,6 +1,6 @@
 module github.com/jfrog/jfrog-cli-security
 
-go 1.26.11
+go 1.27.4
 
 replace github.com/CycloneDX/cyclonedx-go => github.com/CycloneDX/cyclonedx-go v0.10.0
 
@@ -15,13 +15,13 @@ require (
 	github.com/hashicorp/go-hclog v1.6.3
 	github.com/hashicorp/go-plugin v1.8.0
 	github.com/jedib0t/go-pretty/v6 v6.9.6
-	github.com/jfrog/build-info-go v1.13.1-0.20261123081207-c02cd6e0efe3
+	github.com/jfrog/build-info-go v1.13.1-0.20261130042843-2747fcc6778b
 	github.com/jfrog/froggit-go v1.25.0
-	github.com/jfrog/gofrog v1.7.7
+	github.com/jfrog/gofrog v1.7.8
 	github.com/jfrog/jfrog-apps-config v1.0.1
-	github.com/jfrog/jfrog-cli-artifactory v0.8.1-0.20261123121052-aa01da19712d
-	github.com/jfrog/jfrog-cli-core/v2 v2.60.1-0.20261123081300-20b7e1881072
-	github.com/jfrog/jfrog-client-go v1.55.1-0.20261102081622-45c51cfca4f7
+	github.com/jfrog/jfrog-cli-artifactory v0.8.1-0.20261228091918-8a13f4554f37
+	github.com/jfrog/jfrog-cli-core/v2 v2.60.1-0.20261228102051-acb057518384
+	github.com/jfrog/jfrog-client-go v1.55.1-0.20261221123507-a0f7b98d8e82
 	github.com/magiconair/properties v1.19.0
 	github.com/owenrumney/go-sarif/v3 v3.3.2
 	github.com/package-url/packageurl-go v0.1.7
@@ -88,7 +88,7 @@ require (
 	github.com/hashicorp/go-retryablehttp v0.7.8 // indirect
 	github.com/hashicorp/yamux v0.1.2 // indirect
 	github.com/jbenet/go-context v0.0.0-20150711004518-d14ea06fba99 // indirect
-	github.com/jfrog/archiver/v3 v3.6.5 // indirect
+	github.com/jfrog/archiver/v3 v3.6.6 // indirect
 	github.com/kevinburke/ssh_config v1.6.0 // indirect
 	github.com/klauspost/compress v1.19.2 // indirect
 	github.com/klauspost/cpuid/v2 v2.3.0 // indirect
