@@ -3,6 +3,8 @@ package cluster_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
 	"io"
@@ -53,9 +55,23 @@ func runStub(args []string) int {
 	if err != nil {
 		return 98
 	}
+	// The committed summary.json has a %SHA% placeholder: it is filled with the checksum of the CBOM file, like the scanner does.
+	files := map[string][]byte{}
+	sha := ""
 	for _, e := range entries {
-		data, err := os.ReadFile(filepath.Join(fixture, e.Name()))                        // #nosec G703 -- test helper, temp paths only
-		if err != nil || os.WriteFile(filepath.Join(out, e.Name()), data, 0o600) != nil { // #nosec G703 -- test helper, temp paths only
+		data, err := os.ReadFile(filepath.Join(fixture, e.Name())) // #nosec G703 -- test helper, temp paths only
+		if err != nil {
+			return 97
+		}
+		files[e.Name()] = data
+		if e.Name() != scanner.SummaryFileName {
+			sum := sha256.Sum256(data)
+			sha = hex.EncodeToString(sum[:])
+		}
+	}
+	files[scanner.SummaryFileName] = []byte(strings.ReplaceAll(string(files[scanner.SummaryFileName]), "%SHA%", sha))
+	for name, data := range files {
+		if os.WriteFile(filepath.Join(out, name), data, 0o600) != nil { // #nosec G703 -- test helper, temp paths only
 			return 97
 		}
 	}

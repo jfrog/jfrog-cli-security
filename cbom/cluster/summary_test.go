@@ -51,7 +51,7 @@ func fixtureDir(t *testing.T, name string) string {
 	t.Helper()
 	fixture, ok := scanFixtures[name]
 	if !ok {
-		return filepath.Join("..", "..", "tests", "testdata", "cluster-scan", name)
+		return materializeFixture(t, filepath.Join("..", "..", "tests", "testdata", "cluster-scan", name))
 	}
 	sum := sha256.Sum256([]byte(minimalCbom))
 	dir := t.TempDir()
@@ -340,4 +340,27 @@ func TestReadNegativeCountsMakeTheClusterOutputInvalid(t *testing.T) {
 			assert.Nil(t, c.AssetCounts)
 		})
 	}
+}
+
+// materializeFixture copies a committed scanner output into a temp dir and fills the %SHA% placeholder of its summary.json with the
+// checksum of its CBOM file, so the committed files carry no checksum that a line-ending conversion of the checkout could break.
+func materializeFixture(t *testing.T, src string) string {
+	t.Helper()
+	entries, err := os.ReadDir(src)
+	require.NoError(t, err)
+	dir := t.TempDir()
+	var summary, sha string
+	for _, e := range entries {
+		data, err := os.ReadFile(filepath.Join(src, e.Name()))
+		require.NoError(t, err)
+		if e.Name() == SummaryFileName {
+			summary = string(data)
+			continue
+		}
+		sum := sha256.Sum256(data)
+		sha = hex.EncodeToString(sum[:])
+		require.NoError(t, os.WriteFile(filepath.Join(dir, e.Name()), data, 0o600))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, SummaryFileName), []byte(strings.ReplaceAll(summary, "%SHA%", sha)), 0o600))
+	return dir
 }
