@@ -895,3 +895,120 @@ func TestRunPrintsTheResultsWhenTheProgressBarFailsToStop(t *testing.T) {
 	assert.Contains(t, out, "prod")
 	assert.Len(t, xray.posted(), 1)
 }
+
+// linkUploader returns a fixed link, so tests control the link length.
+type linkUploader struct{ link string }
+
+func (u linkUploader) Upload(_ context.Context, cl scanner.ClusterResult) UploadResult {
+	return UploadResult{Uploaded: true, Repo: ResultsRepoName, Path: "p/" + cl.ClusterName + ".cdx.json", Link: u.link}
+}
+
+// mixedClusters is a successful, a partial, a failed and an unreachable cluster.
+func mixedClusters() []fakeCluster {
+	partial := okCluster("staging")
+	partial.notMeasured = manyNotMeasured()
+	return []fakeCluster{
+		okCluster("prod"),
+		partial,
+		{context: "ctx-dev", name: "dev", status: scanner.StatusFailed, reason: "scan-error"},
+		{context: "ctx-dr", name: "dr", status: scanner.StatusUnreachable, reason: "dial-timeout"},
+	}
+}
+
+// manyNotMeasured is a realistic partial result: several areas and probes, grouped by reason.
+func manyNotMeasured() []scanner.NotMeasuredEntry {
+	return []scanner.NotMeasuredEntry{
+		{Area: "apiservices", Reason: "permission-denied"}, {Area: "control-plane", Reason: "not-found"},
+		{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "cert-manager", Reason: "permission-denied"},
+		{Area: "probe:10.0.0.1:443/a.example.com:classical", Reason: "probe-failed"},
+		{Area: "probe:10.0.0.2:443/b.example.com:classical", Reason: "probe-failed"},
+		{Area: "crds", Reason: "permission-denied"},
+		{Area: "probe:10.0.0.3:443/c.example.com:classical", Reason: "probe-failed"},
+		{Area: "probe:10.0.0.4:443/d.example.com:classical", Reason: "probe-failed"},
+		{Area: "probe:10.0.0.5:443/e.example.com:classical", Reason: "probe-failed"},
+		{Area: "secrets", Reason: "permission-denied"}, {Area: "webhooks", Reason: "timeout"},
+		{Area: "probe:10.0.0.6:443/f.example.com:classical", Reason: "timeout"},
+		{Area: "ingresses", Reason: "permission-denied"}, {Area: "nodes"},
+	}
+}
+
+func TestRunDefaultOutputIsATableNotJson(t *testing.T) {
+	h := newHarness(t, mixedClusters()...)
+	h.outputDir = t.TempDir()
+	// Format is not set: the default is the table.
+	h.keepFormat = true
+	err := h.run(context.Background(), &Params{}, linkUploader{link: "https://platform.example.com/ui/x?page_type=cbom"})
+	require.Error(t, err, "failed and unreachable clusters make the exit non-zero")
+
+	out := h.stdout.String()
+	assert.False(t, json.Valid(h.stdout.Bytes()), "the default output is not JSON")
+	for _, want := range []string{"ctx-prod", "ctx-staging", "ctx-dev", "ctx-dr", "TARGET", "SCAN", "UPLOAD", "REASON", "Links:",
+		"ok", "failed", "unreachable", "scan-error", "dial-timeout", "uploaded", "skipped",
+		"partial", "NOT MEASURED AREAS", "https://platform.example.com/ui/x?page_type=cbom", "Total"} {
+		assert.Contains(t, out, want)
+	}
+	for _, gone := range []string{"Not measured:", "Posture totals", "Result:", "FAILED", "Output directory", "hostnames", "Per-cluster scanner logs"} {
+		assert.NotContains(t, out, gone)
+	}
+	for _, extendedOnly := range []string{"VULNERABLE", "HYBRID", "SAFE", "WEAK"} {
+		assert.NotContains(t, out, extendedOnly, "count columns are extended-only")
+	}
+	assert.Contains(t, out, "CLASSICAL RISK")
+	// Sorted by status (failed, unreachable, ok), then by cluster name.
+	assert.Less(t, strings.Index(out, "ctx-dev"), strings.Index(out, "ctx-dr"))
+	assert.Less(t, strings.Index(out, "ctx-dr"), strings.Index(out, "ctx-prod"))
+	assert.Less(t, strings.Index(out, "ctx-prod"), strings.Index(out, "ctx-staging"))
+	assert.NotContains(t, out, "scan-not-ok", "a skipped-because-scan-not-ok upload shows no extra reason")
+	assert.NotContains(t, out, "failed (", "cells hold bare statuses; the reason is its own column")
+	assert.NotContains(t, out, "Uploading", "progress stays on stderr")
+	assert.Contains(t, h.stderr.String(), "hostnames")
+}
+
+func TestRunFormatJsonIsExactlyOneDocument(t *testing.T) {
+	h := newHarness(t, okCluster("prod"))
+	require.NoError(t, h.run(context.Background(), &Params{Format: "simple-json"}, &countingUploader{}))
+	h.report(t)
+	assert.NotContains(t, h.stdout.String(), "Total")
+	assert.Contains(t, h.stderr.String(), "hostnames")
+}
+
+func TestRunInvalidFormatIsRejectedBeforeAnyCall(t *testing.T) {
+	h := newHarness(t, okCluster("prod"))
+	up := &countingUploader{}
+	err := h.run(context.Background(), &Params{Format: "xml"}, up)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--format")
+	assert.Contains(t, err.Error(), "table, simple-json")
+	assert.Zero(t, h.prereqs.prepared)
+	assert.Zero(t, h.runner.calls)
+	assert.Empty(t, up.names)
+	assert.Empty(t, h.stdout.String())
+}
+
+func TestSortedSummaryOrdersByStatusThenName(t *testing.T) {
+	in := &scanner.Summary{Clusters: []scanner.ClusterResult{
+		{ClusterName: "z-ok", Context: "c1", Status: scanner.StatusOK}, {ClusterName: "a-empty", Context: "c2", Status: scanner.StatusEmpty},
+		{ClusterName: "b-unreach", Context: "c3", Status: scanner.StatusUnreachable}, {ClusterName: "a-ok", Context: "c4", Status: scanner.StatusOK},
+		{ClusterName: "m-failed", Context: "c5", Status: scanner.StatusFailed}, {ClusterName: "a-unreach", Context: "c6", Status: scanner.StatusUnreachable},
+	}}
+	var got []string
+	for _, c := range sortedSummary(in).Clusters {
+		got = append(got, c.ClusterName)
+	}
+	assert.Equal(t, []string{"m-failed", "a-unreach", "b-unreach", "a-ok", "z-ok", "a-empty"}, got)
+	assert.Equal(t, "z-ok", in.Clusters[0].ClusterName, "the input is not modified")
+}
+
+func TestSortedSummaryRanksAnInvalidOutputClusterAsFailed(t *testing.T) {
+	in := &scanner.Summary{Clusters: []scanner.ClusterResult{
+		{ClusterName: "a-unreach", Context: "c1", Status: scanner.StatusUnreachable},
+		{ClusterName: "z-invalid", Context: "c2", Status: scanner.StatusOK, InvalidOutput: "the CBOM file is missing"},
+		{ClusterName: "b-ok", Context: "c3", Status: scanner.StatusOK},
+	}}
+	var got []string
+	for _, c := range sortedSummary(in).Clusters {
+		got = append(got, c.ClusterName)
+	}
+	// The table shows the invalid cluster as failed, so it is listed before the unreachable one.
+	assert.Equal(t, []string{"z-invalid", "a-unreach", "b-ok"}, got)
+}

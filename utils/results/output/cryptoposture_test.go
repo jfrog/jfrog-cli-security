@@ -142,3 +142,46 @@ func TestCbomExtendedTableGroupsEachVerdictWithItsCounts(t *testing.T) {
 		last = idx
 	}
 }
+
+// uploadedPosture is an ok cluster with the given upload, for the tests of the lines printed under the table.
+func uploadedPosture(name string, upload *results.CbomUpload, notMeasured ...cbomutils.NotMeasuredEntry) *results.SecurityCommandResults {
+	cmdResults := results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})
+	cmdResults.NewScanResults(results.ScanTarget{Name: name, Target: name}).SetCbom(&results.CbomScanResults{
+		Posture: &results.CryptoPosture{Status: results.CbomStatusOk, NotMeasured: notMeasured, Upload: upload}})
+	return cmdResults
+}
+
+func TestCryptoPostureLinksAreFullAndSeparatedByABlankLine(t *testing.T) {
+	link := "https://platform.example.com/ui/scans-list/repositories/jf-cluster-scan/scan-descendants/" + strings.Repeat("a", 500) + "?page_type=cbom"
+	cmdResults := uploadedPosture("prod", &results.CbomUpload{Status: results.CbomUploadUploaded, Link: link})
+	cmdResults.NewScanResults(results.ScanTarget{Name: "stage", Target: "stage"}).SetCbom(&results.CbomScanResults{
+		Posture: &results.CryptoPosture{Status: results.CbomStatusOk, Upload: &results.CbomUpload{Status: results.CbomUploadUploaded, Repository: "jf-cluster-scan", Path: "stage/stage.cdx.json"}}})
+	out := printCryptoPostureResults(t, cmdResults)
+	table, _, found := strings.Cut(out, "Links:")
+	require.True(t, found)
+	assert.Contains(t, out, "\n  prod: "+link+"\n\n  stage: jf-cluster-scan/stage/stage.cdx.json\n",
+		"the link is printed in full on its own line, the repository and path stand in for a missing link")
+	assert.NotContains(t, table, "https://", "no link inside the table")
+	assert.NotContains(t, out, "\x1b")
+}
+
+func TestCryptoPostureHasNoLinksSectionWhenNothingWasUploaded(t *testing.T) {
+	out := printCryptoPostureResults(t, uploadedPosture("dev", &results.CbomUpload{Status: results.CbomUploadSkipped, ReasonCode: "scan-not-ok"}))
+	assert.NotContains(t, out, "Links:")
+	assert.NotContains(t, out, "Not measured:")
+}
+
+func TestCryptoPostureExtendedTableListsTheNotMeasuredAreasUnderTheTable(t *testing.T) {
+	cmdResults := uploadedPosture("staging", &results.CbomUpload{Status: results.CbomUploadUploaded, Repository: "r", Path: "p"}, partialNotMeasured()...)
+	out := captureCbomStdout(t, func() {
+		require.NoError(t, NewResultsWriter(cmdResults).SetOutputFormat(format.Table).SetPrintExtendedTable(true).PrintScanResults())
+	})
+	for _, want := range []string{"Not measured:", "staging: 15 areas not measured", "    permission-denied: apiservices, kubelet-config", "    probe-failed: 5 TLS probes"} {
+		assert.Contains(t, out, want)
+	}
+	assert.NotContains(t, out, "{")
+	assert.NotContains(t, out, "\"area\"")
+	assert.Less(t, strings.Index(out, "Not measured:"), strings.Index(out, "Links:"))
+	// Without the extended table the areas are not listed.
+	assert.NotContains(t, printCryptoPostureResults(t, cmdResults), "Not measured:")
+}

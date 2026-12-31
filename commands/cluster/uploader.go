@@ -34,7 +34,7 @@ const (
 	ReasonScanNotOk = "scan-not-ok"
 
 	// ResultsRepoName is the Artifactory repository the CBOMs are uploaded to, at <cluster>/<scanner file name>.
-	// The name has no timestamp, so a rerun replaces the cluster's previous artifact.
+	// The name has no timestamp: Xray rejects an upload to a path that already exists (400), so a rerun of an uploaded cluster fails.
 	ResultsRepoName = "jf-cluster-scan"
 
 	cbomPageType = "cbom"
