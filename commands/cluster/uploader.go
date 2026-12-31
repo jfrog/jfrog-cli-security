@@ -2,37 +2,23 @@ package cluster
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
-	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-cli-security/utils"
 	xrayutils "github.com/jfrog/jfrog-cli-security/utils/xray"
-	"github.com/jfrog/jfrog-client-go/utils/errorutils"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/jfrog/jfrog-client-go/xsc/services"
 )
 
-// Upload reason codes.
-const (
-	ReasonRejected               = "rejected"
-	ReasonPermissionDenied       = "permission-denied"
-	ReasonXrayVersionUnsupported = "xray-version-unsupported"
-	ReasonPayloadTooLarge        = "payload-too-large"
-	ReasonRateLimited            = "rate-limited"
-	ReasonServerError            = "server-error"
-	ReasonNetworkError           = "network-error"
-	// scanner.InvalidOutputReason (summary.go) is the scan reason code of an ok cluster whose file failed validation.
-	// ReasonScanNotOk is the upload reason code of a cluster that was not uploaded because its scan was not ok.
-	ReasonScanNotOk = "scan-not-ok"
+// ReasonScanNotOk is the upload reason code of a cluster that was not uploaded because its scan was not ok. The reason codes of a
+// failed upload are the xrayutils.UploadReason codes; scanner.InvalidOutputReason is the code of a CBOM file that failed validation.
+const ReasonScanNotOk = "scan-not-ok"
 
+const (
 	// ResultsRepoName is the Artifactory repository the CBOMs are uploaded to, at <cluster>/<scanner file name>.
 	// The name has no timestamp: Xray rejects an upload to a path that already exists (400), so a rerun of an uploaded cluster fails.
 	ResultsRepoName = "jf-cluster-scan"
@@ -43,8 +29,7 @@ const (
 // UploadResult is the outcome of uploading one CBOM.
 type UploadResult struct {
 	Uploaded bool
-	// ReasonCode is set when Uploaded is false: rejected, permission-denied, xray-version-unsupported,
-	// payload-too-large, rate-limited, server-error or network-error.
+	// ReasonCode is set when Uploaded is false: one of the xrayutils.UploadReason codes, or scanner.InvalidOutputReason.
 	ReasonCode string
 	// Repo and Path are the stored artifact location from the Xray response.
 	Repo string
@@ -59,48 +44,15 @@ type Uploader interface {
 	Upload(ctx context.Context, cluster scanner.ClusterResult) UploadResult
 }
 
-var responseStatusPattern = regexp.MustCompile(`server response: (\d{3})`)
-
-// uploadFunc is the Xray call; production code uses Xsc().UploadScanCdx.
-type uploadFunc func(params services.UploadScanCdxParams) (*services.UploadScanCdxResponse, error)
-
 // XrayUploader implements Uploader through the Xray scan-cdx/upload route.
 type XrayUploader struct {
 	serverDetails *config.ServerDetails
-	upload        uploadFunc
-	// maxAttempts bounds the attempts of one upload; only a 429 is retried (a 400 never is).
-	maxAttempts int
-	backoff     time.Duration
-	// timeout bounds one attempt; the upload route has no context.
-	timeout time.Duration
+	sender        *xrayutils.ScanCdxSender
 }
 
 // NewXrayUploader returns the production Uploader. The Xray manager is created on first use, scoped to projectKey when it is not empty.
 func NewXrayUploader(serverDetails *config.ServerDetails, projectKey string) *XrayUploader {
-	u := &XrayUploader{
-		serverDetails: serverDetails,
-		maxAttempts:   4,
-		backoff:       2 * time.Second,
-		timeout:       10 * time.Minute,
-	}
-	var once sync.Once
-	var uploadErr error
-	var send uploadFunc
-	u.upload = func(params services.UploadScanCdxParams) (*services.UploadScanCdxResponse, error) {
-		once.Do(func() {
-			manager, err := xrayutils.NewScanCdxManager(serverDetails, xrayutils.WithProjectKey(projectKey), xrayutils.WithoutHttpRetries())
-			if err != nil {
-				uploadErr = err
-				return
-			}
-			send = manager.Xsc().UploadScanCdx
-		})
-		if uploadErr != nil {
-			return nil, uploadErr
-		}
-		return send(params)
-	}
-	return u
+	return &XrayUploader{serverDetails: serverDetails, sender: xrayutils.NewScanCdxSender(serverDetails, projectKey)}
 }
 
 // maxPathSegmentLength bounds the cluster name used as a path segment.
@@ -137,59 +89,17 @@ func (u *XrayUploader) Upload(ctx context.Context, c scanner.ClusterResult) Uplo
 		log.Debug("Reading the CBOM file failed: " + err.Error())
 		return UploadResult{ReasonCode: scanner.InvalidOutputReason}
 	}
-	segment := UploadSegment(c)
 	params := services.UploadScanCdxParams{
 		RepoName: ResultsRepoName,
-		RepoPath: segment,
+		RepoPath: UploadSegment(c),
 		FileName: c.File,
 		Bom:      string(bom),
 	}
-	var lastReason string
-	for attempt := 1; attempt <= u.maxAttempts; attempt++ {
-		resp, err := u.attempt(ctx, params)
-		if err == nil {
-			return u.successResult(c, resp, params)
-		}
-		lastReason = classifyUploadError(err)
-		log.Debug(fmt.Sprintf("Upload attempt %d failed (%s): %s", attempt, lastReason, err.Error()))
-		if lastReason != ReasonRateLimited {
-			return UploadResult{ReasonCode: lastReason}
-		}
-		if attempt < u.maxAttempts {
-			select {
-			case <-time.After(u.backoff << (attempt - 1)):
-			case <-ctx.Done():
-				return UploadResult{ReasonCode: ReasonRateLimited}
-			}
-		}
+	resp, reason := u.sender.Upload(ctx, params)
+	if reason != "" {
+		return UploadResult{ReasonCode: reason}
 	}
-	// Still rate limited after the backoff: reported as a server error.
-	return UploadResult{ReasonCode: ReasonServerError}
-}
-
-func (u *XrayUploader) attempt(ctx context.Context, params services.UploadScanCdxParams) (*services.UploadScanCdxResponse, error) {
-	type outcome struct {
-		resp *services.UploadScanCdxResponse
-		err  error
-	}
-	done := make(chan outcome, 1)
-	go func() {
-		resp, err := u.upload(params)
-		done <- outcome{resp, err}
-	}()
-	timer := time.NewTimer(u.timeout)
-	defer timer.Stop()
-	select {
-	case o := <-done:
-		if o.err == nil && o.resp == nil {
-			return nil, errorutils.CheckErrorf("empty upload response")
-		}
-		return o.resp, o.err
-	case <-timer.C:
-		return nil, fmt.Errorf("upload timed out after %s", u.timeout)
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	return u.successResult(c, resp, params)
 }
 
 func (u *XrayUploader) successResult(c scanner.ClusterResult, resp *services.UploadScanCdxResponse, params services.UploadScanCdxParams) UploadResult {
@@ -205,30 +115,4 @@ func (u *XrayUploader) successResult(c scanner.ClusterResult, resp *services.Upl
 		PageType:     cbomPageType,
 	})
 	return result
-}
-
-// classifyUploadError maps an upload error to a reason code. Xray returns bare status codes on this route.
-func classifyUploadError(err error) string {
-	status := 0
-	var httpErr *errorutils.HttpResponseError
-	if errors.As(err, &httpErr) {
-		status = httpErr.StatusCode
-	} else if m := responseStatusPattern.FindStringSubmatch(err.Error()); m != nil {
-		status, _ = strconv.Atoi(m[1])
-	}
-	switch status {
-	case 0:
-		return ReasonNetworkError
-	case http.StatusBadRequest:
-		return ReasonRejected
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return ReasonPermissionDenied
-	case http.StatusNotFound:
-		return ReasonXrayVersionUnsupported
-	case http.StatusRequestEntityTooLarge:
-		return ReasonPayloadTooLarge
-	case http.StatusTooManyRequests:
-		return ReasonRateLimited
-	}
-	return ReasonServerError
 }
