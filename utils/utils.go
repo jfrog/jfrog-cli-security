@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -672,4 +673,46 @@ func ReadRegularFile(path string, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("%s exceeds the size limit", filepath.Base(path))
 	}
 	return data, nil
+}
+
+// OutputDirOptions are the rules ResolveOutputDir applies to a directory the user gave.
+type OutputDirOptions struct {
+	// MustBeEmpty refuses an existing directory that holds anything, so a result of an earlier run is never read as this run's.
+	MustBeEmpty bool
+	// MustBePrivate refuses, on unix, an existing directory that is group or world writable, so another user cannot plant a file in it.
+	MustBePrivate bool
+}
+
+// ResolveOutputDir returns the directory a command writes its results to. When dir is empty a CLI temp directory is created (and never
+// deleted: it holds the results). A missing dir is created, private (0700). An existing dir must be a directory and meet opts.
+func ResolveOutputDir(dir string, opts OutputDirOptions) (string, error) {
+	if dir == "" {
+		return fileutils.CreateTempDir()
+	}
+	info, statErr := os.Stat(dir)
+	switch {
+	case statErr == nil:
+		if !info.IsDir() {
+			return "", errorutils.CheckErrorf("the output directory %q is not a directory", dir)
+		}
+		if opts.MustBePrivate && runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0 {
+			return "", errorutils.CheckErrorf("the output directory %q is group or world writable (mode %04o); use a private directory (chmod 700)", dir, info.Mode().Perm())
+		}
+		if opts.MustBeEmpty {
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				return "", errorutils.CheckError(err)
+			}
+			if len(entries) > 0 {
+				return "", errorutils.CheckErrorf("the output directory %q is not empty: use an empty or a new directory so results of an earlier run are never used", dir)
+			}
+		}
+		return dir, nil
+	case !os.IsNotExist(statErr):
+		return "", errorutils.CheckError(statErr)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", errorutils.CheckError(err)
+	}
+	return dir, nil
 }

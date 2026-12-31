@@ -1,8 +1,6 @@
 package cluster
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -70,23 +68,6 @@ func TestParamsValidate(t *testing.T) {
 func TestFormatIsNotForwardedToTheScanner(t *testing.T) {
 	args := (&Params{Cbom: true, Format: "simple-json", ExtendedTable: true}).scannerOptions().Args("/out")
 	assert.Equal(t, []string{"cluster-cbom", "--output-dir=/out"}, args)
-}
-
-func TestResolveOutputDir(t *testing.T) {
-	// Default: a temp dir is created and kept.
-	dir, err := ResolveOutputDir(&Params{})
-	require.NoError(t, err)
-	defer func() { assert.NoError(t, os.RemoveAll(dir)) }()
-	info, err := os.Stat(dir)
-	require.NoError(t, err)
-	assert.True(t, info.IsDir())
-
-	// User dir is used as is, and created when missing.
-	userDir := filepath.Join(t.TempDir(), "results")
-	dir2, err := ResolveOutputDir(&Params{OutputDir: userDir})
-	require.NoError(t, err)
-	assert.Equal(t, userDir, dir2)
-	assert.DirExists(t, userDir)
 }
 
 func TestRunValidatesBeforeAnything(t *testing.T) {

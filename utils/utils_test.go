@@ -486,3 +486,59 @@ func TestReadRegularFileRejectsSymlink(t *testing.T) {
 	_, err := ReadRegularFile(link, 1024)
 	assert.Error(t, err)
 }
+
+var strict = OutputDirOptions{MustBeEmpty: true, MustBePrivate: true}
+
+func TestResolveOutputDir(t *testing.T) {
+	// Default: a temp dir is created and kept.
+	dir, err := ResolveOutputDir("", OutputDirOptions{})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, os.RemoveAll(dir)) }()
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	assert.True(t, info.IsDir())
+
+	// User dir is used as is, and created when missing.
+	userDir := filepath.Join(t.TempDir(), "results")
+	dir2, err := ResolveOutputDir(userDir, OutputDirOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, userDir, dir2)
+	assert.DirExists(t, userDir)
+}
+
+func TestResolveOutputDirRefusesGroupOrWorldWritableDirWhenPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits")
+	}
+	dir := filepath.Join(t.TempDir(), "out")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o777))
+	_, err := ResolveOutputDir(dir, strict)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "writable")
+	require.NoError(t, os.Chmod(dir, 0o770))
+	_, err = ResolveOutputDir(dir, strict)
+	require.Error(t, err)
+	require.NoError(t, os.Chmod(dir, 0o700))
+	_, err = ResolveOutputDir(dir, strict)
+	require.NoError(t, err)
+}
+
+func TestResolveOutputDirRefusesNonEmptyDirAndFileWhenEmptyIsRequired(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "x"), []byte("x"), 0o600))
+	_, err := ResolveOutputDir(dir, strict)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not empty")
+	_, err = ResolveOutputDir(filepath.Join(dir, "x"), strict)
+	require.Error(t, err)
+}
+
+// Without the rules, a group writable or non-empty directory is accepted: other commands write into an existing directory.
+func TestResolveOutputDirWithoutRulesAcceptsAnyExistingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "x"), []byte("x"), 0o600))
+	got, err := ResolveOutputDir(dir, OutputDirOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, dir, got)
+}

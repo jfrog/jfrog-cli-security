@@ -14,7 +14,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -637,34 +636,6 @@ func TestReportKeepsLongPathsIntact(t *testing.T) {
 	r := h.report(t)
 	assert.Contains(t, h.stderr.String(), long)
 	assert.Equal(t, strings.Repeat("p", 300), r.Clusters[0].Upload.Path)
-}
-
-func TestResolveOutputDirRefusesGroupOrWorldWritableDir(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX permission bits")
-	}
-	dir := filepath.Join(t.TempDir(), "out")
-	require.NoError(t, os.Mkdir(dir, 0o700))
-	require.NoError(t, os.Chmod(dir, 0o777))
-	_, err := ResolveOutputDir(&Params{OutputDir: dir})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "writable")
-	require.NoError(t, os.Chmod(dir, 0o770))
-	_, err = ResolveOutputDir(&Params{OutputDir: dir})
-	require.Error(t, err)
-	require.NoError(t, os.Chmod(dir, 0o700))
-	_, err = ResolveOutputDir(&Params{OutputDir: dir})
-	require.NoError(t, err)
-}
-
-func TestResolveOutputDirRefusesNonEmptyDirAndFile(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "x"), []byte("x"), 0o600))
-	_, err := ResolveOutputDir(&Params{OutputDir: dir})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "not empty")
-	_, err = ResolveOutputDir(&Params{OutputDir: filepath.Join(dir, "x")})
-	require.Error(t, err)
 }
 
 func TestRunRestoresDefaultSignalBehaviourAsSoonAsFirstSignalIsSeen(t *testing.T) {

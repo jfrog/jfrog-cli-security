@@ -7,7 +7,6 @@ import (
 	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
 	"os"
 	"os/signal"
-	"runtime"
 	"sort"
 	"strings"
 	"syscall"
@@ -20,7 +19,6 @@ import (
 	"github.com/jfrog/jfrog-cli-security/utils/results/output"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
 	ioUtils "github.com/jfrog/jfrog-client-go/utils/io"
-	"github.com/jfrog/jfrog-client-go/utils/io/fileutils"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 )
 
@@ -58,40 +56,6 @@ func (c *ScanCommand) SetServerDetails(s *config.ServerDetails) *ScanCommand {
 	return c
 }
 
-// ResolveOutputDir returns the directory the scanner writes to. When the user gave none, a CLI temp dir is created
-// so the CLI always knows where summary.json is. The directory is never deleted: it holds the CBOM files.
-// A user-given directory must not exist yet or be empty, and on unix must not be group or world writable: otherwise a
-// stale or planted summary.json / *.cdx.json could be read as the result of this run.
-func ResolveOutputDir(p *Params) (dir string, err error) {
-	if p.OutputDir == "" {
-		return fileutils.CreateTempDir()
-	}
-	info, statErr := os.Stat(p.OutputDir)
-	switch {
-	case statErr == nil:
-		if !info.IsDir() {
-			return "", errorutils.CheckErrorf("the output directory %q is not a directory", p.OutputDir)
-		}
-		if runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0 {
-			return "", errorutils.CheckErrorf("the output directory %q is group or world writable (mode %04o); use a private directory (chmod 700)", p.OutputDir, info.Mode().Perm())
-		}
-		entries, readErr := os.ReadDir(p.OutputDir)
-		if readErr != nil {
-			return "", errorutils.CheckError(readErr)
-		}
-		if len(entries) > 0 {
-			return "", errorutils.CheckErrorf("the output directory %q is not empty: use an empty or a new directory so results of an earlier run are never uploaded", p.OutputDir)
-		}
-		return p.OutputDir, nil
-	case !os.IsNotExist(statErr):
-		return "", errorutils.CheckError(statErr)
-	}
-	if err = os.MkdirAll(p.OutputDir, 0o700); err != nil {
-		return "", errorutils.CheckError(err)
-	}
-	return p.OutputDir, nil
-}
-
 // ServerDetails, CommandName and SetProgress, with Run, make the command a progressbar.CommandWithProgress.
 func (c *ScanCommand) ServerDetails() (*config.ServerDetails, error) { return c.serverDetails, nil }
 
@@ -125,7 +89,9 @@ func (c *ScanCommand) RunWithContext(ctx context.Context) error {
 	if err := c.prepare(ctx); err != nil {
 		return err
 	}
-	outputDir, err := ResolveOutputDir(c.params)
+	// The CLI reads summary.json and the CBOM files back, so the directory must be new or empty and private: a stale or planted
+	// file could otherwise be read as the result of this run.
+	outputDir, err := utils.ResolveOutputDir(c.params.OutputDir, utils.OutputDirOptions{MustBeEmpty: true, MustBePrivate: true})
 	if err != nil {
 		return err
 	}
