@@ -117,7 +117,6 @@ func (sc *CmdResultsSarifConverter) Get() (*sarif.Report, error) {
 		return sarif.NewReport(), err
 	}
 	// Add the violations run if needed
-	// Keep the violations run even when it has no results: an empty run lets consumers (e.g. GitHub Code Scanning) close previously reported alerts.
 	if sc.violationsRun != nil {
 		sc.current.Runs = append(sc.current.Runs, patchSarifRuns(sc.getViolationsConvertParams(), sc.violationsRun)...)
 	}

@@ -92,6 +92,124 @@ func TestConvertToCveViolations_skippedWhenBomHasAffectsButNoComponentId(t *test
 	assert.Empty(t, got, "BOM vulnerability has Affects but Xray sent no component ids — createCveViolation returns nil")
 }
 
+func TestConvertToCveViolations_fallsBackToIssueIdWhenNoCve(t *testing.T) {
+	issueId := "XRAY-MALICIOUS-1"
+	testCases := []struct {
+		name string
+		cves []services.CveDetails
+	}{
+		{name: "empty cve entry", cves: []services.CveDetails{{Id: ""}}},
+		{name: "no cve entries", cves: nil},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			bom := &cyclonedx.BOM{Components: &[]cyclonedx.Component{testGoBomComponent()}}
+			cmdResults := results.NewCommandResults(utils.SourceCode)
+			cmdResults.NewScanResults(results.ScanTarget{Target: "target"}).SetSbom(bom)
+
+			got := convertToCveViolations(cmdResults, services.XrayViolation{
+				Id:                   "malicious-1",
+				IssueId:              issueId,
+				Summary:              "Malicious package",
+				Type:                 xrayUtils.SecurityViolation,
+				Severity:             "Critical",
+				Cves:                 testCase.cves,
+				InfectedComponentIds: []string{testGoXrayId},
+			})
+			require.Len(t, got, 1)
+			assert.Equal(t, issueId, got[0].CveVulnerability.ID)
+			assert.Equal(t, "Malicious package", got[0].CveVulnerability.Description)
+			require.NotNil(t, got[0].ImpactedComponent)
+			assert.Equal(t, testGoComponentRef, got[0].ImpactedComponent.BOMRef)
+		})
+	}
+}
+
+func TestConvertToCveViolations_skippedWhenNoCveAndNoIssueId(t *testing.T) {
+	cmdResults := results.NewCommandResults(utils.SourceCode)
+	cmdResults.NewScanResults(results.ScanTarget{Target: "target"}).SetSbom(&cyclonedx.BOM{})
+
+	got := convertToCveViolations(cmdResults, services.XrayViolation{
+		Id:   "no-ids",
+		Type: xrayUtils.SecurityViolation,
+		Cves: []services.CveDetails{{Id: ""}},
+	})
+	assert.Empty(t, got)
+}
+
+func TestConvertToCveViolations_issueIdWithoutImpactedComponent(t *testing.T) {
+	issueId := "XRAY-MALICIOUS-2"
+	cmdResults := results.NewCommandResults(utils.SourceCode)
+	cmdResults.NewScanResults(results.ScanTarget{Target: "target"}).SetSbom(&cyclonedx.BOM{})
+
+	got := convertToCveViolations(cmdResults, services.XrayViolation{
+		Id:      "malicious-2",
+		IssueId: issueId,
+		Summary: "Malicious package",
+		Type:    xrayUtils.SecurityViolation,
+	})
+	require.Len(t, got, 1)
+	assert.Nil(t, got[0].ImpactedComponent)
+	assert.Equal(t, issueId, got[0].CveVulnerability.ID)
+	assert.Nil(t, got[0].CveVulnerability.Affects)
+}
+
+func TestConvertToCveViolations_issueIdUsesBomVulnerabilityWhenPresent(t *testing.T) {
+	issueId := "XRAY-MALICIOUS-3"
+	bom := &cyclonedx.BOM{
+		Components: &[]cyclonedx.Component{testGoBomComponent()},
+		Vulnerabilities: &[]cyclonedx.Vulnerability{{
+			ID:          issueId,
+			BOMRef:      issueId,
+			Description: "Description from the BOM",
+			Affects:     &[]cyclonedx.Affects{{Ref: testGoComponentRef}},
+		}},
+	}
+	cmdResults := results.NewCommandResults(utils.SourceCode)
+	cmdResults.NewScanResults(results.ScanTarget{Target: "target"}).SetSbom(bom)
+
+	got := convertToCveViolations(cmdResults, services.XrayViolation{
+		Id:                   "malicious-3",
+		IssueId:              issueId,
+		Summary:              "Description from the violation",
+		Type:                 xrayUtils.SecurityViolation,
+		InfectedComponentIds: []string{testGoXrayId},
+	})
+	require.Len(t, got, 1)
+	assert.Equal(t, "Description from the BOM", got[0].CveVulnerability.Description)
+}
+
+func TestConvertToCveViolations_ignoresEmptyCveWhenOthersAreValid(t *testing.T) {
+	cveId := "CVE-2024-mixed"
+	bom := &cyclonedx.BOM{
+		Vulnerabilities: &[]cyclonedx.Vulnerability{{ID: cveId, BOMRef: cveId}},
+	}
+	cmdResults := results.NewCommandResults(utils.SourceCode)
+	cmdResults.NewScanResults(results.ScanTarget{Target: "target"}).SetSbom(bom)
+
+	got := convertToCveViolations(cmdResults, services.XrayViolation{
+		Id:      "mixed-1",
+		IssueId: "XRAY-SHOULD-NOT-BE-USED",
+		Type:    xrayUtils.SecurityViolation,
+		Cves:    []services.CveDetails{{Id: ""}, {Id: cveId}},
+	})
+	require.Len(t, got, 1)
+	assert.Equal(t, cveId, got[0].CveVulnerability.ID)
+}
+
+func TestConvertToCveViolations_skippedWhenCveMissingFromBomDespiteIssueId(t *testing.T) {
+	cmdResults := results.NewCommandResults(utils.SourceCode)
+	cmdResults.NewScanResults(results.ScanTarget{Target: "target"}).SetSbom(&cyclonedx.BOM{})
+
+	got := convertToCveViolations(cmdResults, services.XrayViolation{
+		Id:      "missing-cve-1",
+		IssueId: "XRAY-123",
+		Type:    xrayUtils.SecurityViolation,
+		Cves:    []services.CveDetails{{Id: "CVE-2024-missing"}},
+	})
+	assert.Empty(t, got)
+}
+
 func TestConvertToLicenseViolations_withoutImpactedComponent(t *testing.T) {
 	cmdResults := results.NewCommandResults(utils.SourceCode)
 	cmdResults.NewScanResults(results.ScanTarget{Target: "target"}).SetSbom(&cyclonedx.BOM{

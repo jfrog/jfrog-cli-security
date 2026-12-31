@@ -11,6 +11,7 @@ import (
 	"github.com/jfrog/jfrog-cli-security/utils/formats/sarifutils"
 	"github.com/jfrog/jfrog-cli-security/utils/formats/violationutils"
 	"github.com/jfrog/jfrog-cli-security/utils/jasutils"
+	"github.com/jfrog/jfrog-cli-security/utils/results/conversion/sarifparser"
 	"github.com/jfrog/jfrog-cli-security/utils/severityutils"
 	"github.com/jfrog/jfrog-cli-security/utils/techutils"
 	"github.com/jfrog/jfrog-client-go/xray/services"
@@ -99,8 +100,6 @@ func TestConvertResults(t *testing.T) {
 	}
 }
 
-// A clean scan (violation context, zero violations) must still yield a SARIF run,
-// so consumers like GitHub Code Scanning can close previously reported alerts.
 func TestConvertToSarifCleanViolationScanKeepsRun(t *testing.T) {
 	cmdResults := results.NewCommandResults(utils.SourceCode)
 	cmdResults.ResultContext = results.ResultContext{GitRepoHttpsCloneUrl: "https://github.com/o/r.git"}
@@ -109,7 +108,15 @@ func TestConvertToSarifCleanViolationScanKeepsRun(t *testing.T) {
 
 	report, err := NewCommandResultsConvertor(ResultConvertParams{HasViolationContext: cmdResults.HasViolationContext()}).ConvertToSarif(cmdResults)
 	assert.NoError(t, err)
-	assert.NotEmpty(t, report.Runs, "no SARIF runs for a clean scan with violation context")
+	var violationsRun *sarif.Run
+	for _, run := range report.Runs {
+		if run.Tool.Driver.Name != nil && *run.Tool.Driver.Name == sarifparser.PolicyEnforcerToolName {
+			violationsRun = run
+		}
+	}
+	if assert.NotNil(t, violationsRun, "no violations SARIF run for a clean scan with violation context") {
+		assert.Empty(t, violationsRun.Results)
+	}
 }
 
 func validateSimpleJsonConversion(t *testing.T, expectedResults formats.SimpleJsonResults, inputResults *results.SecurityCommandResults, convertor *CommandResultsConvertor, validationParams validations.ValidationParams) {
@@ -823,4 +830,62 @@ func getDockerScanTestResults(unique bool) (*results.SecurityCommandResults, val
 		},
 	})
 	return cmdResults, expected
+}
+
+func TestConvertNonCveSecurityViolation(t *testing.T) {
+	issueId := "XRAY-642164"
+	component := cyclonedx.Component{
+		BOMRef:     "pkg:pypi/zlibxjson@8.2",
+		PackageURL: "pkg:pypi/zlibxjson@8.2",
+		Type:       cyclonedx.ComponentTypeLibrary,
+		Name:       "zlibxjson",
+		Version:    "8.2",
+	}
+	cmdResults := results.NewCommandResults(utils.SourceCode)
+	cmdResults.ResultContext = results.ResultContext{GitRepoHttpsCloneUrl: "https://github.com/o/r.git"}
+	cmdResults.NewScanResults(results.ScanTarget{Target: t.TempDir()}).SetSbom(&cyclonedx.BOM{Components: &[]cyclonedx.Component{component}})
+	cmdResults.SetViolations(0, violationutils.Violations{Sca: []violationutils.CveViolation{{
+		ScaViolation: violationutils.ScaViolation{
+			Violation: violationutils.Violation{
+				ViolationId:   "2134635593116241920",
+				ViolationType: violationutils.CveViolationType,
+				Severity:      severityutils.Critical,
+				Watch:         "malicious-watch",
+				Policies:      []violationutils.Policy{{PolicyName: "malicious-policy", Rule: "malicious"}},
+			},
+			ImpactedComponent: &component,
+			DirectComponents:  []formats.ComponentRow{{Name: "zlibxjson", Version: "8.2"}},
+		},
+		CveVulnerability: cyclonedx.Vulnerability{ID: issueId, BOMRef: issueId, Description: "Malicious package zlibxjson for Python"},
+	}}})
+	params := ResultConvertParams{HasViolationContext: true, IncludeVulnerabilities: false, SimplifiedOutput: true}
+
+	simpleJson, err := NewCommandResultsConvertor(params).ConvertToSimpleJson(cmdResults)
+	assert.NoError(t, err)
+	if assert.Len(t, simpleJson.SecurityViolations, 1) {
+		assert.Equal(t, issueId, simpleJson.SecurityViolations[0].IssueId)
+		assert.Empty(t, simpleJson.SecurityViolations[0].Cves)
+		assert.Equal(t, "zlibxjson", simpleJson.SecurityViolations[0].ImpactedDependencyName)
+	}
+
+	sarifReport, err := NewCommandResultsConvertor(params).ConvertToSarif(cmdResults)
+	assert.NoError(t, err)
+	var ruleIds []string
+	for _, run := range sarifReport.Runs {
+		if run.Tool.Driver.Name == nil || *run.Tool.Driver.Name != sarifparser.PolicyEnforcerToolName {
+			continue
+		}
+		for _, result := range run.Results {
+			if result.RuleID != nil {
+				ruleIds = append(ruleIds, *result.RuleID)
+			}
+		}
+	}
+	assert.Equal(t, []string{issueId + "_zlibxjson_8.2"}, ruleIds)
+
+	summary, err := NewCommandResultsConvertor(params).ConvertToSummary(cmdResults)
+	assert.NoError(t, err)
+	if assert.Len(t, summary.Scans, 1) && assert.NotNil(t, summary.Scans[0].Violations) {
+		assert.Equal(t, 1, summary.Scans[0].Violations.GetTotal())
+	}
 }
