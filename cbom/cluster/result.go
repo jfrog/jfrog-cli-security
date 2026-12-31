@@ -3,7 +3,7 @@
 package cluster
 
 import (
-	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
+	"github.com/jfrog/jfrog-cli-security/cbom"
 )
 
 // Status values of a cluster in the scanner summary. Unknown values must be treated as an error by the reader.
@@ -18,15 +18,6 @@ const (
 
 // HasCbom reports whether a cluster with this status wrote a CBOM file (ok or empty).
 func HasCbom(status string) bool { return status == StatusOK || status == StatusEmpty }
-
-// The CBOM counts and the not-measured entry are shared with other commands (package cbomutils). The aliases keep the names
-// and the JSON shape of this command's summary and report unchanged.
-type (
-	PostureCounts       = cbomutils.PostureCounts
-	ClassicalRiskCounts = cbomutils.ClassicalRiskCounts
-	AssetCounts         = cbomutils.AssetCounts
-	NotMeasuredEntry    = cbomutils.NotMeasuredEntry
-)
 
 // ClusterResult is one entry of the scanner summary.json. The strings are the scanner's own: it cleans the names and
 // uses closed codes. File and SHA256 are only meaningful through Path.
@@ -45,13 +36,13 @@ type ClusterResult struct {
 	Path string `json:"-"`
 	// InvalidOutput is non-empty when an ok entry failed file validation; the cluster must be reported as failed
 	// with reason "invalid-output" and never uploaded.
-	InvalidOutput string             `json:"-"`
-	NotMeasured   []NotMeasuredEntry `json:"notMeasured"`
+	InvalidOutput string                  `json:"-"`
+	NotMeasured   []cbom.NotMeasuredEntry `json:"notMeasured"`
 	// PostureCounts is nil when the scanner gave none or the status is not ok/empty.
-	PostureCounts *PostureCounts `json:"postureCounts"`
+	PostureCounts *cbom.PostureCounts `json:"postureCounts"`
 	// ClassicalRiskCounts and AssetCounts follow the same rule as PostureCounts (nil when absent).
-	ClassicalRiskCounts *ClassicalRiskCounts `json:"classicalRiskCounts"`
-	AssetCounts         *AssetCounts         `json:"assetCounts"`
+	ClassicalRiskCounts *cbom.ClassicalRiskCounts `json:"classicalRiskCounts"`
+	AssetCounts         *cbom.AssetCounts         `json:"assetCounts"`
 }
 
 // Summary is the part of the scanner summary.json the CLI uses: it is decoded from the file as is, and the fields that carry

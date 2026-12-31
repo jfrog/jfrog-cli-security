@@ -4,10 +4,10 @@ import (
 	"strconv"
 
 	"github.com/gookit/color"
-	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
+	"github.com/jfrog/jfrog-cli-security/cbom"
 )
 
-// Styles of the CBOM table cells. A cell is colored only when it carries a verdict; the emojis are the ones of the severities.
+// Styles of the crypto posture table cells. A cell is colored only when it carries a verdict; the emojis are the ones of the severities.
 var (
 	styleGood = color.New(color.Green)
 	styleWarn = color.New(color.Yellow)
@@ -24,16 +24,16 @@ var (
 	// postureStyles and riskStyles prefix the verdict with the emoji of the matching severity (weak and quantum-vulnerable are
 	// "high", deprecated and hybrid "medium", unknown "unknown", acceptable and quantum-safe "no issues").
 	postureStyles = map[string]cellStyle{
-		cbomutils.PostureQuantumVulnerable: {"🔥", styleBad},
-		cbomutils.PostureUnknown:           {"😐", styleWarn},
-		cbomutils.PostureHybrid:            {"🎃", styleWarn},
-		cbomutils.PostureQuantumSafe:       {"✅", styleGood},
+		cbom.PostureQuantumVulnerable: {"🔥", styleBad},
+		cbom.PostureUnknown:           {"😐", styleWarn},
+		cbom.PostureHybrid:            {"🎃", styleWarn},
+		cbom.PostureQuantumSafe:       {"✅", styleGood},
 	}
 	riskStyles = map[string]cellStyle{
-		cbomutils.RiskWeak:       {"🔥", styleBad},
-		cbomutils.RiskDeprecated: {"🎃", styleWarn},
-		cbomutils.RiskUnknown:    {"😐", styleWarn},
-		cbomutils.RiskAcceptable: {"✅", styleGood},
+		cbom.RiskWeak:       {"🔥", styleBad},
+		cbom.RiskDeprecated: {"🎃", styleWarn},
+		cbom.RiskUnknown:    {"😐", styleWarn},
+		cbom.RiskAcceptable: {"✅", styleGood},
 	}
 	scanStyles = map[string]color.Style{
 		"ok": styleGood, "partial": styleWarn, "empty": styleDim, "unreachable": styleBad, "failed": styleBad,

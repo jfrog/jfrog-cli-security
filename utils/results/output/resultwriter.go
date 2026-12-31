@@ -165,7 +165,7 @@ func (rw *ResultsWriter) createResultsConvertor(pretty bool) *conversion.Command
 		IsMultipleRoots:        rw.isMultipleRoots,
 		IncludeLicenses:        rw.commandResults.IncludesLicenses(),
 		IncludeSbom:            rw.commandResults.IncludesSbom(),
-		IncludeCbom:            rw.commandResults.IncludesCbom(),
+		IncludeCryptoPosture:   rw.commandResults.IncludesCryptoPosture(),
 		IncludeVulnerabilities: rw.commandResults.IncludesVulnerabilities(),
 		HasViolationContext:    rw.showViolations || rw.commandResults.HasViolationContext(),
 		RequestedScans:         rw.subScansPerformed,

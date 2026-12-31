@@ -109,8 +109,8 @@ func TestEndToEndWithAnalyzerManagerStub(t *testing.T) {
 	require.NoError(t, dec.Decode(&doc))
 	assert.False(t, dec.More())
 	assert.Empty(t, doc.Errors)
-	require.Len(t, doc.Cbom, 1)
-	assert.Equal(t, results.CbomUploadUploaded, doc.Cbom[0].Upload.Status)
+	require.Len(t, doc.CryptoPosture, 1)
+	assert.Equal(t, results.CbomUploadUploaded, doc.CryptoPosture[0].Upload.Status)
 	_, err = os.Stat(filepath.Join(outDir, scanner.SummaryFileName))
 	assert.NoError(t, err, "the output dir is kept")
 }

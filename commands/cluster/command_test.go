@@ -22,9 +22,9 @@ import (
 
 	"github.com/jfrog/jfrog-cli-core/v2/common/format"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
+	"github.com/jfrog/jfrog-cli-security/cbom"
 	"github.com/jfrog/jfrog-cli-security/jas"
 	"github.com/jfrog/jfrog-cli-security/utils/formats"
-	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
 	"github.com/jfrog/jfrog-cli-security/utils/results"
 	"github.com/jfrog/jfrog-cli-security/utils/xray/artifact"
 	ioUtils "github.com/jfrog/jfrog-client-go/utils/io"
@@ -91,9 +91,9 @@ func (m *xrayMock) posted() []services.UploadScanCdxParams {
 type fakeCluster struct {
 	context, name, status, reason string
 	content                       string
-	notMeasured                   []scanner.NotMeasuredEntry
+	notMeasured                   []cbom.NotMeasuredEntry
 	wrongSum                      bool
-	posture                       *scanner.PostureCounts
+	posture                       *cbom.PostureCounts
 }
 
 func okCluster(name string) fakeCluster {
@@ -255,10 +255,10 @@ type ScanReport struct {
 	Status              string
 	ReasonCode          string
 	Partial             bool
-	NotMeasured         []cbomutils.NotMeasuredEntry
-	PostureCounts       *cbomutils.PostureCounts
-	ClassicalRiskCounts *cbomutils.ClassicalRiskCounts
-	AssetCounts         *cbomutils.AssetCounts
+	NotMeasured         []cbom.NotMeasuredEntry
+	PostureCounts       *cbom.PostureCounts
+	ClassicalRiskCounts *cbom.ClassicalRiskCounts
+	AssetCounts         *cbom.AssetCounts
 }
 
 type UploadInfo struct {
@@ -281,7 +281,7 @@ func (h *harness) report(t *testing.T) *Report {
 	require.NoError(t, dec.Decode(&doc), "stdout: %q", h.stdout.String())
 	assert.False(t, dec.More(), "stdout must hold exactly one JSON document")
 	r := &Report{Complete: len(doc.Errors) == 0}
-	for _, row := range doc.Cbom {
+	for _, row := range doc.CryptoPosture {
 		cl := ClusterReport{Cluster: row.Name, Context: row.Target, Scan: ScanReport{Status: row.Status, ReasonCode: row.ReasonCode, Partial: row.Partial, NotMeasured: row.NotMeasured,
 			PostureCounts: row.PostureCounts, ClassicalRiskCounts: row.ClassicalRiskCounts, AssetCounts: row.AssetCounts}}
 		if row.Upload != nil {
@@ -312,7 +312,7 @@ func TestRunOneClusterUploadsExactBytesAndPrintsOneJson(t *testing.T) {
 	require.Len(t, r.Clusters, 1)
 	assert.Equal(t, "ctx-prod", r.Clusters[0].Cluster)
 	assert.Equal(t, "ctx-prod", r.Clusters[0].Context)
-	assert.Equal(t, ScanReport{Status: scanner.StatusOK, NotMeasured: []scanner.NotMeasuredEntry{}}, r.Clusters[0].Scan)
+	assert.Equal(t, ScanReport{Status: scanner.StatusOK, NotMeasured: []cbom.NotMeasuredEntry{}}, r.Clusters[0].Scan)
 	up := r.Clusters[0].Upload
 	assert.Equal(t, UploadStatusUploaded, up.Status)
 	assert.Equal(t, ResultsRepoName, up.Repository)
@@ -373,7 +373,7 @@ func TestRunExitRule(t *testing.T) {
 	unreachable := fakeCluster{context: "c", name: "dr", status: scanner.StatusUnreachable, reason: "dial-timeout"}
 	failed := fakeCluster{context: "c", name: "dev", status: scanner.StatusFailed, reason: "boom"}
 	partial := okCluster("prod")
-	partial.notMeasured = []scanner.NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}}
+	partial.notMeasured = []cbom.NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}}
 	tests := []struct {
 		name     string
 		clusters []fakeCluster
@@ -415,18 +415,18 @@ func TestRunExitRule(t *testing.T) {
 
 func TestRunPartialScanReportedPartial(t *testing.T) {
 	partial := okCluster("prod")
-	partial.notMeasured = []scanner.NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "secrets", Reason: "not-found"}}
+	partial.notMeasured = []cbom.NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "secrets", Reason: "not-found"}}
 	h := newHarness(t, partial)
 	require.NoError(t, h.run(context.Background(), &Params{}, &countingUploader{}))
 	scan := h.report(t).Clusters[0].Scan
 	assert.True(t, scan.Partial)
-	assert.Equal(t, []scanner.NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "secrets", Reason: "not-found"}}, scan.NotMeasured)
+	assert.Equal(t, []cbom.NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "secrets", Reason: "not-found"}}, scan.NotMeasured)
 }
 
 // An area that is not-found (an optional component the cluster does not have) is listed but is not a measurement gap.
 func TestRunNotFoundOnlyIsNotPartial(t *testing.T) {
 	cl := okCluster("prod")
-	cl.notMeasured = []scanner.NotMeasuredEntry{{Area: "istio", Reason: "not-found"}, {Area: "control-plane", Reason: "not-found"}}
+	cl.notMeasured = []cbom.NotMeasuredEntry{{Area: "istio", Reason: "not-found"}, {Area: "control-plane", Reason: "not-found"}}
 	h := newHarness(t, cl)
 	require.NoError(t, h.run(context.Background(), &Params{}, &countingUploader{}))
 	scan := h.report(t).Clusters[0].Scan
@@ -712,7 +712,7 @@ func TestRunHardFailureAfterOutputDirCreatedLogsTheDirectory(t *testing.T) {
 func TestRunEmptyClusterIsUploadedAndSucceeds(t *testing.T) {
 	empty := okCluster("quiet")
 	empty.status = scanner.StatusEmpty
-	empty.posture = &scanner.PostureCounts{}
+	empty.posture = &cbom.PostureCounts{}
 	h := newHarness(t, empty)
 	up := &countingUploader{}
 	require.NoError(t, h.run(context.Background(), &Params{}, up))
@@ -721,7 +721,7 @@ func TestRunEmptyClusterIsUploadedAndSucceeds(t *testing.T) {
 	require.Len(t, r.Clusters, 1)
 	assert.Equal(t, scanner.StatusEmpty, r.Clusters[0].Scan.Status)
 	assert.Equal(t, UploadStatusUploaded, r.Clusters[0].Upload.Status)
-	assert.Equal(t, &scanner.PostureCounts{}, r.Clusters[0].Scan.PostureCounts)
+	assert.Equal(t, &cbom.PostureCounts{}, r.Clusters[0].Scan.PostureCounts)
 	assert.Contains(t, h.stdout.String(), `"postureCounts": {`)
 	assert.Contains(t, h.stdout.String(), `"quantum-vulnerable": 0`)
 }
@@ -734,14 +734,14 @@ func TestRunJsonOmitsPostureCountsWhenAbsent(t *testing.T) {
 
 func TestRunJsonPostureCountsKeys(t *testing.T) {
 	c := okCluster("prod")
-	c.posture = &scanner.PostureCounts{QuantumSafe: 1, Hybrid: 2, QuantumVulnerable: 3, Unknown: 4}
+	c.posture = &cbom.PostureCounts{QuantumSafe: 1, Hybrid: 2, QuantumVulnerable: 3, Unknown: 4}
 	h := newHarness(t, c)
 	require.NoError(t, h.run(context.Background(), &Params{}, &countingUploader{}))
 	var doc struct {
-		Cbom []map[string]any `json:"cbom"`
+		CryptoPosture []map[string]any `json:"cryptoPosture"`
 	}
 	require.NoError(t, json.Unmarshal(h.stdout.Bytes(), &doc))
-	assert.Equal(t, map[string]any{"quantum-safe": 1.0, "hybrid": 2.0, "quantum-vulnerable": 3.0, "unknown": 4.0}, doc.Cbom[0]["postureCounts"])
+	assert.Equal(t, map[string]any{"quantum-safe": 1.0, "hybrid": 2.0, "quantum-vulnerable": 3.0, "unknown": 4.0}, doc.CryptoPosture[0]["postureCounts"])
 }
 
 // The folder of the artifact is the sanitised kubeconfig context; the cluster-reported name is only a fallback for an empty context,
@@ -834,8 +834,8 @@ func mixedClusters() []fakeCluster {
 }
 
 // manyNotMeasured is a realistic partial result: several areas and probes, grouped by reason.
-func manyNotMeasured() []scanner.NotMeasuredEntry {
-	return []scanner.NotMeasuredEntry{
+func manyNotMeasured() []cbom.NotMeasuredEntry {
+	return []cbom.NotMeasuredEntry{
 		{Area: "apiservices", Reason: "permission-denied"}, {Area: "control-plane", Reason: "not-found"},
 		{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "cert-manager", Reason: "permission-denied"},
 		{Area: "probe:10.0.0.1:443/a.example.com:classical", Reason: "probe-failed"},

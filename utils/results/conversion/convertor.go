@@ -37,7 +37,7 @@ type ResultConvertParams struct {
 	// Control if the output should include SBOM information (relevant only for Table)
 	IncludeSbom bool
 	// Control if the output should include CBOM (cryptographic bill of materials) information (Table and SimpleJson)
-	IncludeCbom bool
+	IncludeCryptoPosture bool
 	// Control and override converting command results as multi target results, if nil will be determined by the results.HasMultipleTargets()
 	IsMultipleRoots *bool
 	// The requested scans to be included in the results, if empty all scans will be included
@@ -135,7 +135,7 @@ func parseCommandResults[T interface{}](params ResultConvertParams, parser Resul
 		if err = parseScaResults(params, parser, cmdResults.CmdType, targetScansResults); err != nil {
 			return
 		}
-		if params.IncludeCbom && targetScansResults.CbomResults != nil && targetScansResults.CbomResults.Posture != nil {
+		if params.IncludeCryptoPosture && targetScansResults.CbomResults != nil && targetScansResults.CbomResults.Posture != nil {
 			if err = parser.ParseCryptoPosture(targetScansResults.CbomResults.Posture); err != nil {
 				return
 			}

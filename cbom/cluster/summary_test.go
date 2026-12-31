@@ -3,6 +3,7 @@ package cluster
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/jfrog/jfrog-cli-security/cbom"
 	"os"
 	"path/filepath"
 	"strings"
@@ -92,7 +93,7 @@ func TestReadOk(t *testing.T) {
 func TestReadPartialAndUnknownReasonCodes(t *testing.T) {
 	summary := readFixture(t, "partial")
 	require.Len(t, summary.Clusters, 3)
-	assert.Equal(t, []NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "secrets"}}, summary.Clusters[0].NotMeasured)
+	assert.Equal(t, []cbom.NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "secrets"}}, summary.Clusters[0].NotMeasured)
 	assert.Equal(t, StatusUnreachable, summary.Clusters[1].Status)
 	assert.Equal(t, "dial-timeout", summary.Clusters[1].ReasonCode)
 	assert.Empty(t, summary.Clusters[1].Path)
@@ -216,11 +217,11 @@ func writeRawSummary(t *testing.T, body string) string {
 func TestReadNotMeasured(t *testing.T) {
 	tests := map[string]struct {
 		field string
-		want  []NotMeasuredEntry
+		want  []cbom.NotMeasuredEntry
 	}{
-		"objects":      {`[{"area":"x","reason":"y"}]`, []NotMeasuredEntry{{Area: "x", Reason: "y"}}},
-		"object extra": {`[{"area":"x","reason":"y","more":1}]`, []NotMeasuredEntry{{Area: "x", Reason: "y"}}},
-		"area only":    {`[{"area":"x"}]`, []NotMeasuredEntry{{Area: "x"}}},
+		"objects":      {`[{"area":"x","reason":"y"}]`, []cbom.NotMeasuredEntry{{Area: "x", Reason: "y"}}},
+		"object extra": {`[{"area":"x","reason":"y","more":1}]`, []cbom.NotMeasuredEntry{{Area: "x", Reason: "y"}}},
+		"area only":    {`[{"area":"x"}]`, []cbom.NotMeasuredEntry{{Area: "x"}}},
 		"null":         {`null`, nil},
 	}
 	for name, tc := range tests {
@@ -244,10 +245,10 @@ func TestReadRealShape(t *testing.T) {
 	assert.Equal(t, StatusOK, c.Status)
 	assert.Empty(t, c.InvalidOutput)
 	assert.NotEmpty(t, c.Path)
-	assert.Equal(t, []NotMeasuredEntry{{Area: "control-plane", Reason: "permission-denied"}, {Area: "istio", Reason: "not-found"}}, c.NotMeasured)
-	assert.Equal(t, &PostureCounts{QuantumVulnerable: 2, Unknown: 1}, c.PostureCounts)
-	assert.Equal(t, &ClassicalRiskCounts{Acceptable: 6}, c.ClassicalRiskCounts)
-	assert.Equal(t, &AssetCounts{Total: 6, Algorithm: 4, Protocol: 2}, c.AssetCounts)
+	assert.Equal(t, []cbom.NotMeasuredEntry{{Area: "control-plane", Reason: "permission-denied"}, {Area: "istio", Reason: "not-found"}}, c.NotMeasured)
+	assert.Equal(t, &cbom.PostureCounts{QuantumVulnerable: 2, Unknown: 1}, c.PostureCounts)
+	assert.Equal(t, &cbom.ClassicalRiskCounts{Acceptable: 6}, c.ClassicalRiskCounts)
+	assert.Equal(t, &cbom.AssetCounts{Total: 6, Algorithm: 4, Protocol: 2}, c.AssetCounts)
 	data, err := ReadCbomFile(c)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"cryptographic-asset"`)
@@ -279,8 +280,8 @@ func TestReadEmptyIsValidatedLikeOk(t *testing.T) {
 	data, err := ReadCbomFile(c)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "CycloneDX")
-	assert.Equal(t, []NotMeasuredEntry{{Area: "secrets", Reason: "permission-denied"}}, c.NotMeasured)
-	assert.Equal(t, &PostureCounts{}, c.PostureCounts)
+	assert.Equal(t, []cbom.NotMeasuredEntry{{Area: "secrets", Reason: "permission-denied"}}, c.NotMeasured)
+	assert.Equal(t, &cbom.PostureCounts{}, c.PostureCounts)
 }
 
 func TestReadEmptyWithBadChecksumIsInvalidOutput(t *testing.T) {
@@ -298,8 +299,8 @@ func TestReadPostureCounts(t *testing.T) {
 	summary := readFixture(t, "posture")
 	require.Len(t, summary.Clusters, 4)
 	cl := summary.Clusters
-	assert.Equal(t, &PostureCounts{QuantumSafe: 2, Hybrid: 1, QuantumVulnerable: 13, Unknown: 0}, cl[0].PostureCounts, "unknown extra keys are ignored")
-	assert.Equal(t, &PostureCounts{}, cl[1].PostureCounts, "an empty CBOM has all zeros")
+	assert.Equal(t, &cbom.PostureCounts{QuantumSafe: 2, Hybrid: 1, QuantumVulnerable: 13, Unknown: 0}, cl[0].PostureCounts, "unknown extra keys are ignored")
+	assert.Equal(t, &cbom.PostureCounts{}, cl[1].PostureCounts, "an empty CBOM has all zeros")
 	assert.Nil(t, cl[2].PostureCounts, "counts on an unreachable cluster are dropped")
 	assert.Nil(t, cl[3].PostureCounts, "counts on a failed cluster are dropped")
 }

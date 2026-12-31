@@ -64,10 +64,10 @@ func runClusterScan(t *testing.T, args ...string) string {
 }
 
 // assertStubClusterScanned checks the scan of the stub cluster found assets and gave a posture and a classical risk for them.
-func assertStubClusterScanned(t *testing.T, doc formats.SimpleJsonResults) formats.CbomSummaryRow {
+func assertStubClusterScanned(t *testing.T, doc formats.SimpleJsonResults) formats.CryptoPostureRow {
 	t.Helper()
-	require.Len(t, doc.Cbom, 1, "one cluster, one CBOM entry")
-	row := doc.Cbom[0]
+	require.Len(t, doc.CryptoPosture, 1, "one cluster, one CBOM entry")
+	row := doc.CryptoPosture[0]
 	assert.Equal(t, "ok", row.Status, "reason: %s", row.ReasonCode)
 	assert.Equal(t, clusterstub.ContextName, row.Target)
 	if assert.NotNil(t, row.AssetCounts) {

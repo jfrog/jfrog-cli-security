@@ -1,4 +1,4 @@
-package cbomutils
+package cbom
 
 import (
 	"encoding/json"

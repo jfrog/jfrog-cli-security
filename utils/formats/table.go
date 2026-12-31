@@ -10,7 +10,7 @@ type ResultsTables struct {
 	// SBOM (Software Bill of Materials)
 	SbomTable []SbomTableRow
 	// CBOM (Cryptographic Bill of Materials)
-	CbomTable []CbomSummaryTableRow
+	CryptoPostureTable []CryptoPostureTableRow
 	// Sca tables
 	SecurityVulnerabilitiesTable   []scaVulnerabilityOrViolationTableRow
 	SecurityViolationsTable        []scaVulnerabilityOrViolationTableRow

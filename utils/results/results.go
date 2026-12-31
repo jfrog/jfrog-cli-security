@@ -120,7 +120,7 @@ type ResultContext struct {
 	// If requested, the results will include sbom
 	IncludeSbom bool `json:"include_sbom,omitempty"`
 	// If requested, the results will include the CBOM (cryptographic bill of materials) information
-	IncludeCbom bool `json:"include_cbom,omitempty"`
+	IncludeCryptoPosture bool `json:"include_crypto_posture,omitempty"`
 	// If requested, the results will include snippet detection
 	IncludeSnippetDetection bool `json:"include_snippet_detection,omitempty"`
 	// The active watches defined on the project_key and git_repository values above that were fetched from the platform
@@ -628,8 +628,8 @@ func (r *SecurityCommandResults) IncludesLicenses() bool {
 }
 
 // Is the result includes sbom
-func (r *SecurityCommandResults) IncludesCbom() bool {
-	return r.ResultContext.IncludeCbom
+func (r *SecurityCommandResults) IncludesCryptoPosture() bool {
+	return r.ResultContext.IncludeCryptoPosture
 }
 
 func (r *SecurityCommandResults) IncludesSbom() bool {

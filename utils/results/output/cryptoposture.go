@@ -23,17 +23,17 @@ const (
 func PrintCryptoPostureTable(tables formats.ResultsTables, printExtended bool) error {
 	// Space before the tables
 	log.Output()
-	return coreutils.PrintTable(tables.CbomTable, "Cryptographic Posture", "No target was scanned", printExtended)
+	return coreutils.PrintTable(tables.CryptoPostureTable, "Cryptographic Posture", "No target was scanned", printExtended)
 }
 
 func (rw *ResultsWriter) printCryptoPostureIfNeeded(tableContent formats.ResultsTables) error {
-	if !rw.commandResults.IncludesCbom() {
+	if !rw.commandResults.IncludesCryptoPosture() {
 		return nil
 	}
 	if err := PrintCryptoPostureTable(tableContent, rw.printExtended); err != nil {
 		return err
 	}
-	if len(tableContent.CbomTable) > 0 {
+	if len(tableContent.CryptoPostureTable) > 0 {
 		log.Output(notMeasuredFootnote)
 	}
 	var notMeasured, links []string
@@ -42,15 +42,15 @@ func (rw *ResultsWriter) printCryptoPostureIfNeeded(tableContent formats.Results
 		if target.CbomResults == nil || target.CbomResults.Posture == nil {
 			continue
 		}
-		cbom := target.CbomResults.Posture
+		posture := target.CbomResults.Posture
 		name := target.Name
-		if rw.printExtended && cbom.HasCbom() && len(cbom.NotMeasured) > 0 {
-			notMeasured = append(notMeasured, notMeasuredLines(name, cbom)...)
+		if rw.printExtended && posture.HasCbom() && len(posture.NotMeasured) > 0 {
+			notMeasured = append(notMeasured, notMeasuredLines(name, posture)...)
 		}
-		if line := cbomLinkLine(name, cbom.Upload); line != "" {
+		if line := cbomLinkLine(name, posture.Upload); line != "" {
 			links = append(links, line)
 		}
-		hasEmpty = hasEmpty || cbom.Status == results.CbomStatusEmpty
+		hasEmpty = hasEmpty || posture.Status == results.CbomStatusEmpty
 	}
 	if len(notMeasured) > 0 {
 		log.Output("\nNot measured:\n" + strings.Join(notMeasured, "\n"))
@@ -79,7 +79,7 @@ func cbomLinkLine(name string, upload *results.CbomUpload) string {
 
 // notMeasuredLines renders the not-measured detail of one target: a heading, then one line per reason (in order
 // of first appearance) with the comma separated areas; probe areas ("probe:...") are collapsed into a count per reason.
-func notMeasuredLines(name string, cbom *results.CryptoPosture) []string {
+func notMeasuredLines(name string, posture *results.CryptoPosture) []string {
 	type group struct {
 		reason string
 		areas  []string
@@ -87,7 +87,7 @@ func notMeasuredLines(name string, cbom *results.CryptoPosture) []string {
 	}
 	var groups []*group
 	index := map[string]*group{}
-	for _, entry := range cbom.NotMeasured {
+	for _, entry := range posture.NotMeasured {
 		reason := entry.Reason
 		if reason == "" {
 			reason = noReasonLabel
@@ -105,10 +105,10 @@ func notMeasuredLines(name string, cbom *results.CryptoPosture) []string {
 		}
 	}
 	noun := "areas"
-	if len(cbom.NotMeasured) == 1 {
+	if len(posture.NotMeasured) == 1 {
 		noun = "area"
 	}
-	lines := []string{fmt.Sprintf("  %s: %d %s not measured", name, len(cbom.NotMeasured), noun)}
+	lines := []string{fmt.Sprintf("  %s: %d %s not measured", name, len(posture.NotMeasured), noun)}
 	for _, g := range groups {
 		items := g.areas
 		if g.probes == 1 {

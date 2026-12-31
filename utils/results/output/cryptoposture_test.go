@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/jfrog/jfrog-cli-core/v2/common/format"
+	"github.com/jfrog/jfrog-cli-security/cbom"
 	"github.com/jfrog/jfrog-cli-security/utils"
-	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
 	"github.com/jfrog/jfrog-cli-security/utils/results"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/stretchr/testify/assert"
@@ -15,8 +15,8 @@ import (
 )
 
 // partialNotMeasured is a realistic partial result: several areas and probes, grouped by reason.
-func partialNotMeasured() []cbomutils.NotMeasuredEntry {
-	return []cbomutils.NotMeasuredEntry{
+func partialNotMeasured() []cbom.NotMeasuredEntry {
+	return []cbom.NotMeasuredEntry{
 		{Area: "apiservices", Reason: "permission-denied"}, {Area: "control-plane", Reason: "not-found"},
 		{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "cert-manager", Reason: "permission-denied"},
 		{Area: "probe:10.0.0.1:443/a.example.com:classical", Reason: "probe-failed"},
@@ -31,8 +31,8 @@ func partialNotMeasured() []cbomutils.NotMeasuredEntry {
 	}
 }
 
-// captureCbomStdout returns what f printed to os.Stdout (tables) and to the logger's output writer, in order.
-func captureCbomStdout(t *testing.T, f func()) string {
+// captureStdout returns what f printed to os.Stdout (tables) and to the logger's output writer, in order.
+func captureStdout(t *testing.T, f func()) string {
 	t.Helper()
 	out, err := os.CreateTemp(t.TempDir(), "stdout")
 	require.NoError(t, err)
@@ -52,19 +52,19 @@ func captureCbomStdout(t *testing.T, f func()) string {
 	return string(data)
 }
 
-// goldenCbomResults is an uploaded (with posture), an empty, a partial (upload failed), a failed and an unreachable cluster.
-func goldenCbomResults() *results.SecurityCommandResults {
-	cmdResults := results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})
+// goldenCryptoPostureResults is an uploaded (with posture), an empty, a partial (upload failed), a failed and an unreachable cluster.
+func goldenCryptoPostureResults() *results.SecurityCommandResults {
+	cmdResults := results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCryptoPosture: true})
 	add := func(name string, cbom *results.CryptoPosture) {
 		cmdResults.NewScanResults(results.ScanTarget{Name: name, Target: name}).SetCbom(&results.CbomScanResults{Posture: cbom})
 	}
-	add("prod-1", &results.CryptoPosture{Status: results.CbomStatusOk, PostureCounts: &cbomutils.PostureCounts{QuantumVulnerable: 13, Hybrid: 1},
-		ClassicalRiskCounts: &cbomutils.ClassicalRiskCounts{Weak: 2, Deprecated: 3, Acceptable: 9}, AssetCounts: &cbomutils.AssetCounts{Total: 14, Algorithm: 8, Certificate: 4, Protocol: 2},
+	add("prod-1", &results.CryptoPosture{Status: results.CbomStatusOk, PostureCounts: &cbom.PostureCounts{QuantumVulnerable: 13, Hybrid: 1},
+		ClassicalRiskCounts: &cbom.ClassicalRiskCounts{Weak: 2, Deprecated: 3, Acceptable: 9}, AssetCounts: &cbom.AssetCounts{Total: 14, Algorithm: 8, Certificate: 4, Protocol: 2},
 		Upload: &results.CbomUpload{Status: results.CbomUploadUploaded, Repository: "jf-cluster-scan", Path: "prod-1/prod-1.cdx.json",
 			Link: "https://platform.example.com/ui/scans-list/repositories/jf-cluster-scan/scan-descendants/prod-1.cdx.json?page_type=cbom"}})
-	add("quiet", &results.CryptoPosture{Status: results.CbomStatusEmpty, NotMeasured: []cbomutils.NotMeasuredEntry{{Area: "secrets", Reason: "permission-denied"}}, PostureCounts: &cbomutils.PostureCounts{},
+	add("quiet", &results.CryptoPosture{Status: results.CbomStatusEmpty, NotMeasured: []cbom.NotMeasuredEntry{{Area: "secrets", Reason: "permission-denied"}}, PostureCounts: &cbom.PostureCounts{},
 		Upload: &results.CbomUpload{Status: results.CbomUploadUploaded}})
-	add("staging", &results.CryptoPosture{Status: results.CbomStatusOk, NotMeasured: partialNotMeasured(), PostureCounts: &cbomutils.PostureCounts{QuantumSafe: 4, Unknown: 2},
+	add("staging", &results.CryptoPosture{Status: results.CbomStatusOk, NotMeasured: partialNotMeasured(), PostureCounts: &cbom.PostureCounts{QuantumSafe: 4, Unknown: 2},
 		Upload: &results.CbomUpload{Status: results.CbomUploadFailed, ReasonCode: "permission-denied"}})
 	add("dev", &results.CryptoPosture{Status: results.CbomStatusFailed, ReasonCode: "scan-error", Upload: &results.CbomUpload{Status: results.CbomUploadSkipped, ReasonCode: "scan-not-ok"}})
 	add("dr", &results.CryptoPosture{Status: results.CbomStatusUnreachable, ReasonCode: "dial-timeout", Upload: &results.CbomUpload{Status: results.CbomUploadSkipped, ReasonCode: "scan-not-ok"}})
@@ -74,17 +74,17 @@ func goldenCbomResults() *results.SecurityCommandResults {
 // printCryptoPostureResults prints cmdResults like the command does and returns what reached stdout.
 func printCryptoPostureResults(t *testing.T, cmdResults *results.SecurityCommandResults) string {
 	t.Helper()
-	return captureCbomStdout(t, func() {
+	return captureStdout(t, func() {
 		require.NoError(t, NewResultsWriter(cmdResults).SetOutputFormat(format.Table).PrintScanResults())
 	})
 }
 
-func TestCbomTableGoldenSample(t *testing.T) {
-	assert.Equal(t, goldenCbomTable, printCryptoPostureResults(t, goldenCbomResults()))
+func TestCryptoPostureTableGoldenSample(t *testing.T) {
+	assert.Equal(t, goldenCryptoPostureTable, printCryptoPostureResults(t, goldenCryptoPostureResults()))
 }
 
-// goldenCbomTable is what a user sees for the goldenCbomResults.
-const goldenCbomTable = `
+// goldenCryptoPostureTable is what a user sees for the goldenCryptoPostureResults.
+const goldenCryptoPostureTable = `
 Cryptographic Posture
 ┌─────────┬─────────────┬──────────┬───────────────────┬────────┬──────────────────────┬────────────────┬─────────────────────┐
 │ TARGET  │ SCAN        │ UPLOAD   │ REASON            │ ASSETS │ QUANTUM POSTURE      │ CLASSICAL RISK │ NOT MEASURED AREAS* │
@@ -107,23 +107,23 @@ Links:
 empty: reached but no crypto assets were found; check "Not measured" (--extended-table) before reading it as nothing there
 `
 
-func TestCbomTableHintsAreConditional(t *testing.T) {
-	ok := results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})
+func TestCryptoPostureTableHintsAreConditional(t *testing.T) {
+	ok := results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCryptoPosture: true})
 	ok.NewScanResults(results.ScanTarget{Name: "a"}).SetCbom(&results.CbomScanResults{Posture: &results.CryptoPosture{Status: results.CbomStatusOk, Upload: &results.CbomUpload{Status: results.CbomUploadUploaded}}})
 	out := printCryptoPostureResults(t, ok)
 	assert.NotContains(t, out, "empty: reached")
 	assert.Contains(t, out, "│ a      │ ok   │ uploaded │ -      │ -               │ -              │ 0                   │", "absent counts render as dashes")
 	assert.NotContains(t, out, "REASON", "the reason column is hidden when no row has one")
 
-	assert.Contains(t, printCryptoPostureResults(t, results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})), "No target was scanned")
+	assert.Contains(t, printCryptoPostureResults(t, results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCryptoPosture: true})), "No target was scanned")
 
 	ok.Targets[0].CbomResults.Posture.Status = results.CbomStatusEmpty
 	assert.Contains(t, printCryptoPostureResults(t, ok), "empty: reached")
 }
 
-func TestCbomExtendedTableGroupsEachVerdictWithItsCounts(t *testing.T) {
-	out := captureCbomStdout(t, func() {
-		require.NoError(t, NewResultsWriter(goldenCbomResults()).SetOutputFormat(format.Table).SetPrintExtendedTable(true).PrintScanResults())
+func TestCryptoPostureExtendedTableGroupsEachVerdictWithItsCounts(t *testing.T) {
+	out := captureStdout(t, func() {
+		require.NoError(t, NewResultsWriter(goldenCryptoPostureResults()).SetOutputFormat(format.Table).SetPrintExtendedTable(true).PrintScanResults())
 	})
 	header := ""
 	for _, line := range strings.Split(out, "\n") {
@@ -144,8 +144,8 @@ func TestCbomExtendedTableGroupsEachVerdictWithItsCounts(t *testing.T) {
 }
 
 // uploadedPosture is an ok cluster with the given upload, for the tests of the lines printed under the table.
-func uploadedPosture(name string, upload *results.CbomUpload, notMeasured ...cbomutils.NotMeasuredEntry) *results.SecurityCommandResults {
-	cmdResults := results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})
+func uploadedPosture(name string, upload *results.CbomUpload, notMeasured ...cbom.NotMeasuredEntry) *results.SecurityCommandResults {
+	cmdResults := results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCryptoPosture: true})
 	cmdResults.NewScanResults(results.ScanTarget{Name: name, Target: name}).SetCbom(&results.CbomScanResults{
 		Posture: &results.CryptoPosture{Status: results.CbomStatusOk, NotMeasured: notMeasured, Upload: upload}})
 	return cmdResults
@@ -173,7 +173,7 @@ func TestCryptoPostureHasNoLinksSectionWhenNothingWasUploaded(t *testing.T) {
 
 func TestCryptoPostureExtendedTableListsTheNotMeasuredAreasUnderTheTable(t *testing.T) {
 	cmdResults := uploadedPosture("staging", &results.CbomUpload{Status: results.CbomUploadUploaded, Repository: "r", Path: "p"}, partialNotMeasured()...)
-	out := captureCbomStdout(t, func() {
+	out := captureStdout(t, func() {
 		require.NoError(t, NewResultsWriter(cmdResults).SetOutputFormat(format.Table).SetPrintExtendedTable(true).PrintScanResults())
 	})
 	for _, want := range []string{"Not measured:", "staging: 15 areas not measured", "    permission-denied: apiservices, kubelet-config", "    probe-failed: 5 TLS probes"} {

@@ -1,8 +1,8 @@
-// Package cbomutils holds the CBOM (cryptographic bill of materials) vocabulary shared by the commands that report one:
+// Package cbom holds the CBOM (cryptographic bill of materials) vocabulary shared by the commands that report one:
 // the counts a scanner gives per quantum posture, per classical risk and per asset type, the areas it could not measure,
 // and the worst-case verdict of the posture and risk counts. It has no I/O and knows nothing about any command, so
-// `jf cluster scan` and any later command that reports a CBOM show the same facts the same way.
-package cbomutils
+// the cluster scan (cbom/cluster) and any later command that reports a CBOM show the same facts the same way.
+package cbom
 
 // PostureCounts is the number of CBOM components per quantum posture, as in the scanner's clusters[].postureCounts.
 type PostureCounts struct {

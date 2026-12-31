@@ -2,7 +2,7 @@ package results
 
 import (
 	"github.com/CycloneDX/cyclonedx-go"
-	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
+	"github.com/jfrog/jfrog-cli-security/cbom"
 )
 
 // Scan status of a target's CBOM.
@@ -39,11 +39,11 @@ type CryptoPosture struct {
 	// Status is one of the CbomStatus values.
 	Status string `json:"status"`
 	// ReasonCode explains a status other than ok.
-	ReasonCode          string                         `json:"reason_code,omitempty"`
-	NotMeasured         []cbomutils.NotMeasuredEntry   `json:"not_measured,omitempty"`
-	PostureCounts       *cbomutils.PostureCounts       `json:"posture_counts,omitempty"`
-	ClassicalRiskCounts *cbomutils.ClassicalRiskCounts `json:"classical_risk_counts,omitempty"`
-	AssetCounts         *cbomutils.AssetCounts         `json:"asset_counts,omitempty"`
+	ReasonCode          string                    `json:"reason_code,omitempty"`
+	NotMeasured         []cbom.NotMeasuredEntry   `json:"not_measured,omitempty"`
+	PostureCounts       *cbom.PostureCounts       `json:"posture_counts,omitempty"`
+	ClassicalRiskCounts *cbom.ClassicalRiskCounts `json:"classical_risk_counts,omitempty"`
+	AssetCounts         *cbom.AssetCounts         `json:"asset_counts,omitempty"`
 	// Upload is the outcome of uploading the CBOM; nil when the command does not upload it.
 	Upload *CbomUpload `json:"upload,omitempty"`
 }

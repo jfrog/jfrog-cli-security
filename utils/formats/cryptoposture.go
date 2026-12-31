@@ -3,14 +3,14 @@ package formats
 import (
 	"strconv"
 
-	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
+	"github.com/jfrog/jfrog-cli-security/cbom"
 )
 
 // noValue is printed in a table cell that has no value (the scan gave no counts for the target).
 const noValue = "-"
 
-// CbomSummaryRow is the CBOM information of one scan target in the simple-json output.
-type CbomSummaryRow struct {
+// CryptoPostureRow is the crypto posture of one scan target (its CBOM scan status, counts, not-measured areas and upload) in the simple-json output.
+type CryptoPostureRow struct {
 	// Name is the display name of the target (cluster name, image name...).
 	Name string `json:"name"`
 	// Target is the physical location (kube context, image reference...).
@@ -18,12 +18,12 @@ type CbomSummaryRow struct {
 	Status     string `json:"status"`
 	ReasonCode string `json:"reasonCode,omitempty"`
 	// Partial is true when the scan finished but some areas could not be measured (a not-found area is not a gap).
-	Partial             bool                           `json:"partial"`
-	NotMeasured         []cbomutils.NotMeasuredEntry   `json:"notMeasured"`
-	PostureCounts       *cbomutils.PostureCounts       `json:"postureCounts,omitempty"`
-	ClassicalRiskCounts *cbomutils.ClassicalRiskCounts `json:"classicalRiskCounts,omitempty"`
-	AssetCounts         *cbomutils.AssetCounts         `json:"assetCounts,omitempty"`
-	Upload              *CbomUploadRow                 `json:"upload,omitempty"`
+	Partial             bool                      `json:"partial"`
+	NotMeasured         []cbom.NotMeasuredEntry   `json:"notMeasured"`
+	PostureCounts       *cbom.PostureCounts       `json:"postureCounts,omitempty"`
+	ClassicalRiskCounts *cbom.ClassicalRiskCounts `json:"classicalRiskCounts,omitempty"`
+	AssetCounts         *cbom.AssetCounts         `json:"assetCounts,omitempty"`
+	Upload              *CbomUploadRow            `json:"upload,omitempty"`
 }
 
 type CbomUploadRow struct {
@@ -34,8 +34,8 @@ type CbomUploadRow struct {
 	Link       string `json:"link,omitempty"`
 }
 
-// CbomSummaryTableRow is one row of the CBOM table. The count columns are printed with the extended table only.
-type CbomSummaryTableRow struct {
+// CryptoPostureTableRow is one row of the crypto posture table. The count columns are printed with the extended table only.
+type CryptoPostureTableRow struct {
 	Name string `col-name:"Target"`
 	Scan string `col-name:"Scan"`
 	// Upload and Reason are hidden when no row has a value.
@@ -61,12 +61,12 @@ type CbomSummaryTableRow struct {
 	NotMeasured string `col-name:"Not measured areas*"`
 }
 
-// ConvertToCbomSummaryTableRow converts the simple-json rows to table rows.
-func ConvertToCbomSummaryTableRow(rows []CbomSummaryRow) (tableRows []CbomSummaryTableRow) {
+// ConvertToCryptoPostureTableRow converts the simple-json crypto posture rows to table rows.
+func ConvertToCryptoPostureTableRow(rows []CryptoPostureRow) (tableRows []CryptoPostureTableRow) {
 	for _, r := range rows {
-		row := CbomSummaryTableRow{
+		row := CryptoPostureTableRow{
 			Name: r.Name, Scan: r.Status, Reason: r.ReasonCode,
-			Assets: noValue, Posture: cbomutils.PostureVerdict(r.PostureCounts), Risk: cbomutils.RiskVerdict(r.ClassicalRiskCounts),
+			Assets: noValue, Posture: cbom.PostureVerdict(r.PostureCounts), Risk: cbom.RiskVerdict(r.ClassicalRiskCounts),
 			Vulnerable: noValue, Hybrid: noValue, Safe: noValue, Unknown: noValue,
 			Weak: noValue, Deprecated: noValue, Acceptable: noValue, RiskUnknown: noValue,
 			NotMeasured: noValue, Algorithms: noValue, Certificates: noValue, Protocols: noValue,

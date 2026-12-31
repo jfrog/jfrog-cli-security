@@ -14,8 +14,8 @@ import (
 
 	"github.com/jfrog/jfrog-cli-core/v2/common/format"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
+	"github.com/jfrog/jfrog-cli-security/cbom"
 	"github.com/jfrog/jfrog-cli-security/utils"
-	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
 	"github.com/jfrog/jfrog-cli-security/utils/results"
 	"github.com/jfrog/jfrog-cli-security/utils/results/output"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
@@ -186,7 +186,7 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *scan
 // the reasons the command fails. A cluster is a scan target; its scan and upload outcome is the target's CBOM result.
 func (c *ScanCommand) buildResults(ctx context.Context, summary *scanner.Summary, interrupted bool) (cmdResults *results.SecurityCommandResults, notes, failures []string) {
 	summary = sortedSummary(summary)
-	cmdResults = results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})
+	cmdResults = results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCryptoPosture: true})
 	fail := func(name, what string) { failures = append(failures, fmt.Sprintf("%s: %s", name, what)) }
 	complete := summary.Complete && !interrupted
 	if interrupted {
@@ -202,19 +202,19 @@ func (c *ScanCommand) buildResults(ctx context.Context, summary *scanner.Summary
 	uploadCtx := context.WithoutCancel(ctx)
 	for _, cl := range summary.Clusters {
 		name := scanner.ClusterIdentity(cl)
-		cbom := cryptoPosture(cl)
-		cbom.Upload = &results.CbomUpload{Status: results.CbomUploadSkipped, ReasonCode: ReasonScanNotOk}
+		posture := cryptoPosture(cl)
+		posture.Upload = &results.CbomUpload{Status: results.CbomUploadSkipped, ReasonCode: ReasonScanNotOk}
 		switch {
 		case scanner.HasCbom(cl.Status) && cl.InvalidOutput == "":
 			log.Info(fmt.Sprintf("Uploading the CBOM of cluster %s...", name))
 			c.setHeadline("Uploading the CBOM to the platform")
 			res := c.uploader.Upload(uploadCtx, cl)
 			if res.Uploaded {
-				cbom.Upload = &results.CbomUpload{Status: results.CbomUploadUploaded, Repository: res.Repo, Path: res.Path, Link: res.Link}
+				posture.Upload = &results.CbomUpload{Status: results.CbomUploadUploaded, Repository: res.Repo, Path: res.Path, Link: res.Link}
 				uploaded++
 				log.Info(fmt.Sprintf("Cluster %s uploaded: %s", name, res.Path))
 			} else {
-				cbom.Upload = &results.CbomUpload{Status: results.CbomUploadFailed, ReasonCode: res.ReasonCode}
+				posture.Upload = &results.CbomUpload{Status: results.CbomUploadFailed, ReasonCode: res.ReasonCode}
 				uploadFailed++
 				fail(name, "upload failed ("+res.ReasonCode+")")
 			}
@@ -228,10 +228,10 @@ func (c *ScanCommand) buildResults(ctx context.Context, summary *scanner.Summary
 		default:
 			fail(name, "scan failed")
 		}
-		switch cbom.Status {
+		switch posture.Status {
 		case results.CbomStatusOk, results.CbomStatusEmpty:
 			scanned++
-			if cbom.Status == results.CbomStatusOk && cbomutils.HasMeasurementGap(cbom.NotMeasured) {
+			if posture.Status == results.CbomStatusOk && cbom.HasMeasurementGap(posture.NotMeasured) {
 				partial++
 			}
 		case results.CbomStatusUnreachable:
@@ -239,7 +239,7 @@ func (c *ScanCommand) buildResults(ctx context.Context, summary *scanner.Summary
 		default:
 			scanFailed++
 		}
-		cmdResults.NewScanResults(results.ScanTarget{Name: name, Target: cl.Context}).SetCbom(&results.CbomScanResults{Posture: cbom})
+		cmdResults.NewScanResults(results.ScanTarget{Name: name, Target: cl.Context}).SetCbom(&results.CbomScanResults{Posture: posture})
 	}
 	notes = append(notes, fmt.Sprintf("Total: %d cluster(s): %d scanned (%d partial), %d scan failed, %d unreachable; %d uploaded, %d upload failed.",
 		len(summary.Clusters), scanned, partial, scanFailed, unreachable, uploaded, uploadFailed))

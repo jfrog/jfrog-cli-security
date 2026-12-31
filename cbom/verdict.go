@@ -1,4 +1,4 @@
-package cbomutils
+package cbom
 
 // Verdict values. A verdict is the worst case found in a set of counts.
 const (

@@ -4,14 +4,14 @@ import (
 	"testing"
 
 	"github.com/gookit/color"
-	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
+	"github.com/jfrog/jfrog-cli-security/cbom"
 	"github.com/stretchr/testify/assert"
 )
 
-func TestConvertToCbomSummaryTableRow(t *testing.T) {
-	rows := ConvertToCbomSummaryTableRow([]CbomSummaryRow{
-		{Name: "prod", Status: "ok", Partial: true, NotMeasured: []cbomutils.NotMeasuredEntry{{Area: "crds"}},
-			PostureCounts: &cbomutils.PostureCounts{QuantumVulnerable: 3, Hybrid: 1}, AssetCounts: &cbomutils.AssetCounts{Total: 4, Algorithm: 3, Certificate: 1},
+func TestConvertToCryptoPostureTableRow(t *testing.T) {
+	rows := ConvertToCryptoPostureTableRow([]CryptoPostureRow{
+		{Name: "prod", Status: "ok", Partial: true, NotMeasured: []cbom.NotMeasuredEntry{{Area: "crds"}},
+			PostureCounts: &cbom.PostureCounts{QuantumVulnerable: 3, Hybrid: 1}, AssetCounts: &cbom.AssetCounts{Total: 4, Algorithm: 3, Certificate: 1},
 			Upload: &CbomUploadRow{Status: "failed", ReasonCode: "permission-denied"}},
 		{Name: "dev", Status: "failed", ReasonCode: "scan-error", Upload: &CbomUploadRow{Status: "skipped", ReasonCode: "scan-not-ok"}},
 		{Name: "quiet", Status: "empty", Upload: &CbomUploadRow{Status: "uploaded"}},
@@ -29,18 +29,18 @@ func TestConvertToCbomSummaryTableRow(t *testing.T) {
 	assert.Empty(t, rows[2].Reason)
 }
 
-func TestCbomTableCellsAreColored(t *testing.T) {
+func TestCryptoPostureTableCellsAreColored(t *testing.T) {
 	previous := color.TermColorLevel()
 	color.ForceSetColorLevel(color.Level16)
 	t.Cleanup(func() { color.ForceSetColorLevel(previous) })
 	red, yellow, green, gray := "\x1b[31m", "\x1b[33m", "\x1b[32m", "\x1b[90m"
-	rows := ConvertToCbomSummaryTableRow([]CbomSummaryRow{
-		{Name: "a", Status: "ok", NotMeasured: []cbomutils.NotMeasuredEntry{{Area: "crds"}},
-			PostureCounts:       &cbomutils.PostureCounts{QuantumVulnerable: 1},
-			ClassicalRiskCounts: &cbomutils.ClassicalRiskCounts{Weak: 1, Deprecated: 2},
+	rows := ConvertToCryptoPostureTableRow([]CryptoPostureRow{
+		{Name: "a", Status: "ok", NotMeasured: []cbom.NotMeasuredEntry{{Area: "crds"}},
+			PostureCounts:       &cbom.PostureCounts{QuantumVulnerable: 1},
+			ClassicalRiskCounts: &cbom.ClassicalRiskCounts{Weak: 1, Deprecated: 2},
 			Upload:              &CbomUploadRow{Status: "uploaded"}},
 		{Name: "b", Status: "unreachable", ReasonCode: "dial-timeout", Upload: &CbomUploadRow{Status: "skipped"}},
-		{Name: "c", Status: "empty", PostureCounts: &cbomutils.PostureCounts{QuantumSafe: 1}, ClassicalRiskCounts: &cbomutils.ClassicalRiskCounts{Acceptable: 1}},
+		{Name: "c", Status: "empty", PostureCounts: &cbom.PostureCounts{QuantumSafe: 1}, ClassicalRiskCounts: &cbom.ClassicalRiskCounts{Acceptable: 1}},
 	})
 	assert.Contains(t, rows[0].Scan, green)
 	assert.Contains(t, rows[0].Upload, green)

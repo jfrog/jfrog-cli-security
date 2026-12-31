@@ -25,7 +25,7 @@ type SimpleJsonResults struct {
 	IacsViolations            []SourceCodeRow               `json:"iacViolations"`
 	SastViolations            []SourceCodeRow               `json:"sastViolations"`
 	MaliciousVulnerabilities  []SourceCodeRow               `json:"maliciousCode"`
-	Cbom                      []CbomSummaryRow              `json:"cbom,omitempty"`
+	CryptoPosture             []CryptoPostureRow            `json:"cryptoPosture,omitempty"`
 	Errors                    []SimpleJsonError             `json:"errors"`
 	Statuses                  ScanStatus                    `json:"scansStatus"`
 	MultiScanId               string                        `json:"multiScanId,omitempty"`
