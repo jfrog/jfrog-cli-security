@@ -435,6 +435,17 @@ func TestRunPartialScanReportedPartial(t *testing.T) {
 	assert.Equal(t, []scanner.NotMeasuredEntry{{Area: "kubelet-config", Reason: "permission-denied"}, {Area: "secrets", Reason: "not-found"}}, scan.NotMeasured)
 }
 
+// An area that is not-found (an optional component the cluster does not have) is listed but is not a measurement gap.
+func TestRunNotFoundOnlyIsNotPartial(t *testing.T) {
+	cl := okCluster("prod")
+	cl.notMeasured = []scanner.NotMeasuredEntry{{Area: "istio", Reason: "not-found"}, {Area: "control-plane", Reason: "not-found"}}
+	h := newHarness(t, cl)
+	require.NoError(t, h.run(context.Background(), &Params{}, &countingUploader{}))
+	scan := h.report(t).Clusters[0].Scan
+	assert.False(t, scan.Partial)
+	assert.Len(t, scan.NotMeasured, 2, "the not-found areas are still listed")
+}
+
 func TestRunOneFailedUploadDoesNotStopOthers(t *testing.T) {
 	h := newHarness(t, okCluster("a"), okCluster("b"), okCluster("c"))
 	up := &countingUploader{fail: map[string]string{"b": ReasonServerError}}

@@ -33,3 +33,18 @@ type NotMeasuredEntry struct {
 	Area   string `json:"area"`
 	Reason string `json:"reason"`
 }
+
+// ReasonNotFound is the scanner reason for an optional API or component that the cluster does not have (for example a CRD that is not installed).
+const ReasonNotFound = "not-found"
+
+// HasMeasurementGap reports whether the cluster could not be measured in some area: any not-measured entry whose reason is not
+// ReasonNotFound. A not-found area is listed, but it is not a gap: nearly every cluster lacks some optional component, so counting it
+// would make every scan partial.
+func HasMeasurementGap(entries []NotMeasuredEntry) bool {
+	for _, e := range entries {
+		if e.Reason != ReasonNotFound {
+			return true
+		}
+	}
+	return false
+}

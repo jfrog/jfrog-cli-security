@@ -810,7 +810,7 @@ func (sjc *CmdResultsSimpleJsonConverter) ParseCryptoPosture(cbom *results.Crypt
 		ReasonCode: cbom.ReasonCode,
 	}
 	if cbom.HasCbom() {
-		row.Partial = len(cbom.NotMeasured) > 0
+		row.Partial = cbomutils.HasMeasurementGap(cbom.NotMeasured)
 		row.NotMeasured = make([]cbomutils.NotMeasuredEntry, 0, len(cbom.NotMeasured))
 		for _, entry := range cbom.NotMeasured {
 			row.NotMeasured = append(row.NotMeasured, cbomutils.NotMeasuredEntry{Area: entry.Area, Reason: entry.Reason})

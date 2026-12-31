@@ -17,7 +17,7 @@ type CbomSummaryRow struct {
 	Target     string `json:"target,omitempty"`
 	Status     string `json:"status"`
 	ReasonCode string `json:"reasonCode,omitempty"`
-	// Partial is true when the scan finished but some areas could not be measured.
+	// Partial is true when the scan finished but some areas could not be measured (a not-found area is not a gap).
 	Partial             bool                           `json:"partial"`
 	NotMeasured         []cbomutils.NotMeasuredEntry   `json:"notMeasured"`
 	PostureCounts       *cbomutils.PostureCounts       `json:"postureCounts,omitempty"`

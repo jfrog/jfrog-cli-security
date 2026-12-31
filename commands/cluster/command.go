@@ -15,6 +15,7 @@ import (
 	"github.com/jfrog/jfrog-cli-core/v2/common/format"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-cli-security/utils"
+	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
 	"github.com/jfrog/jfrog-cli-security/utils/results"
 	"github.com/jfrog/jfrog-cli-security/utils/results/output"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
@@ -230,7 +231,7 @@ func (c *ScanCommand) buildResults(ctx context.Context, summary *scanner.Summary
 		switch cbom.Status {
 		case results.CbomStatusOk, results.CbomStatusEmpty:
 			scanned++
-			if cbom.Status == results.CbomStatusOk && len(cbom.NotMeasured) > 0 {
+			if cbom.Status == results.CbomStatusOk && cbomutils.HasMeasurementGap(cbom.NotMeasured) {
 				partial++
 			}
 		case results.CbomStatusUnreachable:
