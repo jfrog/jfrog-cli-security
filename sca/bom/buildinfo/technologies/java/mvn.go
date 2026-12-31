@@ -366,6 +366,7 @@ func (mdt *MavenDepTreeManager) createSettingsXmlWithConfiguredArtifactory(setti
 	if mdt.isCurationCmd {
 		endPoint = path.Join("api/curation/audit", endPoint)
 	}
+	//#nosec G125 -- endPoint is built from the configured repository key.
 	remoteRepositoryFullPath, err := url.JoinPath(mdt.server.ArtifactoryUrl, endPoint)
 	if err != nil {
 		return err
