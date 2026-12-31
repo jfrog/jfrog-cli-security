@@ -1,0 +1,7 @@
+[[source]]
+name = "pypi"
+url = "http://replace-with-mock-server.invalid/api/pypi/pypi-curation/simple"
+verify_ssl = true
+
+[packages]
+pexpect = "==4.8.0"

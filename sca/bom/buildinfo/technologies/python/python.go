@@ -179,7 +179,19 @@ func getDependencies(params technologies.BuildInfoBomGeneratorParams, technology
 	}()
 
 	// Exclude Visual Studio inner directory since it is not necessary for the scan process and may cause race condition.
-	err = biutils.CopyDir(wd, tempDirPath, true, []string{technologies.DotVsRepoSuffix})
+	excludedNames := []string{technologies.DotVsRepoSuffix}
+	if technology == techutils.Pipenv && params.IsCurationCmd {
+		excludedNames = append(excludedNames, pipenvProjectVenvName)
+		restorePython, pythonErr := keepPipenvUserPython(wd)
+		if pythonErr != nil {
+			err = pythonErr
+			return
+		}
+		defer func() {
+			err = errors.Join(err, restorePython())
+		}()
+	}
+	err = biutils.CopyDir(wd, tempDirPath, true, excludedNames)
 	if err != nil {
 		return
 	}
@@ -215,7 +227,14 @@ func getDependencies(params technologies.BuildInfoBomGeneratorParams, technology
 	if err != nil {
 		return
 	}
-	dependenciesGraph, directDependencies, err = pythonutils.GetPythonDependencies(pythonTool, tempDirPath, localDependenciesPath, log.GetLogger())
+	if technology == techutils.Pipenv && params.IsCurationCmd {
+		// Nothing is installed, so build the tree from the dry run report.
+		if dependenciesGraph, directDependencies, err = getPipenvCurationDependencies(); err != nil {
+			return
+		}
+	} else {
+		dependenciesGraph, directDependencies, err = pythonutils.GetPythonDependencies(pythonTool, tempDirPath, localDependenciesPath, log.GetLogger())
+	}
 	if err != nil {
 		technologies.LogExecutableVersion("python")
 		technologies.LogExecutableVersion(string(pythonTool))
@@ -279,7 +298,7 @@ func makeTreeWritable(dir string) {
 
 // cleanupTempDirOnInterrupt tells if the temp dir (project copy, venv, pip temp files) is removed on Ctrl+C or SIGTERM.
 func cleanupTempDirOnInterrupt(technology techutils.Technology, isCurationCmd bool) bool {
-	return isCurationCmd && (technology == techutils.Poetry || technology == techutils.Pip)
+	return isCurationCmd && (technology == techutils.Poetry || technology == techutils.Pip || technology == techutils.Pipenv)
 }
 
 func shouldRunPythonInstall(params technologies.BuildInfoBomGeneratorParams, technology techutils.Technology) bool {
@@ -1158,10 +1177,10 @@ func readPipfileLockPackages() ([]pipfileLockPackage, error) {
 		return nil, errorutils.CheckError(err)
 	}
 	if !exists {
-		// 'pipenv install' (run earlier in this flow) auto-generates Pipfile.lock when
+		// 'pipenv lock' (run earlier in this flow) generates Pipfile.lock when
 		// missing, so reaching this point means it unexpectedly failed to do so —
 		// this is not something the user needs to fix manually.
-		return nil, errorutils.CheckErrorf("pipenv: Pipfile.lock is unexpectedly missing after 'pipenv install' completed successfully")
+		return nil, errorutils.CheckErrorf("pipenv: Pipfile.lock is unexpectedly missing after 'pipenv lock' completed successfully")
 	}
 	content, err := os.ReadFile(pipfileLockFile) // #nosec G304 -- temp-dir copy of the project's Pipfile.lock
 	if err != nil {
@@ -2140,7 +2159,7 @@ var (
 type pipfileSource struct {
 	Name      string `toml:"name"`
 	URL       string `toml:"url"`
-	VerifySSL bool   `toml:"verify_ssl"`
+	VerifySSL *bool  `toml:"verify_ssl"`
 }
 
 type pipfileConfig struct {
@@ -2240,21 +2259,9 @@ func expandPipfileEnvVarsForOS(raw, sourceName string, environment map[string]st
 }
 
 func pipfileEnvironment(pipfilePath string) (map[string]string, error) {
-	environment := map[string]string{}
-	dontLoad := strings.ToLower(strings.TrimSpace(os.Getenv("PIPENV_DONT_LOAD_ENV")))
-	skipDotenv := dontLoad == "1" || dontLoad == "true" || dontLoad == "yes" || dontLoad == "on"
-	if !skipDotenv {
-		envPath := os.Getenv("PIPENV_DOTENV_LOCATION")
-		if envPath == "" {
-			envPath = filepath.Join(filepath.Dir(pipfilePath), ".env")
-		}
-		envFile, err := gotenv.Read(envPath) // #nosec G304 -- Pipenv supports a user-selected dotenv path
-		if err != nil && !os.IsNotExist(err) {
-			return nil, fmt.Errorf("pipenv: failed to parse environment file %q", filepath.Base(envPath))
-		}
-		for name, value := range envFile {
-			environment[name] = value
-		}
+	environment, err := readPipenvDotenv(pipfilePath)
+	if err != nil {
+		return nil, err
 	}
 	for _, entry := range os.Environ() {
 		name, value, ok := strings.Cut(entry, "=")
@@ -2263,6 +2270,36 @@ func pipfileEnvironment(pipfilePath string) (map[string]string, error) {
 		}
 	}
 	return environment, nil
+}
+
+// readPipenvDotenv reads the project's .env file, unless PIPENV_DONT_LOAD_ENV is set.
+func readPipenvDotenv(pipfilePath string) (map[string]string, error) {
+	environment := map[string]string{}
+	if envPath := pipenvDotenvPath(pipfilePath); envPath != "" {
+		envFile, err := gotenv.Read(envPath) // #nosec G304 -- Pipenv supports a user-selected dotenv path
+		if err != nil && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("pipenv: failed to parse environment file %q", filepath.Base(envPath))
+		}
+		for name, value := range envFile {
+			environment[name] = value
+		}
+	}
+	return environment, nil
+}
+
+// pipenvDotenvPath returns the path of the project's .env file, or "" if PIPENV_DONT_LOAD_ENV is set.
+func pipenvDotenvPath(pipfilePath string) string {
+	dontLoad := strings.ToLower(strings.TrimSpace(os.Getenv("PIPENV_DONT_LOAD_ENV")))
+	if dontLoad == "1" || dontLoad == "true" || dontLoad == "yes" || dontLoad == "on" {
+		return ""
+	}
+	if envPath := os.Getenv("PIPENV_DOTENV_LOCATION"); envPath != "" {
+		if !filepath.IsAbs(envPath) {
+			envPath = filepath.Join(filepath.Dir(pipfilePath), envPath)
+		}
+		return envPath
+	}
+	return filepath.Join(filepath.Dir(pipfilePath), ".env")
 }
 
 func parseArtifactoryPypiURL(rawURL string) (*config.ServerDetails, string) {
@@ -3318,6 +3355,15 @@ func runPipenvInstallFromRemoteRegistry(server *config.ServerDetails, depsRepoNa
 		rtURL.User = url.UserPassword(username, password)
 	}
 	credentialURL := rtURL.String()
+	run := func(args ...string) error {
+		_, runErr := executeCommandSanitized(pipenvPath, args, safeURL, credentialURL, password, server.GetAccessToken())
+		return runErr
+	}
+	// Check the lock before changing the Pipfile, or it would always look out of date.
+	lockUpToDate, err := isPipenvLockUpToDate(run)
+	if err != nil {
+		return err
+	}
 	found, rewriteErr := rewriteCurationSourceInPipfile(pipfileFile, depsRepoName, credentialURL)
 	if rewriteErr != nil {
 		return rewriteErr
@@ -3326,10 +3372,9 @@ func runPipenvInstallFromRemoteRegistry(server *config.ServerDetails, depsRepoNa
 		return errorutils.CheckErrorf("pipenv: no effective Pipfile source could be configured for repository %q", depsRepoName)
 	}
 
-	args := []string{"install", "-d"}
-	output, installErr := executeCommandSanitized(pipenvPath, args, safeURL, credentialURL, password, server.GetAccessToken())
+	installErr := runPipenvCurationDryRun(run, lockUpToDate, credentialURL)
 	if installErr != nil {
-		combined := output + " " + installErr.Error()
+		combined := installErr.Error()
 		if isCvsVersionFilteredOutput(combined) {
 			return &CvsBlockedError{Packages: parseCvsFailedPackages(combined), Cause: installErr}
 		}
@@ -3343,16 +3388,27 @@ func runPipenvInstallFromRemoteRegistry(server *config.ServerDetails, depsRepoNa
 }
 
 func executeCommandSanitized(executable string, args []string, safeURL string, secrets ...string) (string, error) {
+	if interruptReceived.Load() {
+		return "", errorutils.CheckErrorf("not running %q, the run was interrupted", executable)
+	}
 	installCmd := exec.Command(executable, args...) // #nosec G204 -- internal executable and arguments
 	environment, err := pipenvCurationEnvironment(pipfileFile)
 	if err != nil {
 		return "", err
 	}
-	installCmd.Env = environment
+	if installCmd.Env, err = isolatePipenvEnvironment(environment); err != nil {
+		return "", err
+	}
 	maskedCmdString := coreutils.GetMaskedCommandString(installCmd)
 	log.Debug("Running", maskedCmdString)
-	output, err := installCmd.CombinedOutput()
-	sanitized := string(output)
+	var output bytes.Buffer
+	installCmd.Stdout, installCmd.Stderr = &output, &output
+	if err = installCmd.Start(); err == nil {
+		untrack := trackRunningCommand(installCmd.Process)
+		err = installCmd.Wait()
+		untrack()
+	}
+	sanitized := output.String()
 	if safeURL != "" {
 		for _, secretURL := range secrets {
 			if strings.Contains(secretURL, "://") {
@@ -3400,6 +3456,733 @@ func pipenvCurationEnvironment(pipfilePath string) ([]string, error) {
 		}
 	}
 	return append(environment, "PIPENV_PIPFILE="+absolutePipfile), nil
+}
+
+// Pipenv curation resolves the locked packages with a pip dry run, so nothing is installed.
+// All files stay in jf's temp dir, which is removed after the scan.
+
+const (
+	// The project's own venv: a folder, or a file with the venv's path.
+	pipenvProjectVenvName = ".venv"
+	// The Python the user chose: a version, a name or a path. It wins over the Pipfile's.
+	pipenvPythonEnv = "PIPENV_PYTHON"
+	// Where Python writes its .pyc files, if the user set it.
+	pythonPycachePrefixEnv = "PYTHONPYCACHEPREFIX"
+	// Holds the scan's venv, inside jf's temp dir.
+	pipenvVenvsDirName = ".jfrog"
+	// Pipenv's cache, inside jf's temp dir.
+	pipenvCurationCacheDirName = ".jfrog-pipenv-cache"
+	// Git checkouts of editable packages, inside jf's temp dir.
+	pipenvSrcDirName = ".jfrog-pipenv-src"
+	// Pipenv's other lock file: pylock.toml or pylock.<name>.toml.
+	pipenvPylockPattern = "pylock*.toml"
+	// The only source in the temp lock: the curation endpoint.
+	pipenvCurationSourceName = "jfrog-curation"
+	pipenvLockMetaKey        = "_meta"
+	pipenvReportFilePrefix   = "jfrog-pipenv-report"
+	// Prints the venv's marker values and installed packages, formatted like pip's report.
+	pipenvVenvReportScript = `import json, os, platform, sys
+try:
+    from importlib.metadata import distributions
+    installed = list(distributions())
+except ImportError:
+    installed = []
+v = sys.implementation.version
+print(json.dumps({"install": [{"metadata": {"name": d.metadata["Name"], "version": d.version, "requires_dist": d.requires}} for d in installed],
+"environment": {"implementation_name": sys.implementation.name, "os_name": os.name,
+"implementation_version": "%d.%d.%d" % tuple(v[:3]) + ("" if v[3] == "final" else v[3][0] + str(v[4])),
+"platform_machine": platform.machine(), "platform_python_implementation": platform.python_implementation(), "platform_release": platform.release(),
+"platform_system": platform.system(), "platform_version": platform.version(), "python_full_version": platform.python_version(),
+"python_version": ".".join(platform.python_version_tuple()[:2]), "sys_platform": sys.platform}}))`
+)
+
+// The .env syntax of python-dotenv, which pipenv uses.
+var (
+	pipenvDotenvKeyRegex      = regexp.MustCompile(`^(?:export[^\S\r\n]+)?(?:'([^']+)'|([^'=#\s][^=#\s]*))[^\S\r\n]*=`)
+	pipenvDotenvCommentRegex  = regexp.MustCompile(`\s+#.*`)
+	pipenvDotenvQuotedRegex   = regexp.MustCompile(`(?s)^(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)")[^\S\r\n]*(?:#[^\r\n]*)?(?:\r?\n|$)`)
+	pipenvDotenvVariableRegex = regexp.MustCompile(`\$\{([^}:]*)(?::-([^}]*))?\}`)
+
+	pipenvDotenvSingleQuoteEscapes = strings.NewReplacer(`\\`, `\`, `\'`, `'`)
+	pipenvDotenvDoubleQuoteEscapes = strings.NewReplacer(`\\`, `\`, `\'`, `'`, `\"`, `"`,
+		`\a`, "\a", `\b`, "\b", `\f`, "\f", `\n`, "\n", `\r`, "\r", `\t`, "\t", `\v`, "\v")
+)
+
+// pipenvLockSection is a Pipfile.lock section and its pipenv category.
+type pipenvLockSection struct {
+	name     string
+	category string
+}
+
+// pipenvLockSections are the sections curation audits.
+var pipenvLockSections = []pipenvLockSection{
+	{name: "default", category: "packages"},
+	{name: "develop", category: "dev-packages"},
+}
+
+// pipenvDirectSourceKeys mark packages that don't come from an index: git, local path or file URL.
+var pipenvDirectSourceKeys = []string{"git", "hg", "svn", "bzr", "path", "file", "url", "editable"}
+
+// pipenvCommand runs pipenv with the given arguments.
+type pipenvCommand func(args ...string) error
+
+// pipenvLock is a Pipfile.lock. It's generic JSON, so unknown fields are kept.
+type pipenvLock map[string]any
+
+func (lock pipenvLock) section(name string) map[string]any {
+	entries, _ := lock[name].(map[string]any)
+	return entries
+}
+
+func (lock pipenvLock) addEntry(section, name string, entry map[string]any) {
+	entries := lock.section(section)
+	if entries == nil {
+		entries = map[string]any{}
+		lock[section] = entries
+	}
+	entries[name] = entry
+}
+
+func (lock pipenvLock) isEmpty() bool {
+	for _, section := range pipenvLockSections {
+		if len(lock.section(section.name)) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// runPipenvCurationDryRun resolves the locked packages through curation, without installing them.
+// It writes pip's report, which the dependency tree is built from.
+func runPipenvCurationDryRun(run pipenvCommand, lockUpToDate bool, curationURL string) (err error) {
+	if !lockUpToDate {
+		log.Debug("Pipfile.lock is missing or out of date, so it is locked again for the audit. The audited versions may differ from your Pipfile.lock.")
+		if err = run("lock"); err != nil {
+			return err
+		}
+	}
+	if err = removePipenvPylock(); err != nil {
+		return err
+	}
+	userLock, err := readPipenvLock(pipfileLockFile)
+	if err != nil {
+		return err
+	}
+	if !lockUpToDate {
+		if err = run("verify"); err != nil {
+			return errorutils.CheckErrorf("pipenv: Pipfile.lock is still out of date after 'pipenv lock' completed successfully: %s", err.Error())
+		}
+	}
+	report, err := syncPipenvLockDryRun(run, userLock, curationURL)
+	if err != nil {
+		return err
+	}
+	if err = checkPipenvReportCoversLock(userLock, report); err != nil {
+		return err
+	}
+	// Restore the user's lock: its hashes are used to find the download URLs.
+	if err = writePipenvLock(pipfileLockFile, userLock); err != nil {
+		return err
+	}
+	return writePipReport(report)
+}
+
+// isPipenvLockUpToDate tells if Pipfile.lock exists and matches the Pipfile.
+func isPipenvLockUpToDate(run pipenvCommand) (bool, error) {
+	exists, err := fileutils.IsFileExists(pipfileLockFile, false)
+	if err != nil || !exists {
+		return false, err
+	}
+	if err = removePipenvPylock(); err != nil {
+		return false, err
+	}
+	return run("verify") == nil, nil
+}
+
+// removePipenvPylock removes pylock.toml from the temp copy, so pipenv uses Pipfile.lock.
+// It runs again after 'pipenv lock', which can create it.
+func removePipenvPylock() error {
+	pylocks, err := filepath.Glob(pipenvPylockPattern)
+	if err != nil {
+		return errorutils.CheckError(err)
+	}
+	for _, pylock := range pylocks {
+		if err = os.Remove(pylock); err != nil {
+			return errorutils.CheckError(err)
+		}
+	}
+	return nil
+}
+
+func readPipenvLock(lockPath string) (pipenvLock, error) {
+	content, err := os.ReadFile(lockPath) // #nosec G304 -- Pipfile.lock of jf's temp copy of the project
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, errorutils.CheckErrorf("pipenv: %s is unexpectedly missing after 'pipenv lock' completed successfully", lockPath)
+		}
+		return nil, errorutils.CheckError(err)
+	}
+	lock := pipenvLock{}
+	if err = json.Unmarshal(content, &lock); err != nil {
+		return nil, fmt.Errorf("failed to parse Pipfile.lock: %w", err)
+	}
+	return lock, nil
+}
+
+// buildPipenvCurationLocks copies the user's lock with curation as the only source, and no hashes or index names.
+// Git and local packages get their own lock, as pipenv 2023.x ignores the others when they are mixed.
+func buildPipenvCurationLocks(userLock pipenvLock, curationURL string, verifySSL bool) (indexLock, directLock pipenvLock) {
+	indexLock = pipenvLock{pipenvLockMetaKey: pipenvCurationLockMeta(userLock, curationURL, verifySSL)}
+	directLock = pipenvLock{pipenvLockMetaKey: pipenvCurationLockMeta(userLock, curationURL, verifySSL)}
+	for _, section := range pipenvLockSections {
+		for name, value := range userLock.section(section.name) {
+			entry, _ := value.(map[string]any)
+			cleaned := make(map[string]any, len(entry))
+			for key, field := range entry {
+				if key != "hashes" && key != "index" {
+					cleaned[key] = field
+				}
+			}
+			if isPipenvDirectEntry(entry) {
+				directLock.addEntry(section.name, name, cleaned)
+			} else {
+				indexLock.addEntry(section.name, name, cleaned)
+			}
+		}
+	}
+	return
+}
+
+// pipenvCurationLockMeta returns the lock's '_meta' with curation as the only source.
+func pipenvCurationLockMeta(userLock pipenvLock, curationURL string, verifySSL bool) map[string]any {
+	meta := map[string]any{}
+	userMeta, _ := userLock[pipenvLockMetaKey].(map[string]any)
+	for key, value := range userMeta {
+		meta[key] = value
+	}
+	meta["sources"] = []any{map[string]any{"name": pipenvCurationSourceName, "url": curationURL, "verify_ssl": verifySSL}}
+	return meta
+}
+
+// pipenvCurationVerifySSL tells if curation's certificate is checked.
+// As in pipenv, it isn't if any Pipfile source on the same host has verify_ssl = false.
+func pipenvCurationVerifySSL(pipfilePath, curationURL string) (bool, error) {
+	var cfg pipfileConfig
+	if _, err := toml.DecodeFile(pipfilePath, &cfg); err != nil {
+		return false, errorutils.CheckError(err)
+	}
+	curation, err := url.Parse(curationURL)
+	if err != nil {
+		// The error can have the login of the URL.
+		return false, errorutils.CheckErrorf("pipenv: the curation URL isn't valid")
+	}
+	for _, source := range cfg.Sources {
+		if source.VerifySSL == nil || *source.VerifySSL {
+			continue
+		}
+		if sourceURL, err := url.Parse(source.URL); err == nil && strings.EqualFold(sourceURL.Host, curation.Host) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func isPipenvDirectEntry(entry map[string]any) bool {
+	for _, key := range pipenvDirectSourceKeys {
+		if _, present := entry[key]; present {
+			return true
+		}
+	}
+	return false
+}
+
+// syncPipenvLockDryRun runs a 'pipenv sync' dry run for each lock and category, and merges the reports.
+func syncPipenvLockDryRun(run pipenvCommand, userLock pipenvLock, curationURL string) (*pypiReport, error) {
+	verifySSL, err := pipenvCurationVerifySSL(pipfileFile, curationURL)
+	if err != nil {
+		return nil, err
+	}
+	getenv, err := pipenvProjectGetenv(".")
+	if err != nil {
+		return nil, err
+	}
+	indexLock, directLock := buildPipenvCurationLocks(userLock, curationURL, verifySSL)
+	merged := &pypiReport{}
+	seen := map[string]bool{}
+	for lockIndex, lock := range []pipenvLock{indexLock, directLock} {
+		if lock.isEmpty() {
+			continue
+		}
+		if err := writePipenvLock(pipfileLockFile, lock); err != nil {
+			return nil, err
+		}
+		for _, section := range pipenvLockSections {
+			if len(lock.section(section.name)) == 0 {
+				continue
+			}
+			// Use a relative path: pipenv splits --extra-pip-args on spaces.
+			reportFile := fmt.Sprintf("%s-%d-%s.json", pipenvReportFilePrefix, lockIndex, section.name)
+			// The project can have a file with this name, so remove it: only this sync's report counts.
+			if err := os.RemoveAll(reportFile); err != nil {
+				return nil, errorutils.CheckError(err)
+			}
+			if err := run("sync", "--categories", section.category, "--extra-pip-args="+pipenvDryRunPipArgs(reportFile, getenv)); err != nil {
+				return nil, err
+			}
+			report, err := readPipenvSyncReport(reportFile, lock.section(section.name))
+			if err != nil {
+				return nil, err
+			}
+			mergePipReport(merged, report, seen)
+		}
+	}
+	return merged, nil
+}
+
+// pipenvDryRunPipArgs returns the user's PIPENV_EXTRA_PIP_ARGS, from .env or the shell, plus the dry run arguments.
+// --ignore-installed reports packages that are already in the venv too, and --no-cache-dir overrides a user's --cache-dir.
+// --src keeps git checkouts in jf's temp dir. It must be one word, as pipenv drops a repeated '--src'.
+func pipenvDryRunPipArgs(reportFile string, getenv func(name string) string) string {
+	args := append(strings.Fields(getenv("PIPENV_EXTRA_PIP_ARGS")), curationPipMetadataOnlyArgs...)
+	return strings.Join(append(args, "--src="+pipenvSrcDirName, "--ignore-installed", "--report", reportFile), " ")
+}
+
+func writePipenvLock(lockPath string, lock pipenvLock) error {
+	content, err := json.MarshalIndent(lock, "", "    ")
+	if err != nil {
+		return errorutils.CheckError(err)
+	}
+	// The copy of a read-only Pipfile.lock is read-only too, so make it writable first.
+	if err = os.Chmod(lockPath, 0600); err != nil && !os.IsNotExist(err) { // #nosec G703 -- jf's temp working dir
+		return errorutils.CheckError(err)
+	}
+	// Only the user can read it, as the source URL has credentials.
+	return errorutils.CheckError(writePrivatePipfile(lockPath, content))
+}
+
+// readPipenvSyncReport reads the report of a synced section, and adds locked packages the scan's venv already has.
+// pipenv doesn't pass those to pip, and newer pipenv also skips the ones their markers exclude.
+func readPipenvSyncReport(reportFile string, section map[string]any) (*pypiReport, error) {
+	report := &pypiReport{}
+	content, err := os.ReadFile(reportFile) // #nosec G304 -- pip report written in jf's temp working dir
+	noReport := os.IsNotExist(err)
+	if err != nil && !noReport {
+		return nil, errorutils.CheckError(err)
+	}
+	if !noReport {
+		if err = json.Unmarshal(content, report); err != nil {
+			return nil, errorutils.CheckError(err)
+		}
+		if len(missingPipenvPackages(section, report, false)) == 0 {
+			return report, nil
+		}
+	}
+	venvReport, err := readPipenvVenvReport()
+	if err != nil {
+		log.Debug("Pipenv: couldn't read the packages of the scan's virtual environment:", err.Error())
+	} else {
+		if noReport {
+			report.Environment = venvReport.Environment
+		}
+		addInstalledPipenvPackages(report, section, venvReport)
+	}
+	if noReport && len(missingPipenvPackages(section, report, true)) > 0 {
+		// pipenv can succeed even when pip failed, e.g. on a dropped connection.
+		return nil, errorutils.CheckErrorf("pipenv: 'pipenv sync' ended without a pip report")
+	}
+	return report, nil
+}
+
+// readPipenvVenvReport returns the marker values and installed packages of the scan's venv.
+func readPipenvVenvReport() (*pypiReport, error) {
+	for _, venv := range []string{filepath.Join(pipenvVenvsDirName, "*"), pipenvProjectVenvName} {
+		for _, python := range []string{filepath.Join(venv, "bin", "python"), filepath.Join(venv, "Scripts", "python.exe")} {
+			matches, err := filepath.Glob(python)
+			if err != nil {
+				return nil, errorutils.CheckError(err)
+			}
+			if len(matches) == 0 {
+				continue
+			}
+			pythonPath, err := filepath.Abs(matches[0])
+			if err != nil {
+				return nil, errorutils.CheckError(err)
+			}
+			// -I: don't import modules from the project's folder.
+			output, err := executeCommandSanitized(pythonPath, []string{"-I", "-c", pipenvVenvReportScript}, "")
+			if err != nil {
+				return nil, err
+			}
+			report := &pypiReport{}
+			return report, errorutils.CheckError(json.Unmarshal([]byte(output), report))
+		}
+	}
+	return nil, errorutils.CheckErrorf("pipenv: the scan's virtual environment wasn't found")
+}
+
+// addInstalledPipenvPackages adds the section's packages that the venv has in the locked version, e.g. pip.
+func addInstalledPipenvPackages(report *pypiReport, section map[string]any, venvReport *pypiReport) {
+	for _, name := range missingPipenvPackages(section, report, false) {
+		entry, _ := section[name].(map[string]any)
+		for _, installed := range venvReport.Install {
+			if NormalizePypiName(installed.MetaData.Name) == NormalizePypiName(name) && entry["version"] == "=="+installed.MetaData.Version {
+				installed.Requested = true
+				report.Install = append(report.Install, installed)
+				break
+			}
+		}
+	}
+}
+
+// missingPipenvPackages returns the section's packages that aren't in the report, sorted.
+// Packages excluded by their markers (e.g. Windows only) don't count.
+func missingPipenvPackages(section map[string]any, report *pypiReport, includeDirect bool) (missing []string) {
+	resolved := map[string]bool{}
+	for _, info := range report.Install {
+		resolved[NormalizePypiName(info.MetaData.Name)] = true
+	}
+	for name, value := range section {
+		entry, _ := value.(map[string]any)
+		// Git and local packages can have another name in the report, and curation doesn't check them.
+		if resolved[NormalizePypiName(name)] || (!includeDirect && isPipenvDirectEntry(entry)) || isPipenvEntryExcluded(entry, report.Environment) {
+			continue
+		}
+		missing = append(missing, name)
+	}
+	slices.Sort(missing)
+	return
+}
+
+// isPipenvEntryExcluded tells if the package's markers exclude it here, e.g. a Windows only package on Linux.
+func isPipenvEntryExcluded(entry map[string]any, environment map[string]string) bool {
+	markers, _ := entry["markers"].(string)
+	if markers == "" {
+		return false
+	}
+	applies, err := evaluateMarker(markers, environment, "")
+	return err == nil && !applies
+}
+
+// mergePipReport adds the report's packages to merged, without duplicates.
+func mergePipReport(merged, report *pypiReport, seen map[string]bool) {
+	if merged.Environment == nil {
+		merged.Environment = report.Environment
+	}
+	for _, info := range report.Install {
+		// Download URLs use the normalized name, e.g. 'ruamel-yaml' for 'ruamel.yaml'.
+		info.MetaData.Name = NormalizePypiName(info.MetaData.Name)
+		if info.MetaData.Name == "" || seen[info.graphKey()] {
+			continue
+		}
+		seen[info.graphKey()] = true
+		merged.Install = append(merged.Install, info)
+	}
+}
+
+// checkPipenvReportCoversLock fails if a locked package is missing from pip's report, as it wasn't audited.
+func checkPipenvReportCoversLock(userLock pipenvLock, report *pypiReport) error {
+	var missing []string
+	for _, section := range pipenvLockSections {
+		missing = append(missing, missingPipenvPackages(userLock.section(section.name), report, false)...)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	slices.Sort(missing)
+	return errorutils.CheckErrorf("pipenv: locked packages missing from the resolved dependencies: %s", strings.Join(missing, ", "))
+}
+
+func writePipReport(report *pypiReport) error {
+	content, err := json.Marshal(report)
+	if err != nil {
+		return errorutils.CheckError(err)
+	}
+	return errorutils.CheckError(os.WriteFile(pythonReportFile, content, 0600)) // #nosec G703 -- jf's temp working dir
+}
+
+// getPipenvCurationDependencies builds the dependency tree from the dry run report.
+func getPipenvCurationDependencies() (dependenciesGraph map[string][]string, directDependencies []string, err error) {
+	report, err := readPipReportIfExists()
+	if err != nil {
+		return nil, nil, err
+	}
+	_, dependenciesGraph, directDependencies = buildPipDependencyGraphFromReport(report, false)
+	// Sort by package name, as 'pipenv graph' does.
+	for _, dependencies := range dependenciesGraph {
+		slices.SortFunc(dependencies, func(a, b string) int {
+			aName, _, _ := strings.Cut(a, ":")
+			bName, _, _ := strings.Cut(b, ":")
+			return strings.Compare(aName, bName)
+		})
+	}
+	return
+}
+
+// keepPipenvUserPython makes the scan use the same Python as the user's venv, as packages can depend on it.
+// The user's venv itself isn't used. A PIPENV_PYTHON set by the user is kept.
+func keepPipenvUserPython(projectDir string) (restore func() error, err error) {
+	getenv, err := pipenvProjectGetenv(projectDir)
+	if err != nil {
+		return nil, err
+	}
+	environment := map[string]string{}
+	if python := getenv(pipenvPythonEnv); python == "" {
+		// Pipenv uses an existing venv even if the Pipfile requires another Python, so this must win over the Pipfile.
+		if userPython := pipenvUserPython(projectDir); userPython != "" {
+			environment[pipenvPythonEnv] = userPython
+		}
+	} else if isRelativePythonPath(python) {
+		// A relative path starts at the project's folder, and .venv isn't in jf's temp dir.
+		environment[pipenvPythonEnv] = filepath.Join(projectDir, python)
+	}
+	return setEnvWithRestore(environment)
+}
+
+// pipenvProjectGetenv returns a getenv with the values pipenv sees in the project: .env wins over the shell.
+func pipenvProjectGetenv(projectDir string) (getenv func(name string) string, err error) {
+	dotenv, err := loadPipenvDotenv(filepath.Join(projectDir, pipfileFile))
+	if err != nil {
+		return nil, err
+	}
+	return func(name string) string {
+		if value, ok := dotenv[name]; ok {
+			return value
+		}
+		return os.Getenv(name)
+	}, nil
+}
+
+// isRelativePythonPath tells if PIPENV_PYTHON is a relative path, not a version or a name like python3.12.
+func isRelativePythonPath(python string) bool {
+	return strings.ContainsAny(python, `/\`) && !filepath.IsAbs(python) && !strings.HasPrefix(python, "~")
+}
+
+// pipenvUserPython returns the Python of the active venv, else of the project's .venv, else of the venv pipenv
+// created for the project, or "" if there is none.
+func pipenvUserPython(projectDir string) string {
+	var venvs []string
+	if !isPipenvEnvEnabled("PIPENV_ACTIVE") && !isPipenvEnvEnabled("PIPENV_IGNORE_VIRTUALENVS") {
+		venvs = append(venvs, os.Getenv("VIRTUAL_ENV"))
+	}
+	projectVenv := filepath.Join(projectDir, pipenvProjectVenvName)
+	if content, err := os.ReadFile(projectVenv); err == nil { // #nosec G304 -- the project's .venv file
+		projectVenv = strings.TrimSpace(string(content))
+		if !strings.ContainsAny(projectVenv, `/\`) {
+			// A venv name, not a path: it can't be found from jf's temp dir.
+			projectVenv = ""
+		} else if !filepath.IsAbs(projectVenv) {
+			projectVenv = filepath.Join(projectDir, projectVenv)
+		}
+	}
+	for _, venv := range append(venvs, projectVenv) {
+		if python := venvPython(venv); python != "" {
+			return python
+		}
+	}
+	return venvPython(pipenvManagedVenv(projectDir))
+}
+
+// venvPython returns the venv's Python, or "" if it isn't there.
+func venvPython(venv string) string {
+	if venv == "" {
+		return ""
+	}
+	for _, python := range []string{filepath.Join(venv, "bin", "python"), filepath.Join(venv, "Scripts", "python.exe")} {
+		if exists, err := fileutils.IsFileExists(python, false); err == nil && exists {
+			return python
+		}
+	}
+	return ""
+}
+
+// pipenvManagedVenv asks pipenv for the project's venv, or returns "" if there is none.
+func pipenvManagedVenv(projectDir string) string {
+	// 'pipenv --venv' creates the folder of its venvs if it's missing, so don't run it then.
+	getenv, err := pipenvProjectGetenv(projectDir)
+	if err != nil {
+		return ""
+	}
+	if exists, err := fileutils.IsDirExists(pipenvVenvsHome(getenv), false); err != nil || !exists {
+		return ""
+	}
+	cmd := exec.Command("pipenv", "--venv")
+	cmd.Dir = projectDir
+	// The rest of the scan ignores PIPENV_PIPFILE too.
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "PIPENV_PIPFILE=") })
+	output, err := cmd.Output()
+	if err != nil {
+		log.Debug("Pipenv: the project has no virtual environment, so pipenv's default Python is used")
+		return ""
+	}
+	return strings.TrimSpace(string(output))
+}
+
+// pipenvVenvsHome returns the folder where pipenv keeps the user's venvs.
+func pipenvVenvsHome(getenv func(name string) string) string {
+	venvsHome := os.Expand(getenv("WORKON_HOME"), getenv)
+	if venvsHome == "" {
+		dataHome := getenv("XDG_DATA_HOME")
+		if dataHome == "" {
+			dataHome = filepath.Join("~", ".local", "share")
+		}
+		venvsHome = filepath.Join(dataHome, "virtualenvs")
+		if runtime.GOOS == "windows" {
+			venvsHome = filepath.Join("~", ".virtualenvs")
+		}
+	}
+	if rest, isHome := strings.CutPrefix(venvsHome, "~"); isHome {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		venvsHome = home + rest
+	}
+	return venvsHome
+}
+
+func isPipenvEnvEnabled(name string) bool {
+	return !slices.Contains([]string{"", "0", "false", "no", "off"}, strings.ToLower(os.Getenv(name)))
+}
+
+// isolatePipenvEnvironment makes pipenv write everything (venv, caches, temp files) inside jf's temp dir.
+// The .env variables are added here, as pipenv loading .env itself would override these settings.
+func isolatePipenvEnvironment(environment []string) ([]string, error) {
+	dotenv, err := loadPipenvDotenv(pipfileFile)
+	if err != nil {
+		return nil, err
+	}
+	for name, value := range dotenv {
+		if name == pipenvPythonEnv && isRelativePythonPath(value) {
+			// keepPipenvUserPython already set the full path.
+			continue
+		}
+		if !slices.Contains([]string{"PIPENV_PIPFILE", "PIPENV_SKIP_LOCK", "PIPENV_IGNORE_PIPFILE"}, strings.ToUpper(name)) {
+			// The last value wins, so .env overrides the shell, as in pipenv.
+			environment = append(environment, name+"="+value)
+		}
+	}
+	pipEnv, err := getCurationPipEnv()
+	if err != nil {
+		return nil, err
+	}
+	cacheDir, err := filepath.Abs(pipenvCurationCacheDirName)
+	if err != nil {
+		return nil, errorutils.CheckError(err)
+	}
+	venvsDir, err := filepath.Abs(pipenvVenvsDirName)
+	if err != nil {
+		return nil, errorutils.CheckError(err)
+	}
+	linkGitCache(cacheDir)
+	set := append([]string{
+		"WORKON_HOME=" + venvsDir,
+		"PIPENV_IGNORE_VIRTUALENVS=1",
+		"PIPENV_DONT_LOAD_ENV=1",
+		"PIPENV_CACHE_DIR=" + cacheDir,
+		// Move pip's default cache dir, where pipenv ignores PIP_NO_CACHE_DIR.
+		// The first is for Linux/macOS, the second for Windows.
+		"XDG_CACHE_HOME=" + cacheDir,
+		"WIN_PD_OVERRIDE_LOCAL_APPDATA=" + cacheDir,
+	}, pipEnv...)
+	if slices.ContainsFunc(environment, func(entry string) bool { return strings.HasPrefix(entry, pythonPycachePrefixEnv+"=") }) {
+		set = append(set, pythonPycachePrefixEnv+"="+filepath.Join(cacheDir, "pycache"))
+	}
+	// With PIPENV_QUIET, older pipenv versions don't write the lock.
+	removed := []string{"PIPENV_QUIET", "PIPENV_ACTIVE", "VIRTUAL_ENV", "PIPENV_CUSTOM_VENV_NAME", "VIRTUALENV_APP_DATA", "PIP_SRC", "PIP_SRC_DIR"}
+	for _, entry := range set {
+		name, _, _ := strings.Cut(entry, "=")
+		removed = append(removed, name)
+	}
+	isolated := slices.DeleteFunc(withoutPipInstallLocationEnv(environment), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.ContainsFunc(removed, func(removedName string) bool { return strings.EqualFold(removedName, name) })
+	})
+	return append(isolated, set...), nil
+}
+
+// loadPipenvDotenv reads the project's .env file the way pipenv does, so pipenv gets the same values.
+func loadPipenvDotenv(pipfilePath string) (map[string]string, error) {
+	envPath := pipenvDotenvPath(pipfilePath)
+	if envPath == "" {
+		return nil, nil
+	}
+	content, err := os.ReadFile(envPath) // #nosec G304 G703 -- Pipenv supports a user-selected dotenv path
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, errorutils.CheckError(err)
+	}
+	return parsePipenvDotenv(string(content)), nil
+}
+
+// parsePipenvDotenv parses .env with the rules of python-dotenv, which pipenv uses.
+// For example, '#' starts a comment only after a space, and $NAME isn't replaced, only ${NAME}.
+func parsePipenvDotenv(content string) map[string]string {
+	environment := map[string]string{}
+	content = strings.TrimPrefix(content, "\ufeff")
+	for content = strings.TrimSpace(content); content != ""; content = strings.TrimSpace(content) {
+		line, rest, _ := strings.Cut(content, "\n")
+		key := pipenvDotenvKeyRegex.FindStringSubmatch(line)
+		if key == nil {
+			// A comment, a name without a value, or an invalid line.
+			content = rest
+			continue
+		}
+		value := strings.TrimSpace(pipenvDotenvCommentRegex.ReplaceAllString(line[len(key[0]):], ""))
+		if strings.HasPrefix(value, "'") || strings.HasPrefix(value, `"`) {
+			// A quoted value can have several lines.
+			afterKey := strings.TrimSpace(content[len(key[0]):])
+			quoted := pipenvDotenvQuotedRegex.FindStringSubmatch(afterKey)
+			if quoted == nil {
+				content = rest
+				continue
+			}
+			rest = afterKey[len(quoted[0]):]
+			value = pipenvDotenvSingleQuoteEscapes.Replace(quoted[1]) + pipenvDotenvDoubleQuoteEscapes.Replace(quoted[2])
+		}
+		environment[key[1]+key[2]] = expandPipenvDotenvValue(value, environment)
+		content = rest
+	}
+	return environment
+}
+
+// expandPipenvDotenvValue replaces ${NAME} and ${NAME:-default}. Earlier .env values win over the shell's.
+func expandPipenvDotenvValue(value string, environment map[string]string) string {
+	return pipenvDotenvVariableRegex.ReplaceAllStringFunc(value, func(variable string) string {
+		match := pipenvDotenvVariableRegex.FindStringSubmatch(variable)
+		if fromDotenv, ok := environment[match[1]]; ok {
+			return fromDotenv
+		}
+		if fromShell, ok := os.LookupEnv(match[1]); ok {
+			return fromShell
+		}
+		return match[2]
+	})
+}
+
+// linkGitCache links the user's git cache into cacheDir, as XDG_CACHE_HOME moves it.
+// Private git packages can need the logins saved there.
+func linkGitCache(cacheDir string) {
+	userCacheDir := os.Getenv("XDG_CACHE_HOME")
+	if userCacheDir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return
+		}
+		userCacheDir = filepath.Join(home, ".cache")
+	}
+	gitCacheDir := filepath.Join(userCacheDir, "git")
+	if _, err := os.Stat(gitCacheDir); err != nil { // #nosec G703 -- the user's own git cache dir, only checked here
+		return
+	}
+	err := os.MkdirAll(cacheDir, 0o700)
+	if err == nil {
+		err = os.Symlink(gitCacheDir, filepath.Join(cacheDir, "git"))
+	}
+	if err != nil && !errors.Is(err, os.ErrExist) {
+		log.Debug("Pipenv: git's cached logins aren't available for the audit:", err.Error())
+	}
 }
 
 // Execute virtualenv command: "virtualenv venvdir" / "python3 -m venv venvdir" and set path
