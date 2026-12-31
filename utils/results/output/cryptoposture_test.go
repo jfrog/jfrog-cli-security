@@ -71,8 +71,8 @@ func goldenCbomResults() *results.SecurityCommandResults {
 	return cmdResults
 }
 
-// printCbomResults prints cmdResults like the command does and returns what reached stdout.
-func printCbomResults(t *testing.T, cmdResults *results.SecurityCommandResults) string {
+// printCryptoPostureResults prints cmdResults like the command does and returns what reached stdout.
+func printCryptoPostureResults(t *testing.T, cmdResults *results.SecurityCommandResults) string {
 	t.Helper()
 	return captureCbomStdout(t, func() {
 		require.NoError(t, NewResultsWriter(cmdResults).SetOutputFormat(format.Table).PrintScanResults())
@@ -80,7 +80,7 @@ func printCbomResults(t *testing.T, cmdResults *results.SecurityCommandResults) 
 }
 
 func TestCbomTableGoldenSample(t *testing.T) {
-	assert.Equal(t, goldenCbomTable, printCbomResults(t, goldenCbomResults()))
+	assert.Equal(t, goldenCbomTable, printCryptoPostureResults(t, goldenCbomResults()))
 }
 
 // goldenCbomTable is what a user sees for the goldenCbomResults.
@@ -110,15 +110,15 @@ empty: reached but no crypto assets were found; check "Not measured" (--extended
 func TestCbomTableHintsAreConditional(t *testing.T) {
 	ok := results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})
 	ok.NewScanResults(results.ScanTarget{Name: "a"}).SetCbom(&results.CbomScanResults{Posture: &results.CryptoPosture{Status: results.CbomStatusOk, Upload: &results.CbomUpload{Status: results.CbomUploadUploaded}}})
-	out := printCbomResults(t, ok)
+	out := printCryptoPostureResults(t, ok)
 	assert.NotContains(t, out, "empty: reached")
 	assert.Contains(t, out, "│ a      │ ok   │ uploaded │ -      │ -               │ -              │ 0                   │", "absent counts render as dashes")
 	assert.NotContains(t, out, "REASON", "the reason column is hidden when no row has one")
 
-	assert.Contains(t, printCbomResults(t, results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})), "No target was scanned")
+	assert.Contains(t, printCryptoPostureResults(t, results.NewCommandResults(utils.Cluster).SetResultsContext(results.ResultContext{IncludeCbom: true})), "No target was scanned")
 
 	ok.Targets[0].CbomResults.Posture.Status = results.CbomStatusEmpty
-	assert.Contains(t, printCbomResults(t, ok), "empty: reached")
+	assert.Contains(t, printCryptoPostureResults(t, ok), "empty: reached")
 }
 
 func TestCbomExtendedTableGroupsEachVerdictWithItsCounts(t *testing.T) {

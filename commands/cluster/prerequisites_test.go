@@ -34,3 +34,11 @@ func TestCheckLocalAnalyzerManager(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "directory")
 }
+
+func TestCheckAnalyzerManagerVersion(t *testing.T) {
+	assert.NoError(t, CheckAnalyzerManagerVersion(MinAnalyzerManagerVersion))
+	assert.NoError(t, CheckAnalyzerManagerVersion("99.0.0"))
+	err := CheckAnalyzerManagerVersion("1.60.0")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), MinAnalyzerManagerVersion)
+}

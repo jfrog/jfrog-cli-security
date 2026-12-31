@@ -16,6 +16,10 @@ import (
 const (
 	// MinXrayVersionForClusterScan is the first Xray version that accepts the CBOM upload.
 	MinXrayVersionForClusterScan = "3.155.0"
+	// MinAnalyzerManagerVersion is the first Analyzer Manager version that contains the cluster-cbom command.
+	// The value is provisional until the release that ships it. The default Analyzer Manager version changes only at release,
+	// so before that the command runs only with JFROG_CLI_ANALYZER_MANAGER_VERSION pinned to a build that has it.
+	MinAnalyzerManagerVersion = "1.68.0"
 	// EntitlementFeatureId is the entitlement checked before downloading the Analyzer Manager.
 	// The JAS feature is used until a dedicated CBOM feature exists.
 	EntitlementFeatureId = jas.ApplicabilityFeatureId
@@ -42,14 +46,14 @@ func (c *ScanCommand) prepareScan(_ context.Context) error {
 // download for the selected version, and after it for the version returned: the download falls back to the last unencrypted
 // version (1.60.0) when the selected one cannot be retrieved, and that version has no cluster-cbom command.
 func downloadAnalyzerManager(serverDetails *config.ServerDetails) error {
-	if err := scanner.CheckAnalyzerManagerVersion(jas.GetAnalyzerManagerVersion()); err != nil {
+	if err := CheckAnalyzerManagerVersion(jas.GetAnalyzerManagerVersion()); err != nil {
 		return err
 	}
 	amVersion, err := jas.DownloadAnalyzerManagerIfNeeded("", serverDetails, "", 0)
 	if err != nil {
 		return err
 	}
-	return scanner.CheckAnalyzerManagerVersion(amVersion)
+	return CheckAnalyzerManagerVersion(amVersion)
 }
 
 // CheckClusterScanPrerequisites checks, before the Analyzer Manager is downloaded, that Xray is at least
@@ -88,4 +92,9 @@ func checkClusterScanPrerequisites(xrayVersion string, isEntitled func() (bool, 
 		return errorutils.CheckErrorf("the JFrog Platform is not entitled to scan clusters")
 	}
 	return nil
+}
+
+// CheckAnalyzerManagerVersion refuses an Analyzer Manager version that has no cluster-cbom command.
+func CheckAnalyzerManagerVersion(amVersion string) error {
+	return jas.CheckAnalyzerManagerVersion(amVersion, MinAnalyzerManagerVersion, scanner.ScanName)
 }

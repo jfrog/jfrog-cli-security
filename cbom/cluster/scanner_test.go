@@ -57,17 +57,14 @@ func TestScanReadsTheSummaryForTheScannerExitCodes(t *testing.T) {
 	}
 }
 
-func TestScanAnalyzerManagerExitCodesAreErrors(t *testing.T) {
-	for code, want := range map[int]string{
-		31: "not entitled", 13: "does not support", 55: "operating system", 51: "failed", 52: "platform", 54: "handshake",
-		7: "unexpected exit code 7", 130: "unexpected exit code 130",
-	} {
+func TestScanUnexpectedExitCodesAreErrors(t *testing.T) {
+	for _, code := range []int{7, 130} {
 		t.Run("exit "+strconv.Itoa(code), func(t *testing.T) {
-			// A summary is there, but it must not be read: the scanner did not run.
+			// A summary is there, but it must not be read: the scanner did not run as expected.
 			runner := &stubRunner{exit: code, summary: completeSummary}
 			summary, _, err := NewScanner(runner, nil).Scan(context.Background(), Options{}, t.TempDir())
-			require.Error(t, err, "31 is never success")
-			assert.Contains(t, err.Error(), want)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "unexpected exit code "+strconv.Itoa(code))
 			assert.Nil(t, summary)
 		})
 	}

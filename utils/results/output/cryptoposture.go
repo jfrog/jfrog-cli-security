@@ -19,18 +19,18 @@ const (
 	emptyCbomHint = `empty: reached but no crypto assets were found; check "Not measured" (--extended-table) before reading it as nothing there`
 )
 
-// PrintCbomTable prints the CBOM table. Set printExtended to true to print fields with 'extended' tag.
-func PrintCbomTable(tables formats.ResultsTables, printExtended bool) error {
+// PrintCryptoPostureTable prints the cryptographic posture table of the scanned targets. Set printExtended to true to print fields with 'extended' tag.
+func PrintCryptoPostureTable(tables formats.ResultsTables, printExtended bool) error {
 	// Space before the tables
 	log.Output()
 	return coreutils.PrintTable(tables.CbomTable, "Cryptographic Posture", "No target was scanned", printExtended)
 }
 
-func (rw *ResultsWriter) printCbomIfNeeded(tableContent formats.ResultsTables) error {
+func (rw *ResultsWriter) printCryptoPostureIfNeeded(tableContent formats.ResultsTables) error {
 	if !rw.commandResults.IncludesCbom() {
 		return nil
 	}
-	if err := PrintCbomTable(tableContent, rw.printExtended); err != nil {
+	if err := PrintCryptoPostureTable(tableContent, rw.printExtended); err != nil {
 		return err
 	}
 	if len(tableContent.CbomTable) > 0 {

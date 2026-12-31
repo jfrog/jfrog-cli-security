@@ -268,7 +268,7 @@ func (rw *ResultsWriter) printTables() (err error) {
 	if err = rw.printScaTablesIfNeeded(tableContent); err != nil {
 		return
 	}
-	if err = rw.printCbomIfNeeded(tableContent); err != nil {
+	if err = rw.printCryptoPostureIfNeeded(tableContent); err != nil {
 		return
 	}
 	if err = rw.printJasTablesIfNeeded(tableContent, utils.SecretsScan, jasutils.Secrets); err != nil {

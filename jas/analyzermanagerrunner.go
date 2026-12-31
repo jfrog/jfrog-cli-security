@@ -42,12 +42,15 @@ type AnalyzerManagerRunRequest struct {
 	// Args is the Analyzer Manager argument list after the binary name, starting with the Analyzer Manager command.
 	// It may contain paths; log it at Debug level only.
 	Args []string
+	// ScanName names the scan in the error messages for the exit codes the Analyzer Manager reports itself (for example "cluster scan").
+	ScanName string
 	// ServerDetails are the Platform credentials Analyzer Manager needs (entitlement check). May be nil in tests.
 	ServerDetails *config.ServerDetails
 }
 
 // AnalyzerManagerRunner runs an Analyzer Manager command as a passthrough: it returns the raw exit code (the error is non-nil
-// only when the process could not be started or waited for), streams the scanner output live, and passes a minimal environment.
+// when the process could not be started or waited for, or when the exit code is one the Analyzer Manager reports itself:
+// not entitled, unsupported command or system, other failure, no scanner, no handshake key; any other code is the scanner's), streams the scanner output live, and passes a minimal environment.
 // The scanner stdin is closed. On ctx cancellation it interrupts the process, waits for it (bounded), then returns its exit code.
 type AnalyzerManagerRunner struct {
 	// AnalyzerManagerPath overrides the located Analyzer Manager executable (tests).
@@ -120,7 +123,9 @@ func (r *AnalyzerManagerRunner) Run(ctx context.Context, req AnalyzerManagerRunR
 	if waitErr != nil && !errors.As(waitErr, &exitErr) && !errors.Is(waitErr, exec.ErrWaitDelay) {
 		return -1, errorutils.CheckErrorf("failed to wait for the Analyzer Manager: %s", waitErr.Error())
 	}
-	return cmd.ProcessState.ExitCode(), nil
+	exitCode = cmd.ProcessState.ExitCode()
+	// The exit code is returned with the error, so a caller that stopped the run itself (an interrupt) can still read it.
+	return exitCode, analyzerManagerExitCodeError(exitCode, req.ScanName)
 }
 
 // interruptProcess asks the scanner to stop gracefully; where that is not supported (Windows) it kills the process tree.

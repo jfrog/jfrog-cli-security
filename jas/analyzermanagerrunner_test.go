@@ -119,7 +119,7 @@ func (s *syncWriter) String() string {
 }
 
 func TestRunnerReturnsTheRawExitCode(t *testing.T) {
-	for _, code := range []int{0, 7, 31, 51, 110, 114} {
+	for _, code := range []int{0, 7, 110, 114} {
 		t.Run("exit "+strconv.Itoa(code), func(t *testing.T) {
 			runner, _ := newStubRunner(t)
 			got, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand, stubModePrefix + "exit:" + strconv.Itoa(code)}})
@@ -127,6 +127,31 @@ func TestRunnerReturnsTheRawExitCode(t *testing.T) {
 			assert.Equal(t, code, got)
 		})
 	}
+}
+
+func TestRunnerReportsAnalyzerManagerExitCodes(t *testing.T) {
+	for code, want := range map[int]string{
+		31: "not entitled", 13: "does not support", 55: "operating system", 51: "failed", 52: "platform", 54: "handshake",
+	} {
+		t.Run("exit "+strconv.Itoa(code), func(t *testing.T) {
+			runner, _ := newStubRunner(t)
+			got, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{ScanName: "cluster scan", Args: []string{amCommand, stubModePrefix + "exit:" + strconv.Itoa(code)}})
+			require.Error(t, err, "31 is never success")
+			assert.Contains(t, err.Error(), want)
+			assert.Contains(t, err.Error(), "cluster scan")
+			assert.Equal(t, code, got, "the exit code is returned with the error")
+		})
+	}
+}
+
+func TestCheckAnalyzerManagerVersion(t *testing.T) {
+	assert.NoError(t, CheckAnalyzerManagerVersion("1.68.0", "1.68.0", "cluster scan"))
+	assert.NoError(t, CheckAnalyzerManagerVersion("99.0.0", "1.68.0", "cluster scan"))
+	err := CheckAnalyzerManagerVersion("1.60.0", "1.68.0", "cluster scan")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "1.68.0")
+	assert.Contains(t, err.Error(), "1.60.0")
+	assert.Contains(t, err.Error(), "cluster scan")
 }
 
 func TestRunnerEnvArgvAndStdin(t *testing.T) {

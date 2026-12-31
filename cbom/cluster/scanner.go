@@ -9,8 +9,8 @@ import (
 	"github.com/jfrog/jfrog-client-go/utils/log"
 )
 
-// scanName names the scan in the Analyzer Manager error messages.
-const scanName = "cluster scan"
+// ScanName names the scan in the Analyzer Manager error messages and in the version check.
+const ScanName = "cluster scan"
 
 // Exit codes of the scanner (see the scanner README, "Exit codes"). The Analyzer Manager passes 110-114 through unchanged. In each
 // of them the scanner ran and its summary.json holds the outcome: 110 is a usage error before any cluster is contacted, 111 no
@@ -21,8 +21,9 @@ const (
 	exitScannerMax = 114
 )
 
-// Runner runs an Analyzer Manager command and returns its raw exit code. The error is non-nil only when the process could not be
-// started or waited for; a non-zero exit code is not an error. jas.AnalyzerManagerRunner is the production implementation.
+// Runner runs an Analyzer Manager command and returns its raw exit code. The error is non-nil when the process could not be
+// started or waited for, or when the Analyzer Manager itself failed (not entitled, unsupported, no scanner, ...); the scanner's own
+// non-zero exit codes are not errors. jas.AnalyzerManagerRunner is the production implementation.
 type Runner interface {
 	Run(ctx context.Context, req jas.AnalyzerManagerRunRequest) (exitCode int, err error)
 }
@@ -43,7 +44,7 @@ func NewScanner(runner Runner, serverDetails *config.ServerDetails) *Scanner {
 // true, and the summary holds the clusters that finished (Summary.Complete is false). A scan that ends with an Analyzer Manager error
 // or with no readable summary is an error. A summary that is not complete after a normal exit is returned as is: the caller decides.
 func (s *Scanner) Scan(ctx context.Context, opts Options, outputDir string) (summary *Summary, interrupted bool, err error) {
-	exitCode, runErr := s.runner.Run(ctx, jas.AnalyzerManagerRunRequest{Args: opts.Args(outputDir), ServerDetails: s.serverDetails})
+	exitCode, runErr := s.runner.Run(ctx, jas.AnalyzerManagerRunRequest{Args: opts.Args(outputDir), ServerDetails: s.serverDetails, ScanName: ScanName})
 	interrupted = ctx.Err() != nil
 	if runErr != nil && !interrupted {
 		return nil, false, runErr
@@ -62,14 +63,11 @@ func (s *Scanner) Scan(ctx context.Context, opts Options, outputDir string) (sum
 	return summary, interrupted, nil
 }
 
-// checkExitCode accepts the exit codes with which the scanner ran. Any other code is an Analyzer Manager failure (not entitled,
-// unsupported command or system, no scanner, handshake key, ...) or unexpected; it is never success.
+// checkExitCode accepts the exit codes with which the scanner ran. Any other code is unexpected and never success (the codes the
+// Analyzer Manager reports itself were already returned as an error by the runner).
 func checkExitCode(exitCode int) error {
 	if exitCode == exitOK || (exitCode >= exitScannerMin && exitCode <= exitScannerMax) {
 		return nil
-	}
-	if err := analyzerManagerExitCodeError(exitCode); err != nil {
-		return err
 	}
 	return errorutils.CheckErrorf("the Analyzer Manager exited with unexpected exit code %d", exitCode)
 }
