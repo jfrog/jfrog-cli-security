@@ -26,7 +26,7 @@ import (
 	"github.com/jfrog/jfrog-cli-security/utils/formats"
 	"github.com/jfrog/jfrog-cli-security/utils/formats/cbomutils"
 	"github.com/jfrog/jfrog-cli-security/utils/results"
-	xrayutils "github.com/jfrog/jfrog-cli-security/utils/xray"
+	"github.com/jfrog/jfrog-cli-security/utils/xray/artifact"
 	ioUtils "github.com/jfrog/jfrog-client-go/utils/io"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/jfrog/jfrog-client-go/xsc/services"
@@ -449,14 +449,14 @@ func TestRunNotFoundOnlyIsNotPartial(t *testing.T) {
 
 func TestRunOneFailedUploadDoesNotStopOthers(t *testing.T) {
 	h := newHarness(t, okCluster("a"), okCluster("b"), okCluster("c"))
-	up := &countingUploader{fail: map[string]string{"b": xrayutils.UploadReasonServerError}}
+	up := &countingUploader{fail: map[string]string{"b": artifact.UploadReasonServerError}}
 	err := h.run(context.Background(), &Params{}, up)
 	require.Error(t, err)
 	assert.Equal(t, []string{"a", "b", "c"}, up.names)
 	r := h.report(t)
 	assert.Equal(t, UploadStatusUploaded, r.Clusters[0].Upload.Status)
 	assert.Equal(t, UploadStatusFailed, r.Clusters[1].Upload.Status)
-	assert.Equal(t, xrayutils.UploadReasonServerError, r.Clusters[1].Upload.ReasonCode)
+	assert.Equal(t, artifact.UploadReasonServerError, r.Clusters[1].Upload.ReasonCode)
 	assert.Equal(t, UploadStatusUploaded, r.Clusters[2].Upload.Status)
 }
 
@@ -562,14 +562,14 @@ func TestUploadReasonCodes(t *testing.T) {
 		// maxRequests, when set, is the upper bound of requests for the one upload.
 		maxRequests int
 	}{
-		{"400", status(400), xrayutils.UploadReasonRejected, 1},
-		{"401", status(401), xrayutils.UploadReasonPermissionDenied, 0},
-		{"403", status(403), xrayutils.UploadReasonPermissionDenied, 0},
-		{"404", status(404), xrayutils.UploadReasonXrayVersionUnsupported, 0},
-		{"413", status(413), xrayutils.UploadReasonPayloadTooLarge, 0},
-		{"429 forever", status(429), xrayutils.UploadReasonServerError, 0},
-		{"500", status(500), xrayutils.UploadReasonServerError, 0},
-		{"timeout", nil, xrayutils.UploadReasonNetworkError, 0},
+		{"400", status(400), artifact.UploadReasonRejected, 1},
+		{"401", status(401), artifact.UploadReasonPermissionDenied, 0},
+		{"403", status(403), artifact.UploadReasonPermissionDenied, 0},
+		{"404", status(404), artifact.UploadReasonXrayVersionUnsupported, 0},
+		{"413", status(413), artifact.UploadReasonPayloadTooLarge, 0},
+		{"429 forever", status(429), artifact.UploadReasonServerError, 0},
+		{"500", status(500), artifact.UploadReasonServerError, 0},
+		{"timeout", nil, artifact.UploadReasonNetworkError, 0},
 		{"dropped connection", func(_ int, _ services.UploadScanCdxParams, w http.ResponseWriter) bool {
 			hijacker, ok := w.(http.Hijacker)
 			require.True(t, ok)
@@ -577,7 +577,7 @@ func TestUploadReasonCodes(t *testing.T) {
 			require.NoError(t, err)
 			_ = conn.Close()
 			return true
-		}, xrayutils.UploadReasonNetworkError, 0},
+		}, artifact.UploadReasonNetworkError, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

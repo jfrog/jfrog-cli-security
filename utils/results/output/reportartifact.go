@@ -14,7 +14,7 @@ import (
 	"github.com/jfrog/jfrog-cli-security/utils/formats/sarifutils"
 	"github.com/jfrog/jfrog-cli-security/utils/results"
 	"github.com/jfrog/jfrog-cli-security/utils/results/conversion"
-	xrayutils "github.com/jfrog/jfrog-cli-security/utils/xray"
+	"github.com/jfrog/jfrog-cli-security/utils/xray/artifact"
 	"github.com/jfrog/jfrog-client-go/auth"
 	clientutils "github.com/jfrog/jfrog-client-go/utils"
 	"github.com/jfrog/jfrog-client-go/xsc/services"
@@ -65,7 +65,7 @@ func uploadViaXrayApi(serverDetails *config.ServerDetails, rtResultRepository, a
 	if bomBytes, err = sarifutils.StripUnsetIndexes(bomBytes); err != nil {
 		return "", fmt.Errorf("failed to sanitize CycloneDx SARIF indexes: %w", err)
 	}
-	xrayManager, err := xrayutils.NewScanCdxManager(serverDetails, xrayutils.WithProjectKey(projectKey))
+	xrayManager, err := artifact.NewScanCdxManager(serverDetails, artifact.WithProjectKey(projectKey))
 	if err != nil {
 		return "", fmt.Errorf("failed creating xray service manager: %w", err)
 	}

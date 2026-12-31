@@ -9,13 +9,13 @@ import (
 
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-cli-security/utils"
-	xrayutils "github.com/jfrog/jfrog-cli-security/utils/xray"
+	"github.com/jfrog/jfrog-cli-security/utils/xray/artifact"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/jfrog/jfrog-client-go/xsc/services"
 )
 
 // ReasonScanNotOk is the upload reason code of a cluster that was not uploaded because its scan was not ok. The reason codes of a
-// failed upload are the xrayutils.UploadReason codes; scanner.InvalidOutputReason is the code of a CBOM file that failed validation.
+// failed upload are the artifact.UploadReason codes; scanner.InvalidOutputReason is the code of a CBOM file that failed validation.
 const ReasonScanNotOk = "scan-not-ok"
 
 const (
@@ -29,7 +29,7 @@ const (
 // UploadResult is the outcome of uploading one CBOM.
 type UploadResult struct {
 	Uploaded bool
-	// ReasonCode is set when Uploaded is false: one of the xrayutils.UploadReason codes, or scanner.InvalidOutputReason.
+	// ReasonCode is set when Uploaded is false: one of the artifact.UploadReason codes, or scanner.InvalidOutputReason.
 	ReasonCode string
 	// Repo and Path are the stored artifact location from the Xray response.
 	Repo string
@@ -47,12 +47,12 @@ type Uploader interface {
 // XrayUploader implements Uploader through the Xray scan-cdx/upload route.
 type XrayUploader struct {
 	serverDetails *config.ServerDetails
-	sender        *xrayutils.ScanCdxSender
+	sender        *artifact.ScanCdxSender
 }
 
 // NewXrayUploader returns the production Uploader. The Xray manager is created on first use, scoped to projectKey when it is not empty.
 func NewXrayUploader(serverDetails *config.ServerDetails, projectKey string) *XrayUploader {
-	return &XrayUploader{serverDetails: serverDetails, sender: xrayutils.NewScanCdxSender(serverDetails, projectKey)}
+	return &XrayUploader{serverDetails: serverDetails, sender: artifact.NewScanCdxSender(serverDetails, projectKey)}
 }
 
 // maxPathSegmentLength bounds the cluster name used as a path segment.
