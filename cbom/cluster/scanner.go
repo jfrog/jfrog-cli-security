@@ -68,7 +68,7 @@ func checkExitCode(exitCode int) error {
 	if exitCode == exitOK || (exitCode >= exitScannerMin && exitCode <= exitScannerMax) {
 		return nil
 	}
-	if err := jas.AnalyzerManagerExitCodeError(exitCode, scanName); err != nil {
+	if err := analyzerManagerExitCodeError(exitCode); err != nil {
 		return err
 	}
 	return errorutils.CheckErrorf("the Analyzer Manager exited with unexpected exit code %d", exitCode)

@@ -173,8 +173,8 @@ func (c *ScanCommand) scan(ctx context.Context, outputDir string) (summary *scan
 		<-scanCtx.Done()
 		stop()
 	}()
-	log.Info("Scanning clusters...")
-	c.setHeadline("Scanning clusters...")
+	log.Info("Scanning clusters")
+	c.setHeadline("Scanning clusters")
 	summary, interrupted, err = c.scanner.Scan(scanCtx, c.params.scannerOptions(), outputDir)
 	// A second interrupt during the uploads stops the CLI (stop is idempotent).
 	stop()
@@ -206,7 +206,7 @@ func (c *ScanCommand) buildResults(ctx context.Context, summary *scanner.Summary
 		switch {
 		case scanner.HasCbom(cl.Status) && cl.InvalidOutput == "":
 			log.Info(fmt.Sprintf("Uploading the CBOM of cluster %s...", name))
-			c.setHeadline("Uploading the CBOM to the platform...")
+			c.setHeadline("Uploading the CBOM to the platform")
 			res := c.uploader.Upload(uploadCtx, cl)
 			if res.Uploaded {
 				cbom.Upload = &results.CbomUpload{Status: results.CbomUploadUploaded, Repository: res.Repo, Path: res.Path, Link: res.Link}

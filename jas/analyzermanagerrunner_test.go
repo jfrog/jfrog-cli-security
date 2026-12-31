@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jfrog/gofrog/version"
 	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	"github.com/jfrog/jfrog-client-go/utils/log"
 	"github.com/stretchr/testify/assert"
@@ -127,22 +126,6 @@ func TestRunnerReturnsTheRawExitCode(t *testing.T) {
 			require.NoError(t, err, "a non-zero exit code is not a runner error")
 			assert.Equal(t, code, got)
 		})
-	}
-}
-
-func TestAnalyzerManagerExitCodeError(t *testing.T) {
-	for code, want := range map[int]string{
-		31: "not entitled", 13: "does not support", 55: "operating system", 51: "failed", 52: "platform", 54: "handshake",
-	} {
-		t.Run("exit "+strconv.Itoa(code), func(t *testing.T) {
-			err := AnalyzerManagerExitCodeError(code, "cluster scan")
-			require.Error(t, err, "31 is never success")
-			assert.Contains(t, err.Error(), want)
-		})
-	}
-	// The scanner's own codes and unknown codes are not the Analyzer Manager's: the caller decides.
-	for _, code := range []int{0, 7, 110, 114} {
-		assert.NoError(t, AnalyzerManagerExitCodeError(code, "cluster scan"), "exit %d", code)
 	}
 }
 
@@ -313,38 +296,6 @@ func TestRunnerStartFailure(t *testing.T) {
 	runner := &AnalyzerManagerRunner{AnalyzerManagerPath: filepath.Join(t.TempDir(), "missing"), Output: &bytes.Buffer{}}
 	_, err := runner.Run(context.Background(), AnalyzerManagerRunRequest{Args: []string{amCommand}})
 	assert.Error(t, err)
-}
-
-func TestCheckCbomAnalyzerManagerVersion(t *testing.T) {
-	// An empty pin means "not pinned": the default version is selected.
-	t.Setenv(jfrogCliAnalyzerManagerVersionEnvVariable, "")
-	defaultVersion := GetAnalyzerManagerVersion()
-	testCases := []struct {
-		version string
-		wantErr bool
-	}{
-		{version: "1.60.0", wantErr: true},
-		{version: defaultVersion, wantErr: !version.NewVersion(defaultVersion).AtLeast(MinCbomAnalyzerManagerVersion)},
-		{version: MinCbomAnalyzerManagerVersion},
-		{version: "99.0.0"},
-	}
-	for _, tc := range testCases {
-		t.Run(tc.version, func(t *testing.T) {
-			err := CheckCbomAnalyzerManagerVersion(tc.version)
-			if !tc.wantErr {
-				assert.NoError(t, err)
-				return
-			}
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), MinCbomAnalyzerManagerVersion)
-		})
-	}
-}
-
-func TestAnalyzerManagerVersionUsesPin(t *testing.T) {
-	t.Setenv(jfrogCliAnalyzerManagerVersionEnvVariable, "99.1.0")
-	assert.NoError(t, CheckCbomAnalyzerManagerVersion(GetAnalyzerManagerVersion()))
-	t.Setenv(jfrogCliAnalyzerManagerVersionEnvVariable, "")
 }
 
 // captureLogger replaces the CLI logger with one that writes to a buffer, at the given level.

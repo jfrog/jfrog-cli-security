@@ -1,4 +1,4 @@
-// Runner for Analyzer Manager commands that report through their exit code and an output directory (the CBOM scanners),
+// Runner for Analyzer Manager commands that report through their exit code and an output directory (for example the cluster scan),
 // as opposed to the JAS scanners that read a config file and write a SARIF file (see AnalyzerManager.Exec).
 // It differs from those in what a long-running scan that reads untrusted data needs: a context with a graceful interrupt
 // (so a scanner can write the results of what finished), the raw exit code, live output instead of a buffered

@@ -5,11 +5,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
+
+	"github.com/jfrog/jfrog-cli-security/utils"
 )
 
 const (
@@ -25,26 +25,6 @@ const (
 // maxCbomFileSize caps a CBOM file read into memory. A variable so tests can lower it.
 var maxCbomFileSize int64 = 100 << 20
 
-// rawSummary decodes only the fields the CLI needs; everything else is ignored. A field of the wrong type makes the summary unusable.
-type rawSummary struct {
-	SchemaVersion int          `json:"schemaVersion"`
-	Complete      bool         `json:"complete"`
-	Clusters      []rawCluster `json:"clusters"`
-}
-
-type rawCluster struct {
-	Context             string               `json:"context"`
-	ClusterName         string               `json:"clusterName"`
-	Status              string               `json:"status"`
-	ReasonCode          string               `json:"reasonCode"`
-	File                string               `json:"file"`
-	SHA256              string               `json:"sha256"`
-	NotMeasured         []NotMeasuredEntry   `json:"notMeasured"`
-	PostureCounts       *PostureCounts       `json:"postureCounts"`
-	ClassicalRiskCounts *ClassicalRiskCounts `json:"classicalRiskCounts"`
-	AssetCounts         *AssetCounts         `json:"assetCounts"`
-}
-
 // ReadSummary reads and validates <outputDir>/summary.json. An unusable summary (missing, unparsable, unknown schema version
 // or status) is an error. An incomplete summary (complete=false: the scan was interrupted) is returned with Summary.Complete false,
 // so the clusters that finished can still be used.
@@ -53,55 +33,46 @@ func ReadSummary(outputDir string) (*Summary, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolving output directory: %w", err)
 	}
-	data, err := readRegularFile(filepath.Join(absDir, SummaryFileName), 16<<20)
+	data, err := utils.ReadRegularFile(filepath.Join(absDir, SummaryFileName), 16<<20)
 	if err != nil {
 		return nil, fmt.Errorf("reading scanner summary: %w", err)
 	}
-	var raw rawSummary
-	if err = json.Unmarshal(data, &raw); err != nil {
+	var summary Summary
+	if err = json.Unmarshal(data, &summary); err != nil {
 		return nil, fmt.Errorf("parsing scanner summary: %w", err)
 	}
-	if raw.SchemaVersion != SupportedSchemaMajor {
-		return nil, fmt.Errorf("unsupported scanner summary schema version %d (supported: %d)", raw.SchemaVersion, SupportedSchemaMajor)
+	if summary.SchemaVersion != SupportedSchemaMajor {
+		return nil, fmt.Errorf("unsupported scanner summary schema version %d (supported: %d)", summary.SchemaVersion, SupportedSchemaMajor)
 	}
-	summary := &Summary{SchemaVersion: raw.SchemaVersion, Complete: raw.Complete}
-	for _, rc := range raw.Clusters {
-		switch rc.Status {
+	for i := range summary.Clusters {
+		cl := &summary.Clusters[i]
+		switch cl.Status {
 		case StatusOK, StatusEmpty, StatusUnreachable, StatusFailed:
 		default:
-			return nil, fmt.Errorf("unknown cluster status %q in the scanner summary", rc.Status)
+			return nil, fmt.Errorf("unknown cluster status %q in the scanner summary", cl.Status)
 		}
-		result := ClusterResult{
-			Context:     rc.Context,
-			ClusterName: rc.ClusterName,
-			Status:      rc.Status,
-			ReasonCode:  rc.ReasonCode,
-			File:        rc.File,
-			SHA256:      rc.SHA256,
-			NotMeasured: rc.NotMeasured,
+		if !HasCbom(cl.Status) {
+			// The counts of a cluster without a CBOM are not reported.
+			cl.PostureCounts, cl.ClassicalRiskCounts, cl.AssetCounts = nil, nil, nil
+			continue
 		}
-		if HasCbom(rc.Status) {
-			if hasNegativeCount(rc) {
-				// A negative count is not a measurement: the cluster's output is invalid and no count is reported.
-				result.InvalidOutput = "the scanner reported a negative count"
-			} else {
-				result.PostureCounts = rc.PostureCounts
-				result.ClassicalRiskCounts = rc.ClassicalRiskCounts
-				result.AssetCounts = rc.AssetCounts
-				if path, reason := validateCbomFile(absDir, rc.File, rc.SHA256); reason != "" {
-					result.InvalidOutput = reason
-				} else {
-					result.Path = path
-				}
-			}
+		if hasNegativeCount(cl) {
+			// A negative count is not a measurement: the cluster's output is invalid and no count is reported.
+			cl.PostureCounts, cl.ClassicalRiskCounts, cl.AssetCounts = nil, nil, nil
+			cl.InvalidOutput = "the scanner reported a negative count"
+			continue
 		}
-		summary.Clusters = append(summary.Clusters, result)
+		if path, reason := validateCbomFile(absDir, cl.File, cl.SHA256); reason != "" {
+			cl.InvalidOutput = reason
+		} else {
+			cl.Path = path
+		}
 	}
-	return summary, nil
+	return &summary, nil
 }
 
 // hasNegativeCount reports whether any of the cluster's counts is below zero.
-func hasNegativeCount(rc rawCluster) bool {
+func hasNegativeCount(rc *ClusterResult) bool {
 	var values []int
 	if pc := rc.PostureCounts; pc != nil {
 		values = append(values, pc.QuantumSafe, pc.Hybrid, pc.QuantumVulnerable, pc.Unknown)
@@ -151,7 +122,7 @@ func verifyFile(path, want string) error {
 
 // readVerified returns the bytes of path after checking their SHA-256 equals want.
 func readVerified(path, want string) ([]byte, error) {
-	data, err := readRegularFile(path, maxCbomFileSize)
+	data, err := utils.ReadRegularFile(path, maxCbomFileSize)
 	if err != nil {
 		return nil, fmt.Errorf("the CBOM file cannot be read")
 	}
@@ -170,43 +141,4 @@ func ReadCbomFile(c ClusterResult) ([]byte, error) {
 		return nil, fmt.Errorf("the cluster has no validated CBOM file")
 	}
 	return readVerified(c.Path, c.SHA256)
-}
-
-// readRegularFile reads a regular, non-symlink file of at most limit bytes. Lstat rejects symlinks and FIFOs before
-// the open (so the open cannot block on a FIFO), then the opened handle is verified to be the regular file Lstat saw
-// (os.SameFile), so a swap of the path between the check and the open cannot redirect the read.
-func readRegularFile(path string, limit int64) ([]byte, error) {
-	linfo, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !linfo.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
-	}
-	f, err := openWithoutBlocking(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	finfo, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !finfo.Mode().IsRegular() || !os.SameFile(linfo, finfo) {
-		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
-	}
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("%s exceeds the size limit", filepath.Base(path))
-	}
-	return data, nil
-}
-
-// openWithoutBlocking opens path for reading. O_NONBLOCK makes the open of a FIFO that was swapped in after the Lstat
-// return at once instead of waiting for a writer, so the checks that follow can reject it. It has no effect on a regular file.
-func openWithoutBlocking(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 }

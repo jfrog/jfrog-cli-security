@@ -24,35 +24,35 @@ import (
 )
 
 const (
-	ApplicabilityFeatureId                    = "contextual_analysis"
-	TransitiveContextualAnalysisFeatureId     = "transitive_contextual_analysis"
-	AnalyzerManagerZipName                    = "analyzerManager.zip"
-	defaultAnalyzerManagerVersion             = "1.69.0"
-	firstEncryptedAnalyzerManagerVersion      = "1.61.0"
-	lastUnencryptedAnalyzerManagerVersion     = "1.60.0"
-	analyzerManagerDownloadPath               = "xsc-gen-exe-analyzer-manager-local/v1"
-	analyzerManagerDirName                    = "analyzerManager"
-	analyzerManagerExecutableName             = "analyzerManager"
-	analyzerManagerLogDirName                 = "analyzerManagerLogs"
-	jfUserEnvVariable                         = "JF_USER"
-	jfPasswordEnvVariable                     = "JF_PASS"
-	jfTokenEnvVariable                        = "JF_TOKEN"
-	jfPlatformUrlEnvVariable                  = "JF_PLATFORM_URL"
-	jfPlatformXrayUrlEnvVariable              = "JF_PLATFORM_XRAY_URL"
-	jfXrayVersionEnvVariable                  = "JF_XRAY_VERSION"
-	logDirEnvVariable                         = "AM_LOG_DIRECTORY"
-	watchesEnvVariable                        = "AM_WATCHES"
-	projectEnvVariable                        = "AM_PROJECT_KEY"
-	gitRepoEnvVariable                        = "AM_GIT_REPO_VIOLATIONS"
-	newFlowEnvVariable                        = "AM_DUMMY_MODE"
-	notEntitledExitCode                       = 31
-	unsupportedCommandExitCode                = 13
-	unsupportedOsExitCode                     = 55
-	ErrFailedScannerRun                       = "failed to run %s scan. Exit code received: %s"
-	jfrogCliAnalyzerManagerVersionEnvVariable = "JFROG_CLI_ANALYZER_MANAGER_VERSION"
-	JfPackageManagerEnvVariable               = "AM_PACKAGE_MANAGER"
-	JfLanguageEnvVariable                     = "AM_LANGUAGE"
-	DiffScanEnvVariable                       = "AM_DIFF_SCAN"
+	ApplicabilityFeatureId                = "contextual_analysis"
+	TransitiveContextualAnalysisFeatureId = "transitive_contextual_analysis"
+	AnalyzerManagerZipName                = "analyzerManager.zip"
+	defaultAnalyzerManagerVersion         = "1.69.0"
+	firstEncryptedAnalyzerManagerVersion  = "1.61.0"
+	lastUnencryptedAnalyzerManagerVersion = "1.60.0"
+	analyzerManagerDownloadPath           = "xsc-gen-exe-analyzer-manager-local/v1"
+	analyzerManagerDirName                = "analyzerManager"
+	analyzerManagerExecutableName         = "analyzerManager"
+	analyzerManagerLogDirName             = "analyzerManagerLogs"
+	jfUserEnvVariable                     = "JF_USER"
+	jfPasswordEnvVariable                 = "JF_PASS"
+	jfTokenEnvVariable                    = "JF_TOKEN"
+	jfPlatformUrlEnvVariable              = "JF_PLATFORM_URL"
+	jfPlatformXrayUrlEnvVariable          = "JF_PLATFORM_XRAY_URL"
+	jfXrayVersionEnvVariable              = "JF_XRAY_VERSION"
+	logDirEnvVariable                     = "AM_LOG_DIRECTORY"
+	watchesEnvVariable                    = "AM_WATCHES"
+	projectEnvVariable                    = "AM_PROJECT_KEY"
+	gitRepoEnvVariable                    = "AM_GIT_REPO_VIOLATIONS"
+	newFlowEnvVariable                    = "AM_DUMMY_MODE"
+	NotEntitledExitCode                   = 31
+	UnsupportedCommandExitCode            = 13
+	UnsupportedOsExitCode                 = 55
+	ErrFailedScannerRun                   = "failed to run %s scan. Exit code received: %s"
+	AnalyzerManagerVersionEnvVariable     = "JFROG_CLI_ANALYZER_MANAGER_VERSION"
+	JfPackageManagerEnvVariable           = "AM_PACKAGE_MANAGER"
+	JfLanguageEnvVariable                 = "AM_LANGUAGE"
+	DiffScanEnvVariable                   = "AM_DIFF_SCAN"
 	// #nosec G101 -- Not credentials.
 	JfSecretValidationEnvVariable = "JF_VALIDATE_SECRETS"
 )
@@ -73,9 +73,9 @@ var scannersRequiredInstalledSoftware = [][]string{
 }
 
 var exitCodeErrorsMap = map[int]string{
-	notEntitledExitCode:        "got not entitled error from analyzer manager",
-	unsupportedCommandExitCode: "got unsupported scan command error from analyzer manager",
-	unsupportedOsExitCode:      "got unsupported operating system error from analyzer manager",
+	NotEntitledExitCode:        "got not entitled error from analyzer manager",
+	UnsupportedCommandExitCode: "got unsupported scan command error from analyzer manager",
+	UnsupportedOsExitCode:      "got unsupported operating system error from analyzer manager",
 }
 
 type AnalyzerManager struct {
@@ -136,13 +136,13 @@ func getAnalyzerManagerDownloadPath(analyzerManagerVersion string) (string, erro
 
 func GetAnalyzerManagerVersion() string {
 	if isAnalyzerManagerVersionPinned() {
-		return os.Getenv(jfrogCliAnalyzerManagerVersionEnvVariable)
+		return os.Getenv(AnalyzerManagerVersionEnvVariable)
 	}
 	return defaultAnalyzerManagerVersion
 }
 
 func isAnalyzerManagerVersionPinned() bool {
-	return os.Getenv(jfrogCliAnalyzerManagerVersionEnvVariable) != ""
+	return os.Getenv(AnalyzerManagerVersionEnvVariable) != ""
 }
 
 func GetAnalyzerManagerDirAbsolutePath() (string, error) {
@@ -409,65 +409,4 @@ func formatMissingSoftwareError(alternatives []string) error {
 		quoted[i] = "'" + alt + "'"
 	}
 	return fmt.Errorf("could not find any of the required executables (%s) in the system PATH to run the Advanced Security Scans", strings.Join(quoted, ", "))
-}
-
-// MinCbomAnalyzerManagerVersion is the first Analyzer Manager version that contains the CBOM scan commands (cluster-cbom).
-// The value is provisional until the release that ships them. The default Analyzer Manager version (defaultAnalyzerManagerVersion)
-// changes only at release, so before that the commands run only with JFROG_CLI_ANALYZER_MANAGER_VERSION pinned to a build that has them.
-const MinCbomAnalyzerManagerVersion = "1.68.0"
-
-// CheckCbomAnalyzerManagerVersion refuses an Analyzer Manager version that has no CBOM scan command.
-func CheckCbomAnalyzerManagerVersion(amVersion string) error {
-	if version.NewVersion(amVersion).AtLeast(MinCbomAnalyzerManagerVersion) {
-		return nil
-	}
-	return errorutils.CheckErrorf("the CBOM scan requires Analyzer Manager version %s or later, but version %s is selected. Set %s to a version that has the CBOM scan command",
-		MinCbomAnalyzerManagerVersion, amVersion, jfrogCliAnalyzerManagerVersionEnvVariable)
-}
-
-// DownloadCbomAnalyzerManager downloads the Analyzer Manager for a CBOM scan. Unlike DownloadAnalyzerManagerIfNeeded it
-// never falls back to the last unencrypted version (1.60.0), which has no CBOM scan command: a failure is returned.
-func DownloadCbomAnalyzerManager(remoteRepo string, serverDetails *config.ServerDetails) (amVersion string, err error) {
-	amVersion = GetAnalyzerManagerVersion()
-	if err = CheckCbomAnalyzerManagerVersion(amVersion); err != nil {
-		return "", err
-	}
-	analyzerManagerDir, err := GetAnalyzerManagerDirAbsolutePath()
-	if err != nil {
-		return "", err
-	}
-	if err = downloadEncryptedAnalyzerManagerIfNeeded(amVersion, analyzerManagerDir, remoteRepo, serverDetails, "", 0); err != nil {
-		return "", errorutils.CheckErrorf("failed to download Analyzer Manager %s: %s. Check the JAS entitlement and the connection to Xray", amVersion, err.Error())
-	}
-	return amVersion, nil
-}
-
-// Exit codes of the Analyzer Manager CBOM commands, besides the ones shared with the other scanners (notEntitledExitCode,
-// unsupportedCommandExitCode, unsupportedOsExitCode).
-const (
-	cbomOtherFailureExitCode = 51
-	cbomNoScannerExitCode    = 52
-	// cbomHandshakeUnavailableExitCode: the Analyzer Manager could not generate the handshake key the scanner requires; no scan started.
-	cbomHandshakeUnavailableExitCode = 54
-)
-
-// AnalyzerManagerExitCodeError returns the error for an exit code that the Analyzer Manager itself reports for a CBOM command, and
-// nil for any other code (which is the scanner's own code, or unknown: the caller decides). Unlike the JAS scanners, which skip a scan
-// the Platform is not entitled to, exit code 31 is never success here. scanName names the scan in the messages (e.g. "cluster scan").
-func AnalyzerManagerExitCodeError(exitCode int, scanName string) error {
-	switch exitCode {
-	case notEntitledExitCode:
-		return errorutils.CheckErrorf("the JFrog Platform is not entitled to run the %s (Analyzer Manager exit code %d). Check the subscription and the Xray configuration", scanName, exitCode)
-	case unsupportedCommandExitCode:
-		return errorutils.CheckErrorf("this Analyzer Manager version does not support the %s command (exit code %d); version %s or later is required", scanName, exitCode, MinCbomAnalyzerManagerVersion)
-	case unsupportedOsExitCode:
-		return errorutils.CheckErrorf("the %s is not supported on this operating system (Analyzer Manager exit code %d)", scanName, exitCode)
-	case cbomOtherFailureExitCode:
-		return errorutils.CheckErrorf("the Analyzer Manager failed to run the %s (exit code %d). Run with JFROG_CLI_LOG_LEVEL=DEBUG for details", scanName, exitCode)
-	case cbomHandshakeUnavailableExitCode:
-		return errorutils.CheckErrorf("the Analyzer Manager could not start the scanner of the %s: its handshake key is unavailable in this build (exit code %d). Use an official Analyzer Manager release", scanName, exitCode)
-	case cbomNoScannerExitCode:
-		return errorutils.CheckErrorf("there is no scanner for the %s on this platform (Analyzer Manager exit code %d)", scanName, exitCode)
-	}
-	return nil
 }

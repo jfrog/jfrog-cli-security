@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
 	"github.com/jfrog/jfrog-cli-security/commands/cluster"
 	"github.com/jfrog/jfrog-cli-security/jas"
 	securityTests "github.com/jfrog/jfrog-cli-security/tests"
@@ -51,7 +52,7 @@ func TestClusterScanCbom(t *testing.T) {
 // The results repository is created by the upload when it does not exist.
 func initClusterScanTest(t *testing.T) {
 	integration.InitClusterTest(t)
-	if err := jas.CheckCbomAnalyzerManagerVersion(jas.GetAnalyzerManagerVersion()); err != nil {
+	if err := scanner.CheckAnalyzerManagerVersion(jas.GetAnalyzerManagerVersion()); err != nil {
 		t.Skipf("no Analyzer Manager with the cluster-cbom command: %s", err.Error())
 	}
 }

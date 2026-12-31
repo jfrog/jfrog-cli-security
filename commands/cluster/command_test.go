@@ -867,7 +867,7 @@ func TestRunShowsThePhasesOnTheProgressBar(t *testing.T) {
 		cmd.SetProgress(recorder)
 		require.NoError(t, cmd.RunWithContext(context.Background()))
 	})
-	assert.Equal(t, []string{"Scanning clusters...", "Uploading the CBOM to the platform..."}, recorder.headlines)
+	assert.Equal(t, []string{"Scanning clusters", "Uploading the CBOM to the platform"}, recorder.headlines)
 	assert.True(t, recorder.quit, "the bar is stopped before the results are printed")
 }
 

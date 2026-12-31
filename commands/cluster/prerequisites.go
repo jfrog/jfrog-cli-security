@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 
+	"github.com/jfrog/jfrog-cli-core/v2/utils/config"
 	securityxray "github.com/jfrog/jfrog-cli-core/v2/utils/xray"
+	scanner "github.com/jfrog/jfrog-cli-security/cbom/cluster"
 	"github.com/jfrog/jfrog-cli-security/jas"
 	clientUtils "github.com/jfrog/jfrog-client-go/utils"
 	"github.com/jfrog/jfrog-client-go/utils/errorutils"
@@ -19,7 +21,7 @@ const (
 	EntitlementFeatureId = jas.ApplicabilityFeatureId
 )
 
-// prepareScan checks entitlement and versions, then downloads (or, with a local Analyzer Manager path, only checks the binary exists) the Analyzer Manager (never falling back to 1.60.0).
+// prepareScan checks entitlement and versions, then downloads (or, with a local Analyzer Manager path, only checks the binary exists) the Analyzer Manager (refusing a version that has no cluster-cbom command).
 func (c *ScanCommand) prepareScan(_ context.Context) error {
 	xrayManager, err := securityxray.CreateXrayServiceManager(c.serverDetails, securityxray.WithScopedProjectKey(c.params.Project))
 	if err != nil {
@@ -32,9 +34,22 @@ func (c *ScanCommand) prepareScan(_ context.Context) error {
 		// A local Analyzer Manager is used as is: nothing is downloaded and its version is not checked.
 		return checkLocalAnalyzerManager(c.params.AnalyzerManagerPath)
 	}
-	// The remote repository is empty: the default Analyzer Manager location is used.
-	_, err = jas.DownloadCbomAnalyzerManager("", c.serverDetails)
-	return err
+	return downloadAnalyzerManager(c.serverDetails)
+}
+
+// downloadAnalyzerManager downloads the Analyzer Manager like the other scans do (the remote repository is empty: the default
+// location is used), and checks that the version that ends up selected has the cluster-cbom command. The check runs before the
+// download for the selected version, and after it for the version returned: the download falls back to the last unencrypted
+// version (1.60.0) when the selected one cannot be retrieved, and that version has no cluster-cbom command.
+func downloadAnalyzerManager(serverDetails *config.ServerDetails) error {
+	if err := scanner.CheckAnalyzerManagerVersion(jas.GetAnalyzerManagerVersion()); err != nil {
+		return err
+	}
+	amVersion, err := jas.DownloadAnalyzerManagerIfNeeded("", serverDetails, "", 0)
+	if err != nil {
+		return err
+	}
+	return scanner.CheckAnalyzerManagerVersion(amVersion)
 }
 
 // CheckClusterScanPrerequisites checks, before the Analyzer Manager is downloaded, that Xray is at least
