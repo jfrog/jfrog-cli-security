@@ -11,12 +11,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -444,4 +447,98 @@ func TestIsCachedWithoutVerification(t *testing.T) {
 			assert.Equal(t, tc.expected, IsCachedWithoutVerification("test", "1.0.0", tc.executablePath))
 		})
 	}
+}
+
+// makeFifo creates a named pipe with mkfifo; the test is skipped where that is not available (Windows).
+func makeFifo(t *testing.T, path string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("fifo not supported on windows")
+	}
+	if out, err := exec.Command("mkfifo", path).CombinedOutput(); err != nil {
+		t.Skipf("mkfifo not available: %v %s", err, out)
+	}
+}
+
+func TestReadRegularFileRejectsFifo(t *testing.T) {
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "f")
+	makeFifo(t, fifo)
+	done := make(chan error, 1)
+	go func() { _, err := ReadRegularFile(fifo, 1024); done <- err }()
+	select {
+	case err := <-done:
+		assert.Error(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("ReadRegularFile blocked on a FIFO")
+	}
+}
+
+// A symlink at the path is never read: Lstat rejects it.
+func TestReadRegularFileRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real")
+	require.NoError(t, os.WriteFile(target, []byte("x"), 0o600))
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks not supported: %v", err)
+	}
+	_, err := ReadRegularFile(link, 1024)
+	assert.Error(t, err)
+}
+
+var strict = OutputDirOptions{MustBeEmpty: true, MustBePrivate: true}
+
+func TestResolveOutputDir(t *testing.T) {
+	// Default: a temp dir is created and kept.
+	dir, err := ResolveOutputDir("", OutputDirOptions{})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, os.RemoveAll(dir)) }()
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	assert.True(t, info.IsDir())
+
+	// User dir is used as is, and created when missing.
+	userDir := filepath.Join(t.TempDir(), "results")
+	dir2, err := ResolveOutputDir(userDir, OutputDirOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, userDir, dir2)
+	assert.DirExists(t, userDir)
+}
+
+func TestResolveOutputDirRefusesGroupOrWorldWritableDirWhenPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits")
+	}
+	dir := filepath.Join(t.TempDir(), "out")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o777))
+	_, err := ResolveOutputDir(dir, strict)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "writable")
+	require.NoError(t, os.Chmod(dir, 0o770))
+	_, err = ResolveOutputDir(dir, strict)
+	require.Error(t, err)
+	require.NoError(t, os.Chmod(dir, 0o700))
+	_, err = ResolveOutputDir(dir, strict)
+	require.NoError(t, err)
+}
+
+func TestResolveOutputDirRefusesNonEmptyDirAndFileWhenEmptyIsRequired(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "x"), []byte("x"), 0o600))
+	_, err := ResolveOutputDir(dir, strict)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "not empty")
+	_, err = ResolveOutputDir(filepath.Join(dir, "x"), strict)
+	require.Error(t, err)
+}
+
+// Without the rules, a group writable or non-empty directory is accepted: other commands write into an existing directory.
+func TestResolveOutputDirWithoutRulesAcceptsAnyExistingDirectory(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "x"), []byte("x"), 0o600))
+	got, err := ResolveOutputDir(dir, OutputDirOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, dir, got)
 }

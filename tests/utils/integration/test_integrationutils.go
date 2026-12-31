@@ -194,6 +194,13 @@ func InitNativeDockerTest(t *testing.T) (mockCli *coreTests.JfrogCli, cleanUp fu
 	return InitTestWithMockCommandOrParams(t, false, cli.DockerScanMockCommand)
 }
 
+// InitClusterTest skips the test unless the cluster suite runs (--test.cluster).
+func InitClusterTest(t *testing.T) {
+	if !*configTests.TestCluster {
+		t.Skip(getSkipTestMsg("Cluster scan commands integration", "--test.cluster"))
+	}
+}
+
 func InitCurationTest(t *testing.T) {
 	if !*configTests.TestCuration {
 		t.Skip(getSkipTestMsg("Curation command integration", "--test.curation"))

@@ -428,3 +428,8 @@ func (sc *CmdResultsSummaryConverter) parseScaViolations(violations violationuti
 	}
 	return
 }
+
+func (sc *CmdResultsSummaryConverter) ParseCryptoPosture(_ *results.CryptoPosture) (err error) {
+	// Not supported in the summary
+	return
+}

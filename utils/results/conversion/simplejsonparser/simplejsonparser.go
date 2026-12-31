@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/CycloneDX/cyclonedx-go"
+	"github.com/jfrog/jfrog-cli-security/cbom"
 	"github.com/jfrog/jfrog-cli-security/utils"
 	"github.com/jfrog/jfrog-cli-security/utils/formats"
 	"github.com/jfrog/jfrog-cli-security/utils/formats/cdxutils"
@@ -793,4 +794,40 @@ func normalizeCdxComponentName(compName, compType string) string {
 		return strings.ReplaceAll(compName, "/", ":")
 	}
 	return compName
+}
+
+func (sjc *CmdResultsSimpleJsonConverter) ParseCryptoPosture(posture *results.CryptoPosture) (err error) {
+	if sjc.current == nil {
+		return results.ErrResetConvertor
+	}
+	if posture == nil {
+		return
+	}
+	row := formats.CryptoPostureRow{
+		Name:       sjc.currentTarget.Name,
+		Target:     sjc.currentTarget.Target,
+		Status:     posture.Status,
+		ReasonCode: posture.ReasonCode,
+	}
+	if posture.HasCbom() {
+		row.Partial = cbom.HasMeasurementGap(posture.NotMeasured)
+		row.NotMeasured = make([]cbom.NotMeasuredEntry, 0, len(posture.NotMeasured))
+		for _, entry := range posture.NotMeasured {
+			row.NotMeasured = append(row.NotMeasured, cbom.NotMeasuredEntry{Area: entry.Area, Reason: entry.Reason})
+		}
+		row.PostureCounts, row.ClassicalRiskCounts, row.AssetCounts = posture.PostureCounts, posture.ClassicalRiskCounts, posture.AssetCounts
+	} else {
+		row.NotMeasured = []cbom.NotMeasuredEntry{}
+	}
+	if posture.Upload != nil {
+		row.Upload = &formats.CbomUploadRow{
+			Status:     posture.Upload.Status,
+			ReasonCode: posture.Upload.ReasonCode,
+			Repository: posture.Upload.Repository,
+			Path:       posture.Upload.Path,
+			Link:       posture.Upload.Link,
+		}
+	}
+	sjc.current.CryptoPosture = append(sjc.current.CryptoPosture, row)
+	return
 }

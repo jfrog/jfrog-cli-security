@@ -25,5 +25,12 @@ func GetJfrogCliSecurityApp() components.App {
 		Commands:    getGitNameSpaceCommands(),
 		Category:    "Command Namespaces",
 	})
+	app.Subcommands = append(app.Subcommands, components.Namespace{
+		Name:        "cluster",
+		Description: "Kubernetes cluster commands.",
+		Hidden:      true,
+		Commands:    getClusterNameSpaceCommands(),
+		Category:    "Command Namespaces",
+	})
 	return app
 }

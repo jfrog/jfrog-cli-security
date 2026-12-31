@@ -45,6 +45,7 @@ var (
 	TestEnrich        *bool
 	TestMaliciousScan *bool
 	TestGit           *bool
+	TestCluster       *bool
 
 	TestAuditGeneral    *bool
 	TestAuditNewSca     *bool
@@ -116,6 +117,7 @@ func init() {
 	TestCuration = flag.Bool("test.curation", false, "Run Curation command integration tests")
 	TestEnrich = flag.Bool("test.enrich", false, "Run Enrich command integration tests")
 	TestGit = flag.Bool("test.git", false, "Run Git commands integration tests")
+	TestCluster = flag.Bool("test.cluster", false, "Run Cluster scan commands integration tests")
 
 	TestAuditGeneral = flag.Bool("test.audit", false, "Run general (Detection, NoTech, MultiTech...) audit integration tests")
 	TestAuditNewSca = flag.Bool("test.audit.NewSca", false, "Run audit command with new SCA integration tests")
@@ -145,7 +147,7 @@ func init() {
 func InitTestFlags() {
 	flag.Parse()
 	// If no test types flags were set, run all types
-	shouldRunAllTests := !isAtLeastOneFlagSet(TestUnit, TestArtifactory, TestXray, TestXsc, TestAuditGeneral, TestAuditNewSca, TestAuditJas, TestAuditJavaScript, TestAuditJava, TestAuditCTypes, TestAuditGo, TestAuditPython, TestAuditCocoapods, TestAuditSwift, TestScan, TestDockerScan, TestCuration, TestEnrich, TestMaliciousScan, TestGit, TestRemediation)
+	shouldRunAllTests := !isAtLeastOneFlagSet(allSuiteFlags()...)
 	if shouldRunAllTests {
 		log.Info("Running all tests. To run only specific tests, please specify the desired test flags.")
 		*TestUnit = true
@@ -169,7 +171,12 @@ func InitTestFlags() {
 		*TestMaliciousScan = true
 		*TestGit = true
 		*TestRemediation = true
+		*TestCluster = true
 	}
+}
+
+func allSuiteFlags() []*bool {
+	return []*bool{TestUnit, TestArtifactory, TestXray, TestXsc, TestAuditGeneral, TestAuditNewSca, TestAuditJas, TestAuditJavaScript, TestAuditJava, TestAuditCTypes, TestAuditGo, TestAuditPython, TestAuditCocoapods, TestAuditSwift, TestScan, TestDockerScan, TestCuration, TestEnrich, TestMaliciousScan, TestGit, TestRemediation, TestCluster}
 }
 
 func isAtLeastOneFlagSet(flagPointers ...*bool) bool {

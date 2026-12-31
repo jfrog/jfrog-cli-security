@@ -1259,3 +1259,8 @@ func getAnalyticsHiddenPixel(baseUrl string, resultOfSubScan utils.SubScanType) 
 		resultOfSubScan.String(),
 	)
 }
+
+func (sc *CmdResultsSarifConverter) ParseCryptoPosture(_ *results.CryptoPosture) (err error) {
+	// Not supported in Sarif
+	return
+}
