@@ -62,8 +62,8 @@ func countSbomComponents(content *cyclonedx.BOM) (sbomComponents, rootComponents
 	for _, component := range *content.Components {
 		if component.Licenses != nil {
 			for _, license := range *component.Licenses {
-				if license.License != nil && license.License.ID != "" {
-					parsedLicenses.Add(license.License.ID)
+				if key := cdxutils.LicenseKey(license.License); key != "" {
+					parsedLicenses.Add(key)
 				}
 			}
 		}

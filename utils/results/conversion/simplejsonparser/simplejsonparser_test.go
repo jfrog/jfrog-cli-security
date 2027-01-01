@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/CycloneDX/cyclonedx-go"
 	"github.com/owenrumney/go-sarif/v3/pkg/report/v210/sarif"
 	"github.com/stretchr/testify/assert"
 
@@ -640,4 +641,73 @@ func TestPrepareSimpleJsonVulnerabilities_Technology(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestToReferences(t *testing.T) {
+	tests := []struct {
+		name     string
+		vuln     cyclonedx.Vulnerability
+		expected []string
+	}{
+		{name: "none", vuln: cyclonedx.Vulnerability{}, expected: []string{}},
+		{
+			name: "advisories first, then references",
+			vuln: cyclonedx.Vulnerability{
+				Advisories: &[]cyclonedx.Advisory{{URL: "https://example.com/a"}, {URL: ""}},
+				References: &[]cyclonedx.VulnerabilityReference{{ID: "GHSA-1", Source: &cyclonedx.Source{URL: "https://example.com/b"}}},
+			},
+			expected: []string{"https://example.com/a", "https://example.com/b"},
+		},
+		{
+			name: "overlapping urls are listed once",
+			vuln: cyclonedx.Vulnerability{
+				Advisories: &[]cyclonedx.Advisory{{URL: "https://example.com/a"}},
+				References: &[]cyclonedx.VulnerabilityReference{{ID: "GHSA-1", Source: &cyclonedx.Source{URL: "https://example.com/a"}}},
+			},
+			expected: []string{"https://example.com/a"},
+		},
+		{
+			name: "legacy reference without id",
+			vuln: cyclonedx.Vulnerability{
+				References: &[]cyclonedx.VulnerabilityReference{{Source: &cyclonedx.Source{URL: "https://example.com/legacy"}}},
+			},
+			expected: []string{"https://example.com/legacy"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, toReferences(tt.vuln))
+		})
+	}
+}
+
+func TestParseSbomLicensesKeepsCustomKeys(t *testing.T) {
+	sbom := cyclonedx.NewBOM()
+	sbom.Components = &[]cyclonedx.Component{{
+		BOMRef:     "pkg:maven/org.example/lib@1.0",
+		PackageURL: "pkg:maven/org.example/lib@1.0",
+		Type:       cyclonedx.ComponentTypeLibrary,
+		Licenses: &cyclonedx.Licenses{
+			{License: &cyclonedx.License{ID: "MIT"}},
+			{License: &cyclonedx.License{Name: "LicenseRef-jfrog-x11-dec1"}},
+			{License: &cyclonedx.License{ID: "LicenseRef-legacy"}},
+			{License: &cyclonedx.License{Name: "Some free text"}},
+		},
+	}}
+	converter := NewCmdResultsSimpleJsonConverter(false, false)
+	assert.NoError(t, converter.Reset(results.ResultsMetaData{}, results.ResultsStatus{}, false))
+	assert.NoError(t, converter.ParseNewTargetResults(results.ScanTarget{Target: "target"}))
+	assert.NoError(t, converter.ParseSbomLicenses(sbom))
+	output, err := converter.Get()
+	assert.NoError(t, err)
+	got := map[string]string{}
+	for _, row := range output.Licenses {
+		got[row.LicenseName] = row.LicenseKey
+	}
+	assert.Equal(t, map[string]string{
+		"MIT":                       "MIT",
+		"LicenseRef-jfrog-x11-dec1": "LicenseRef-jfrog-x11-dec1",
+		"LicenseRef-legacy":         "LicenseRef-legacy",
+		"Some free text":            "",
+	}, got)
 }
