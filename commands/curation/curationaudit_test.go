@@ -2447,6 +2447,103 @@ func TestSendWaiverRequestsSendsCurationAuditIdHeader(t *testing.T) {
 	assert.Equal(t, wantAuditId, gotAuditIdHeader)
 }
 
+// sendWaiverRequests carries the 'jf c' credentials, so it must only send them to the 'jf c' server.
+func TestSendWaiverRequestsHostCheck(t *testing.T) {
+	const (
+		configuredToken = "fake-jfc-token" // #nosec G101 -- test fixture, not a real credential
+		packagePath     = "api/npm/npm-repo/axios/-/axios-0.21.0.tgz"
+	)
+	tests := []struct {
+		name         string
+		packageUrls  func(configured, other string) []string
+		expectedSent int32
+		expectError  bool
+	}{
+		{
+			name:         "same server",
+			packageUrls:  func(configured, _ string) []string { return []string{configured + packagePath} },
+			expectedSent: 1,
+		},
+		{
+			name:        "different port",
+			packageUrls: func(_, other string) []string { return []string{other + packagePath} },
+			expectError: true,
+		},
+		{
+			name: "different host",
+			packageUrls: func(configured, _ string) []string {
+				return []string{strings.Replace(configured, "127.0.0.1", "localhost", 1) + packagePath}
+			},
+			expectError: true,
+		},
+		{
+			name: "different scheme",
+			packageUrls: func(configured, _ string) []string {
+				return []string{strings.Replace(configured, "http://", "https://", 1) + packagePath}
+			},
+			expectError: true,
+		},
+		{
+			name: "one of several packages on a different server",
+			packageUrls: func(configured, other string) []string {
+				return []string{configured + packagePath, other + packagePath}
+			},
+			expectError: true,
+		},
+		{
+			name: "credentials in the package URL are not reported",
+			packageUrls: func(_, other string) []string {
+				return []string{strings.Replace(other, "http://", "http://user:url-secret@", 1) + packagePath}
+			},
+			expectError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var configuredRequests, otherRequests atomic.Int32
+			var sentAuthorization atomic.Value
+			handler := func(requests *atomic.Int32) func(http.ResponseWriter, *http.Request) {
+				return func(w http.ResponseWriter, r *http.Request) {
+					requests.Add(1)
+					sentAuthorization.Store(r.Header.Get("Authorization"))
+					w.WriteHeader(http.StatusForbidden)
+					_, err := w.Write([]byte(`{"errors":[{"status":200,"message":"waiver-id|approved"}]}`))
+					assert.NoError(t, err)
+				}
+			}
+			configuredServer, serverDetails, _ := coreCommonTests.CreateRtRestsMockServer(t, handler(&configuredRequests))
+			defer configuredServer.Close()
+			otherServer, otherDetails, _ := coreCommonTests.CreateRtRestsMockServer(t, handler(&otherRequests))
+			defer otherServer.Close()
+			serverDetails.AccessToken = configuredToken
+
+			var pkgs []*PackageStatus
+			for _, packageUrl := range tt.packageUrls(serverDetails.GetArtifactoryUrl(), otherDetails.GetArtifactoryUrl()) {
+				pkgs = append(pkgs, &PackageStatus{BlockedPackageUrl: packageUrl, PackageName: "axios", PackageVersion: "0.21.0", PkgType: "pnpm"})
+			}
+			requestStatuses, err := (&CurationAuditCommand{}).sendWaiverRequests(pkgs, "Requesting waiver for testing", serverDetails)
+
+			assert.Equal(t, tt.expectedSent, configuredRequests.Load())
+			assert.Zero(t, otherRequests.Load())
+			if !tt.expectError {
+				require.NoError(t, err)
+				assert.Len(t, requestStatuses, 1)
+				assert.Equal(t, "Bearer "+configuredToken, sentAuthorization.Load())
+				return
+			}
+			require.Error(t, err)
+			assert.Empty(t, requestStatuses)
+			rejected := pkgs[len(pkgs)-1].BlockedPackageUrl
+			assert.ErrorContains(t, err, "pnpm: the Artifactory URL of blocked package axios:0.21.0 ("+utils.RedactUrlUserinfo(rejected)+
+				") does not match the configured 'jf c' server ("+serverDetails.GetArtifactoryUrl()+
+				") — refusing to send its credentials to a different host.")
+			assert.NotContains(t, err.Error(), configuredToken)
+			assert.NotContains(t, err.Error(), "url-secret")
+		})
+	}
+}
+
 // TestFetchNodesStatusConcurrentMapWrite reproduces crash
 // reported when many packages are blocked by curation simultaneously.
 func TestFetchNodesStatusConcurrentMapWrite(t *testing.T) {
