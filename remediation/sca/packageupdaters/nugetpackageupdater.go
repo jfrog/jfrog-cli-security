@@ -559,7 +559,7 @@ func searchVersionUpdate(path string, content []byte, packageName, fixedVersion,
 		if absErr != nil || !isPathInsideRoot(repoRoot, nextAbs) {
 			continue
 		}
-		//#nosec G304 -- nextAbs is an Import Project path constrained to the scanned repository.
+		//#nosec G304 G703 -- nextAbs is an Import Project path constrained to the scanned repository.
 		nextContent, readErr := os.ReadFile(nextAbs)
 		if readErr != nil {
 			if os.IsNotExist(readErr) {
