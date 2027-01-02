@@ -1519,7 +1519,22 @@ func getSelectedPackages(requestedRows string, blockedPackages []*PackageStatus)
 	return selectedPackages, true
 }
 
+// validateWaiverHosts rejects the whole selection if any package URL is not on the 'jf c' server. Package URLs can come
+// from untrusted project files such as .npmrc, and waiver requests carry the 'jf c' credentials.
+func validateWaiverHosts(pkgs []*PackageStatus, serverDetails *config.ServerDetails) error {
+	for _, pkg := range pkgs {
+		if !utils.SameRegistryHost(serverDetails.ArtifactoryUrl, pkg.BlockedPackageUrl) {
+			urlDescription := fmt.Sprintf("of blocked package %s:%s", pkg.PackageName, pkg.PackageVersion)
+			return hostMismatchError(pkg.PkgType, urlDescription, pkg.BlockedPackageUrl, serverDetails.ArtifactoryUrl)
+		}
+	}
+	return nil
+}
+
 func (ca *CurationAuditCommand) sendWaiverRequests(pkgs []*PackageStatus, msg string, serverDetails *config.ServerDetails) (requestStatuses []WaiverResponse, err error) {
+	if err = validateWaiverHosts(pkgs, serverDetails); err != nil {
+		return nil, err
+	}
 	log.Output("Submitting waiver request...\n\n")
 	rtAuth, err := serverDetails.CreateArtAuthConfig()
 	if err != nil {
@@ -1688,6 +1703,9 @@ func (ca *CurationAuditCommand) requestWaiver(report *CurationReport) error {
 	serverDetails, _ := ca.ServerDetails()
 	if serverDetails == nil {
 		return errorutils.CheckError(errors.New("server details are missing"))
+	}
+	if err := validateWaiverHosts(selectedPackages, serverDetails); err != nil {
+		return err
 	}
 	pkgStatusTable, err := ca.sendWaiverRequests(selectedPackages, requestMsg, serverDetails)
 	if err != nil {
@@ -2368,6 +2386,15 @@ func (ca *CurationAuditCommand) setRepoFromGemrc() error {
 	return nil
 }
 
+// hostMismatchError is the refusal shared by the package check and the waiver request.
+func hostMismatchError(tech, urlDescription, discoveredUrl, configuredUrl string) error {
+	return errorutils.CheckErrorf(
+		"%s: the Artifactory URL %s (%s) does not match the configured 'jf c' "+
+			"server (%s) — refusing to send its credentials to a different host. "+
+			"Align the two, or select the matching server with 'jf c use <server-id>' or JFROG_CLI_SERVER_ID.",
+		tech, urlDescription, utils.RedactUrlUserinfo(discoveredUrl), utils.RedactUrlUserinfo(configuredUrl))
+}
+
 // credentialFallbackServerDetails builds ServerDetails for a native config source (uv.toml,
 // pip.conf, pyproject.toml [[tool.poetry.source]], ...) that has no credentials of its own, by
 // copying the currently configured 'jf c' server's credentials and swapping in the discovered
@@ -2381,11 +2408,7 @@ func (ca *CurationAuditCommand) credentialFallbackServerDetails(tech, sourceDesc
 		return nil, errorutils.CheckErrorf("%s: no 'jf c' server configured to source credentials for %s", tech, sourceDescription)
 	}
 	if !utils.SameRegistryHost(base.ArtifactoryUrl, discoveredArtifactoryUrl) {
-		return nil, errorutils.CheckErrorf(
-			"%s: the Artifactory URL declared in %s (%s) does not match the configured 'jf c' "+
-				"server (%s) — refusing to send its credentials to a different host. "+
-				"Align the two, or select the matching server with 'jf c use <server-id>' or JFROG_CLI_SERVER_ID.",
-			tech, sourceDescription, utils.RedactUrlUserinfo(discoveredArtifactoryUrl), utils.RedactUrlUserinfo(base.ArtifactoryUrl))
+		return nil, hostMismatchError(tech, "declared in "+sourceDescription, discoveredArtifactoryUrl, base.ArtifactoryUrl)
 	}
 	copied := *base
 	copied.ArtifactoryUrl = discoveredArtifactoryUrl
